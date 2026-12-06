@@ -20,7 +20,8 @@ abrir, **el estado de todos los servidores y bases**, con una columna izquierda 
    gris. Las aristas del vecindario muestran cardinalidad `1:1`, `1:N`, `N:M`. El foco no depende solo del color.
 4. El estado se expresa con insignia, texto, patrón, grosor y movimiento; el color de identidad no cambia.
 5. Layouts del mapa: rejilla, constelación (fuerza sin aristas), radial y columnas. Persistencia por usuario.
-6. React Flow + ELK para el ERD; canvas para partículas y aristas de alto volumen; Motion para transiciones.
+6. Canvas (`web-sys`) para nodos, partículas y aristas de alto volumen; layout en Rust (`petgraph` + algoritmos
+   propios); transiciones CSS/Leptos. Sin React Flow, ELK ni Motion.
 
 ## Consecuencias
 - **Positivas**: pantalla de inicio legible, calmada y escalable; el estado se lee sin ruido; el ERD mantiene su valor

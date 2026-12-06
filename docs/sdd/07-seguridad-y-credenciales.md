@@ -11,7 +11,7 @@
 | Ejecución de comandos | Shell, drivers, extensiones | Sin shell; `tokio::process::Command` con args en array; sin plugins arbitrarios |
 | Fuga por IA | Prompt con datos sensibles | Opt-in, redacción, clave propia, proveedor local opcional |
 | MITM en túnel/TLS | SSH/TLS mal validado | TOFU de huella; `verify-full`; certificados de cliente |
-| Cadena de suministro | Dependencias Rust/npm | `cargo deny`, `npm audit`, versiones fijadas, revisión de licencias |
+| Cadena de suministro | Dependencias Rust (motor y UI WASM) | `cargo deny`, `cargo audit`, versiones fijadas, revisión de licencias |
 | Licencias | Código copiado sin aviso | Auditoría, `NOTICE`, cabeceras, CI de licencias |
 
 ## Credenciales
@@ -103,8 +103,8 @@ pub enum ReadOnlyPolicy {
 
 - `cargo deny check` en CI: licencias permitidas (MIT, Apache-2.0, BSD, ISC, MPL-2.0; GPL-3.0 para el proyecto),
   vulnerabilidades y duplicados.
-- `npm audit`/`pnpm audit` para la UI.
-- Dependencias fijadas (`Cargo.lock`, `pnpm-lock.yaml`); actualizaciones revisadas.
+- `cargo audit`/`cargo deny` para el motor y para el workspace de la UI.
+- Dependencias fijadas (`Cargo.lock` raíz y `ui/Cargo.lock`); actualizaciones revisadas.
 - Toda reutilización de DBeaver/CloudBeaver (Apache-2.0) se registra en `THIRD_PARTY_NOTICES.md`, con cabeceras y
   aviso de cambios. Prohibido DBeaver PRO, marcas/logos y componentes EPL/LGPL incompatibles sin análisis.
 - El proyecto es GPL-3.0; Apache-2.0 es compatible con GPLv3. El conjunto distribuido sigue siendo GPL-3.0.

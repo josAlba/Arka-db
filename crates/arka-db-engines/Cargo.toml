@@ -1,0 +1,12 @@
+[package]
+name = "arka-db-engines"
+description = "Adaptadores de motores de datos de Arka DB (PostgreSQL, MySQL, SQLite, Redis…)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+arka-db-core = { workspace = true }

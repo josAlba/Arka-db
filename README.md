@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/brand/logo.svg" width="112" alt="Arka DB" />
+<img src="docs/brand/logo.png" width="120" alt="Arka DB" />
 
 # Arka DB
 
@@ -8,14 +8,16 @@
 Mapa de servidores, grafo de relaciones, SQL y datos en una app local, rápida y visual. Escrito en Rust.
 
 [![Licencia](https://img.shields.io/badge/licencia-GPL--3.0-blue)](LICENSE)
+[![CI](https://github.com/josAlba/Arka-db/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/josAlba/Arka-db/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/Rust-Tauri%202-orange?logo=rust)](https://tauri.app)
-[![React](https://img.shields.io/badge/React-19-61dafb?logo=react&logoColor=white)](https://react.dev)
-[![Estado](https://img.shields.io/badge/estado-definici%C3%B3n%20(SDD)-informational)](#estado)
+[![Leptos](https://img.shields.io/badge/Leptos-Rust%20%2F%20WASM-ef3939)](https://leptos.dev)
+[![Estado](https://img.shields.io/badge/estado-fundaciones%20%C2%B7%20MVP%200.1-informational)](#estado)
 
 </div>
 
-> **Estado: definición.** Este repositorio contiene el SDD, la marca y los agentes. Todavía **no hay código de
-> producción**. La implementación empieza cuando la spec y los ADRs estén aprobados.
+> **Estado: fundaciones (0.0.x) · MVP 0.1.0 en construcción.** El workspace Rust, el contrato IPC, el bus CQRS, la
+> ventana Tauri y el mapa de inicio (estado vacío) ya compilan y pasan CI. La siguiente rebanada conecta **SQLite** de
+> extremo a extremo: conexión → catálogo → grafo ER → consulta con streaming y cancelación.
 
 ## Qué es
 
@@ -27,17 +29,28 @@ DataGrip, pero sin JVM ni menús interminables.
 - **Esquema = grafo ER**: al entrar en una base de datos, ves sus tablas y relaciones. La **columna izquierda** lista
   todas las tablas; al seleccionar una, la seleccionada se pinta en **naranja intenso**, las relacionadas en
   **naranja suave**, el resto en **gris**, y las aristas muestran la cardinalidad (`1:1`, `1:N`, `N:M`).
-- **Consultas**: Monaco, autocompletado desde el catálogo, ejecución con streaming, cancelación y plan visual.
+- **Consultas**: editor SQL en Rust con resaltado (`syntect`), autocompletado desde el catálogo, ejecución con
+  streaming, cancelación y plan visual.
 - **Datos**: grid virtualizado, filtros, edición con transacción, vista previa del SQL y concurrencia optimista.
 - **Esquema**: DDL, comparación, migraciones con impacto y aplicación segura.
 - **Redis**: keyspace con `SCAN`, inspector de claves, TTL, memoria y mapa de namespaces.
 - **Seguridad**: credenciales en el llavero, producción en solo lectura, guardia de SQL destructivo y auditoría.
 - **IA opcional**: OpenRouter, Anthropic, OpenAI u Ollama; sugiere, nunca ejecuta.
 
+## Estado
+
+| Pieza | Estado |
+|---|---|
+| **Oleada 0 · fundaciones** | ✅ Workspace Cargo, contrato IPC, shared kernel, bus CQRS, tests `architecture`/`cqrs`, CI y shell Tauri + Leptos |
+| **Mapa de inicio (F-03)** | 🟡 Estructura y estado vacío; columna de servidores, lienzo sin aristas e inspector |
+| **SQLite de extremo a extremo** | 🚧 Siguiente: conexión, introspección, ERD y consulta con streaming |
+| **PostgreSQL (MVP)** | ⏳ Después de la rebanada SQLite |
+| **MySQL/MariaDB, Redis y resto** | ⏳ Oleadas 2+ |
+
 ## Capturas
 
-Todavía no hay capturas de producto: estamos en fase de definición. El mapa y el ERD están especificados en
-[`docs/sdd/05-ux-ui.md`](docs/sdd/05-ux-ui.md) con diagramas ASCII.
+Todavía no hay capturas de producto: el shell ya existe, pero la primera rebanada funcional aún no. El mapa y el ERD
+están especificados en [`docs/sdd/05-ux-ui.md`](docs/sdd/05-ux-ui.md) con diagramas ASCII.
 
 ## Motores
 
@@ -53,12 +66,12 @@ Todavía no hay capturas de producto: estamos en fase de definición. El mapa y 
 
 ## Arquitectura
 
-**Tauri 2 + Rust + React 19**. El motor es Rust puro con **DDD + CQRS + SOLID + Hexagonal + TDD**; la UI es un cliente
-tipado sobre IPC. Nada de JVM ni JDBC.
+**Tauri 2 + Rust + Leptos**. El motor es Rust puro con **DDD + CQRS + SOLID + Hexagonal + TDD**; la UI es Rust
+compilado a WASM con **Leptos CSR + Trunk**, un cliente tipado sobre IPC. Nada de JVM, JDBC, Node ni TypeScript.
 
 ```mermaid
 flowchart LR
-  UI["UI · React 19"] -->|IPC tipado| APP["app · Tauri"]
+  UI["UI · Leptos (Rust/WASM)"] -->|IPC tipado| APP["app · Tauri"]
   APP --> BUS["Bus CQRS"]
   BUS --> CORE["core · dominio + aplicación"]
   CORE --> PORTS["puertos (traits)"]
@@ -91,17 +104,38 @@ flowchart LR
   atribución. **No** se usa DBeaver PRO, ni sus marcas/logos, ni su arquitectura Java/OSGi/JDBC.
 - Detalle en [la auditoría](docs/research/dbeaver-audit.md) y [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-## Desarrollo (cuando exista el scaffold)
+## Desarrollo
+
+Requisitos: Rust stable (1.85+), `wasm32-unknown-unknown`, Trunk y, en Linux, WebKitGTK 4.1. No hace falta Node.
 
 ```bash
+# Motor
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p arka-db-core --test architecture   # bloqueante
 cargo test -p arka-db-core --test cqrs           # bloqueante
-cd ui && pnpm install && pnpm lint && pnpm typecheck && pnpm test
-pnpm tauri dev
+cargo build -p arka-db-app
+
+# UI (Rust/WASM)
+rustup target add wasm32-unknown-unknown
+cargo install trunk --locked
+cd ui
+cargo fmt
+cargo clippy --target wasm32-unknown-unknown --all-targets -- -D warnings
+cargo test --lib
+trunk build --release
 ```
+
+Para abrir la app en desarrollo, arranca Trunk y el binario en dos terminales:
+
+```bash
+cd ui && trunk serve        # http://localhost:1420
+cargo run -p arka-db-app    # ventana Tauri
+```
+
+El pie debe mostrar «Motor conectado · contrato 0.1.0». Sin Tauri, `trunk serve` abre una vista de navegador con el
+estado «sin motor Tauri».
 
 ## Contribuir
 

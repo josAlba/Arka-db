@@ -30,7 +30,7 @@ Un usuario nuevo:
 - **2**: contract tests de los 5 motores v1 en CI; cancelación < 500 ms en todos.
 - **3**: toda migración destructiva probada con wizard y auditoría; 0 escrituras accidentales en prod.
 - **4**: 2 000 tablas / 10 000 aristas a 60 fps; impacto y linaje con tests de fixtures.
-- **5**: axe sin violaciones; i18n completo; IA opt-in y redactada.
+- **5**: auditoría a11y sin violaciones; i18n completo; IA opt-in y redactada.
 - **6**: instaladores firmados, auto-update verificado, crash-free ≥ 99,5 % en beta.
 
 ## Riesgos y mitigaciones

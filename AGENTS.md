@@ -3,9 +3,9 @@
 Guía operativa para **agentes de IA y personas** que trabajen en este repositorio. Es de lectura obligatoria antes de
 cambiar nada.
 
-> **Fase actual: definición.** Este repositorio contiene el SDD, la marca y los agentes. **No hay código de producción
-> todavía.** No se crea scaffold, `Cargo.toml`, workflows ni componentes hasta que la spec y el ADR correspondientes
-> estén aprobados.
+> **Fase actual: fundaciones (oleada 0) y MVP 0.1.0 en construcción.** El workspace Cargo, el contrato IPC, el shared
+> kernel, los tests de arquitectura/CQRS, la CI y el shell Tauri + Leptos ya existen. A partir de aquí se implementa por
+> feature: toda pieza nueva necesita su spec `F-XX`, su ADR si hay decisión y su test rojo antes del código.
 
 > **Fuente de verdad del diseño:** [`docs/sdd/`](docs/sdd/README.md).
 > Si un cambio contradice el SDD, primero se actualiza el SDD (o se crea un ADR en `docs/adr/`) y después se programa.
@@ -17,7 +17,7 @@ cambiar nada.
 
 Gestor de bases de datos de escritorio, local y visual, para PostgreSQL, MySQL, MariaDB, SQLite y Redis (SQL Server y
 MongoDB en v1.x). Escrito en **Rust** con **DDD + CQRS + SOLID + Hexagonal + TDD**, sobre **Tauri 2** y con UI
-**React 19 + TypeScript**.
+**Leptos CSR (Rust/WASM) + Trunk**.
 
 - **Inicio = mapa central de servidores y bases de datos**, con estado, agrupación, zoom semántico y **sin aristas ni
   líneas**. **Columna izquierda con todos los servidores.**
@@ -44,7 +44,7 @@ README.md               # Presentación pública
 THIRD_PARTY_NOTICES.md  # Atribuciones Apache-2.0
 ```
 
-Cuando exista el scaffold, la estructura prevista es:
+La estructura es:
 
 ```
 crates/
@@ -54,10 +54,14 @@ crates/
 ├─ arka-db-engines/     # Drivers: postgres, mysql, sqlite, redis…
 └─ arka-db-platform/    # FFI del sistema (si hace falta)
 app/                    # Tauri: composition root, IPC, eventos
-ui/                     # React: app, features, design-system, lib
+ui/                     # Rust: Leptos CSR, features, design-system, ipc
+.github/workflows/      # CI: Rust + UI
 ```
 
-## 3. Comandos habituales (cuando exista el scaffold)
+La estructura actual ya contiene `crates/arka-db-contract`, `crates/arka-db-core`, `crates/arka-db-infra`,
+`crates/arka-db-engines`, `app/` y `ui/`. `arka-db-platform` se creará solo si hace falta FFI del sistema.
+
+## 3. Comandos habituales
 
 ```bash
 # Backend
@@ -70,19 +74,20 @@ cargo test --workspace -- --ignored              # integración con Docker
 cargo llvm-cov --workspace --fail-under-lines 80
 cargo deny check
 
-# Frontend (desde ui/)
-pnpm install
-pnpm lint && pnpm typecheck
-pnpm test
-pnpm build
+# UI Rust/WASM (desde ui/)
+cargo fmt
+cargo clippy --target wasm32-unknown-unknown --all-targets -- -D warnings
+cargo test --lib
+trunk build --release
 
-# App completa
-pnpm tauri dev
-pnpm tauri build
+# App completa (dos terminales)
+# terminal 1: cd ui && trunk serve
+# terminal 2: cargo run -p arka-db-app
 ```
 
 **Antes de dar una tarea por terminada**, ejecuta `fmt`, `clippy`, `test`, `architecture`, `cqrs` y, si tocaste `ui/`,
-`lint`, `typecheck`, `test` y `build`. No se reporta «hecho» con avisos ni pruebas en rojo.
+`fmt`, `clippy` para `wasm32-unknown-unknown`, `test --lib` y `trunk build --release`. No se reporta «hecho» con
+avisos ni pruebas en rojo.
 
 ## 4. Reglas de arquitectura obligatorias (bloqueantes)
 
@@ -179,8 +184,8 @@ Los agentes canónicos están en [`.opencode/agents/`](.opencode/agents/). El es
 | `tdd-implementer` | Red-Green-Refactor en dominio/aplicación | Implementar una spec ya diseñada |
 | `db-infrastructure` | Drivers, introspección, streaming, cancelación, SSH/TLS | Todo lo que habla con una BD |
 | `schema-engineer` | DDL, diff, migraciones, impacto, riesgo | Cambios de esquema |
-| `graph-ui` | Mapa sin aristas, columna de servidores, ERD naranja/gris, Motion, a11y | Todo lo visual |
-| `query-engine` | Monaco, ejecución, resultados, planes, historial | Consultar y ver resultados |
+| `graph-ui` | Mapa sin aristas, columna de servidores, ERD naranja/gris, transiciones CSS/Leptos, a11y | Todo lo visual |
+| `query-engine` | Editor SQL Rust (`syntect`/`sqlparser`), ejecución, resultados, planes, historial | Consultar y ver resultados |
 | `ai-integration` | OpenRouter/Anthropic/OpenAI/Ollama, prompts, redacción | IA opcional |
 | `reviewer` | Guardián de la constitución; no edita | Antes de abrir/aprobar un PR |
 | `release-engineer` | CI/CD, Tauri, instaladores, SemVer, licencias | Releases y workflows |
@@ -220,14 +225,14 @@ Una tarea está hecha cuando:
 1. La spec existe y está actualizada.
 2. El test rojo se vio fallar y ahora pasa.
 3. `architecture.rs` y `cqrs.rs` pasan.
-4. `clippy`, `fmt`, cobertura y (si aplica) E2E/axe pasan.
+4. `clippy`, `fmt`, cobertura y (si aplica) E2E y auditoría a11y pasan.
 5. La documentación y el ADR están sincronizados.
 6. No hay secretos, `unwrap` ni shell.
 7. El reviewer no tiene hallazgos bloqueantes.
 
 ## 12. Lo que **no** se hace
 
-- No se implementa código en la fase de definición.
+- No se implementa una feature sin spec ni se anuncia un motor sin adaptador.
 - No se añaden dependencias sin revisar licencia/tamaño.
 - No se rompe la regla de dependencias «solo para esta feature».
 - No se escribe en producción sin desbloqueo explícito.

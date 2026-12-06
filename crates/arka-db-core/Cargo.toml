@@ -1,0 +1,19 @@
+[package]
+name = "arka-db-core"
+description = "Dominio y aplicación de Arka DB. Rust puro, sin E/S."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+arka-db-contract = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+cargo_metadata = "0.19"
+pollster = "0.4"

@@ -15,7 +15,7 @@ Flujo: `feature/*` → PR a `develop` → `release/x.y.z` → PR a `main` → ta
 ## Pipelines (GitHub Actions)
 
 ### `ci.yml` (push y PR a `main`/`develop`)
-Matriz `ubuntu-latest`, `macos-latest`, `windows-latest` con Rust estable y Node LTS.
+Matriz `ubuntu-latest`, `macos-latest`, `windows-latest` con Rust estable, target `wasm32-unknown-unknown` y Trunk.
 
 1. `cargo fmt --all --check`
 2. `cargo clippy --workspace --all-targets -- -D warnings`
@@ -24,9 +24,11 @@ Matriz `ubuntu-latest`, `macos-latest`, `windows-latest` con Rust estable y Node
 5. **`cargo test -p arka-db-core --test cqrs`** (bloqueante)
 6. `cargo llvm-cov --workspace --fail-under-lines 80`
 7. `cargo deny check`
-8. `cd ui && pnpm install --frozen-lockfile && pnpm lint && pnpm typecheck && pnpm test`
-9. `cd ui && pnpm build`
-10. `cd app && cargo tauri build --debug` (humo de compilación; sin instaladores en cada PR)
+8. `cargo fmt --manifest-path ui/Cargo.toml -- --check`
+9. `cargo clippy --manifest-path ui/Cargo.toml --target wasm32-unknown-unknown --all-targets -- -D warnings`
+10. `cargo test --manifest-path ui/Cargo.toml --lib`
+11. `cd ui && trunk build --release`
+12. `cd app && cargo tauri build --debug` (humo de compilación; sin instaladores en cada PR)
 
 ### `integration.yml` (PR a `develop` y nightly)
 - Levanta PostgreSQL, MySQL, MariaDB y Redis con testcontainers.
@@ -34,8 +36,8 @@ Matriz `ubuntu-latest`, `macos-latest`, `windows-latest` con Rust estable y Node
 - Matrix por motor; falla si un contract test no pasa.
 
 ### `e2e.yml` (PR que toca `ui/` o `app/`)
-- Instala Rust + Node + Chromium.
-- `cd e2e && pnpm install && pnpm test` (Playwright + axe).
+- Instala Rust, `wasm32-unknown-unknown`, Trunk y WebDriver (Chromium/WebKit).
+- `cargo test --manifest-path e2e/Cargo.toml` (`thirtyfour` + auditoría a11y).
 - Publica el informe si falla.
 
 ### `release.yml` (tag `v*.*.*`)
@@ -54,9 +56,9 @@ Matriz `ubuntu-latest`, `macos-latest`, `windows-latest` con Rust estable y Node
   captura pantallas y falla si algo no cuadra.
 
 ### Otros
-- Dependabot semanal para `cargo`, npm y GitHub Actions (contra `develop`).
-- CodeQL para Rust y TypeScript.
-- `cargo deny` y `pnpm audit` como gates.
+- Dependabot semanal para `cargo` (motor y UI) y GitHub Actions.
+- CodeQL para Rust.
+- `cargo deny` y `cargo audit` como gates; no hay toolchain Node.
 
 ## Versionado
 - SemVer + Conventional Commits.
@@ -68,7 +70,7 @@ Matriz `ubuntu-latest`, `macos-latest`, `windows-latest` con Rust estable y Node
 - [ ] `main` y `develop` en verde.
 - [ ] `CHANGELOG.md` actualizado y versión bumpeada.
 - [ ] `README.md` y SDD sincronizados.
-- [ ] `cargo deny` y `pnpm audit` limpios.
+- [ ] `cargo deny` y `cargo audit` limpios.
 - [ ] Instaladores generados en los 3 SO y smoke test OK.
 - [ ] `THIRD_PARTY_NOTICES.md` actualizado si hubo reutilización.
 - [ ] Notas de release con cambios, breaking changes y agradecimientos.

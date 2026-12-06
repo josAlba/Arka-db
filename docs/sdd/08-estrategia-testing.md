@@ -18,9 +18,9 @@ Sin test rojo no hay código de producción. Sin excepciones por prisa, por UI o
 | Parsers y dialectos | SQL, DDL, planes, introspección con fixtures reales | `cargo test` | `crates/arka-db-engines/**/tests` |
 | Integración | Motores reales en contenedores y SQLite temporal | `testcontainers` + `cargo test -- --ignored` | `crates/arka-db-engines/tests` |
 | Arquitectura | Dependencias, dominio sin E/S, CQRS | `cargo test` | `crates/arka-db-core/tests/architecture.rs` |
-| UI (lógica pura) | Formato, parser de resultados, layout | `vitest` | `ui/src/**/*.test.ts` |
-| E2E UI | Flujos reales en Chromium con bridge Tauri simulado + axe | Playwright | `e2e/` |
-| Rendimiento | Mapa, ERD, grid, cancelación | Criterion + Playwright traces | `benches/`, `e2e/perf` |
+| UI (lógica pura) | Formato, parser de resultados, layout, estados | `cargo test --lib` (workspace `ui/`) | `ui/src/**/*.rs` |
+| E2E UI | Flujos reales en Chromium/WebKit con bridge Tauri simulado | Rust + `thirtyfour` (WebDriver) | `e2e/` |
+| Rendimiento | Mapa, ERD, grid, cancelación | Criterion + trazas WebDriver | `benches/`, `e2e/perf` |
 | Smoke | App real: abre mapa, conecta a una BD de prueba, consulta | modo `ARKA_DB_SMOKE_DIR` | `app/src/smoke.rs` |
 
 ## Reglas
@@ -98,9 +98,10 @@ cargo test --workspace -- --ignored
 
 ## UI y E2E
 
-- Playwright arranca la UI con el bridge Tauri simulado (`window.__TAURI__`), sin base de datos real.
+- E2E en Rust con `thirtyfour` (WebDriver) y el bridge Tauri simulado, sin base de datos real.
 - Flujos: crear conexión, ver mapa, abrir esquema, ejecutar consulta, cancelar, editar fila, exportar, ajustes.
-- `a11y.spec.ts`: axe, WCAG 2.1 AA, cero violaciones `critical`/`serious`, sin exclusiones.
+- Auditoría a11y: árbol de accesibilidad vía WebDriver + reglas estructurales propias; cero violaciones
+  `critical`/`serious`, sin exclusiones, más revisión manual.
 - Tests de movimiento reducido: no hay partículas/latidos; el estado sigue visible.
 - Tests de teclado: columna izquierda, mapa, ERD, grid y paleta.
 - Smoke real: app empaquetada contra un PostgreSQL/Redis de prueba; captura pantallas.
@@ -108,7 +109,7 @@ cargo test --workspace -- --ignored
 ## Rendimiento
 
 - Criterion para dominio puro (layout, diff, parser).
-- Playwright traces para mapa/ERD/grid; presupuesto < 16 ms por frame.
+- Trazas de rendimiento vía WebDriver para mapa/ERD/grid; presupuesto < 16 ms por frame.
 - Prueba de cancelación: < 500 ms.
 - Prueba de primeras 200 filas: < 300 ms tras el primer `RowBatch`.
 - Prueba de memoria: 10 conexiones + 100 000 filas paginadas < 300 MB.
@@ -121,8 +122,10 @@ cargo test --workspace
 cargo test --workspace -- --ignored          # Docker
 cargo llvm-cov --workspace --fail-under-lines 80
 cargo deny check
-cd ui && pnpm lint && pnpm typecheck && pnpm test
-cd e2e && pnpm test
+cargo test --manifest-path ui/Cargo.toml --lib
+cargo clippy --manifest-path ui/Cargo.toml --target wasm32-unknown-unknown --all-targets -- -D warnings
+cd ui && trunk build --release
+cd e2e && cargo test
 ```
 
 ## Definición de hecho (testing)
@@ -131,5 +134,5 @@ cd e2e && pnpm test
 - [ ] Dominio/aplicación con fakes; sin E/S.
 - [ ] Contract test del adaptador si se añadió un motor.
 - [ ] `architecture.rs`, `cqrs.rs`, `clippy`, `fmt` y cobertura en verde.
-- [ ] E2E y axe si se tocó UI.
+- [ ] E2E y auditoría a11y si se tocó UI.
 - [ ] Presupuesto de rendimiento respetado si se tocó mapa/ERD/grid.

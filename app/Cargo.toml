@@ -1,0 +1,25 @@
+[package]
+name = "arka-db-app"
+description = "Composition root de Arka DB: ventana Tauri, IPC y wiring de adaptadores."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "arka-db"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { workspace = true }
+
+[dependencies]
+arka-db-contract = { workspace = true }
+arka-db-core = { workspace = true }
+arka-db-engines = { workspace = true }
+arka-db-infra = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tauri = { workspace = true }

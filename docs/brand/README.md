@@ -7,6 +7,7 @@
 | Archivo | Uso |
 |---|---|
 | [`logo.svg`](logo.svg) | Logo principal sobre fondo cálido redondeado. Para README, web, lanzador e instaladores. |
+| [`logo.png`](logo.png) | La misma pieza en PNG 1024 × 1024, para visores que no renderizan SVG. |
 | [`logo-mark.svg`](logo-mark.svg) | Símbolo sin fondo. Para favicon, icono de bandeja, cabeceras y estados de carga. |
 | [`tokens.css`](tokens.css) | Tokens de color, tipografía, radios, sombras y movimiento. Fuente de verdad para la UI. |
 

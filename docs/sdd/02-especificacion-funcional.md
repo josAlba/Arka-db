@@ -312,7 +312,8 @@ vistas, claves foráneas ni consultas.
 y sin errores de nombres.
 
 ### F-06.1 Editor
-- Monaco con resaltado por dialecto, plegado, minimapa, búsqueda, multi-cursor y formato.
+- Editor propio en Rust (`syntect` + `sqlparser`) con resaltado por dialecto, plegado, minimapa, búsqueda,
+  multi-cursor y formato.
 - Pestañas por conexión; varias consultas por pestaña; selección para ejecutar solo un fragmento.
 - Tema oscuro/claro alineado con los tokens; fuente monoespaciada.
 - Restauración de borradores por pestaña; indicador de cambios sin guardar.
@@ -602,7 +603,8 @@ datos con red de seguridad.
 - Los errores se anuncian (`role="alert"`); los diálogos atrapan el foco y lo devuelven al cerrar.
 
 ### F-17.3 Pruebas de accesibilidad
-- axe sin violaciones `critical`/`serious` en mapa, ERD, editor, grid y wizards.
+- Auditoría automatizada con WebDriver en Rust y revisión manual: sin violaciones `critical`/`serious` en mapa, ERD,
+  editor, grid y wizards.
 - Pruebas de teclado y de movimiento reducido.
 
 ---

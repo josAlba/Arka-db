@@ -34,8 +34,8 @@ profundidad de herramientas (SQL, datos, DDL, planes, migraciones), pero sin su 
   con detalle, DDL y búsqueda global.
 - **O4. Grafo ER**: tablas y vistas como nodos; claves foráneas, vistas y dependencias como aristas; layouts, foco,
   filtros, zoom semántico y exportación.
-- **O5. SQL editor**: Monaco, dialecto, autocompletado, formato, snippets, multi-sentencia, parámetros y ejecución
-  con streaming, cancelación y límite de filas.
+- **O5. SQL editor**: editor propio en Rust con resaltado (`syntect`), dialecto, autocompletado, formato, snippets,
+  multi-sentencia, parámetros y ejecución con streaming, cancelación y límite de filas.
 - **O6. Resultados**: grid virtualizado, múltiples result sets, mensajes, tiempos, exportación y plan de ejecución visual.
 - **O7. Datos**: explorar, filtrar, ordenar, editar en línea con transacción, vista previa del SQL y concurrencia optimista.
 - **O8. Esquema y migraciones**: DDL, comparación entre conexiones/instantáneas, plan de migración con impacto y aplicación segura.
@@ -96,7 +96,7 @@ Estas restricciones **no son opcionales** y se verifican en CI (ver [00](00-cons
 - **Verificación**: `architecture.rs` y `cqrs.rs` bloquean el PR; el checklist de [AGENTS.md](../../AGENTS.md) lo repite.
 
 ## Supuestos y decisiones abiertas
-- **Stack**: Tauri 2 + Rust (DDD/CQRS) + React 19 + TypeScript + Motion + React Flow/ELK (ADR-0001).
+- **Stack**: Tauri 2 + Rust (DDD/CQRS) + UI Leptos CSR/WASM + Trunk (ADR-0010).
 - **Drivers**: nativos Rust por motor, sin JVM ni JDBC (ADR-0002).
 - **Reutilización**: se portan metadatos de dialectos de DBeaver CE (Apache-2.0) con atribución; no se adopta su
   arquitectura ni su UI. CloudBeaver se usa como referencia y, si el spike lo valida, se vendoriza su data grid

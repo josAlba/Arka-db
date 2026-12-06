@@ -3,11 +3,27 @@
 Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
 [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y versionado [SemVer](https://semver.org/lang/es/).
 
-> **Fase actual: definición.** No hay código de producto. Este changelog registra la documentación y las decisiones.
+> **Fase actual: fundaciones (0.0.x) · MVP 0.1.0 en construcción.** El changelog registra la documentación, las
+> decisiones y el código que ya compila y pasa CI.
 
 ## [Unreleased]
 
 ### Added
+- **Fundaciones (oleada 0):** workspace Cargo con `arka-db-contract`, `arka-db-core`, `arka-db-infra`,
+  `arka-db-engines` y `arka-db-app`.
+- Contrato IPC tipado (`Message`, `CommandMessage`, `QueryMessage`, `DispatchRequest`, `ErrorDto`, `StreamEvent`).
+- Shared kernel: `AppResult`/`DomainError`, `Bus` CQRS, `Ctx` con streaming y cancelación, `Clock`, `IdGenerator`,
+  `Timestamp`, `Page` y `ValueObject`.
+- Dominio inicial de `connections`: `ConnectionId`, `EngineKind`, `Environment` y `ReadOnlyPolicy` con producción
+  bloqueada por defecto.
+- Adaptadores de infraestructura: `SystemClock` y `UuidIdGenerator`.
+- Shell Tauri 2 con IPC `dispatch`, `dispatch_stream` y `cancel`, y consulta de vida `system.ping`.
+- UI **Rust/Leptos CSR + Trunk** (WASM) con tokens de marca, columna de servidores, mapa de inicio sin aristas
+  (estado vacío), inspector e IPC tipado sin Node ni TypeScript.
+- ADR-0010: UI en Rust con Tauri 2 + Leptos; sustituye la capa de UI de ADR-0001.
+- Tests bloqueantes `architecture` y `cqrs`, más tests unitarios de dominio, shared kernel e infraestructura.
+- CI en GitHub Actions para Rust (fmt, clippy, test, build) y UI (lint, typecheck, test, build).
+- Logo PNG 1024 × 1024 para README y set de iconos Tauri generado desde el SVG de marca.
 - SDD completo en `docs/sdd/` (constitución, visión, especificación funcional, arquitectura, dominio, UX, motores,
   seguridad, testing, CI/CD, roadmap e IA).
 - Reglas de arquitectura **obligatorias y bloqueantes**: DDD + CQRS + SOLID + Hexagonal (ADR-0003).
@@ -20,6 +36,7 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
 - Guías `AGENTS.md`, `CLAUDE.md`, plantilla de PR y `THIRD_PARTY_NOTICES.md`.
 
 ### Changed
+- La UI pasa de React/TypeScript a **Rust/Leptos + Trunk**; se elimina Node, pnpm y el tooling JS del repositorio.
 - El mapa de inicio no dibuja relaciones; el ERD es una vista secundaria con relaciones y cardinalidades.
 
 ### Security

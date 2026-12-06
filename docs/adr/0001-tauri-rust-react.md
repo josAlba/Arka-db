@@ -1,6 +1,9 @@
 # ADR-0001 · Tauri 2 + Rust + React 19
 
-- **Estado**: aceptada
+> **Sustituida parcialmente por [ADR-0010](0010-ui-en-rust.md)** (2026-12-06): la UI pasa a Rust con Leptos. El resto
+> —Tauri 2 como shell y Rust para el motor— sigue vigente.
+
+- **Estado**: sustituida parcialmente por [ADR-0010](0010-ui-en-rust.md)
 - **Fecha**: 2026-12-06
 - **Decisores**: mantenedor
 - **Relacionado**: [ADR-0002](0002-motores-nativos-rust.md), [ADR-0004](0004-mapa-y-grafo.md)
