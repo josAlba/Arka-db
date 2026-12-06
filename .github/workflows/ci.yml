@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, developer]
+    branches: [main, develop]
   pull_request:
-    branches: [main, developer]
+    branches: [main, develop]
   workflow_dispatch:
 
 permissions:
@@ -48,11 +48,21 @@ jobs:
       - name: Clippy (sin avisos)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Tests (incluye architecture y cqrs)
+      - name: Tests
         run: cargo test --workspace
 
-      - name: Build de la app Tauri
-        run: cargo build -p arka-db-app
+      - name: Architecture contract (bloqueante)
+        run: cargo test -p arka-db-core --test architecture
+
+      - name: CQRS contract (bloqueante)
+        run: cargo test -p arka-db-core --test cqrs
+
+      - name: Cobertura
+        uses: taiki-e/install-action@cargo-llvm-cov
+      - run: cargo llvm-cov --workspace --fail-under-lines 80
+
+      - name: Licencias y advisories
+        uses: EmbarkStudios/cargo-deny-action@v2
 
   ui:
     name: ui
@@ -86,9 +96,43 @@ jobs:
       - name: Clippy (WASM, sin avisos)
         run: cargo clippy --manifest-path ui/Cargo.toml --target wasm32-unknown-unknown --all-targets -- -D warnings
 
+      - name: Typecheck WASM
+        run: cargo check --manifest-path ui/Cargo.toml --target wasm32-unknown-unknown --all-targets
+
+      - name: Lint UI
+        run: cargo clippy --manifest-path ui/Cargo.toml --target wasm32-unknown-unknown --all-targets -- -D warnings
+
       - name: Tests de la UI
         run: cargo test --manifest-path ui/Cargo.toml --lib
 
       - name: Build WASM con Trunk
         working-directory: ui
         run: trunk build --release
+
+  tauri:
+    name: Tauri (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-14, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Dependencias Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+      - name: Herramientas de empaquetado
+        shell: bash
+        run: |
+          cargo install trunk --locked
+          cargo install tauri-cli --version "^2" --locked
+      - name: Build Tauri
+        working-directory: app
+        run: cargo tauri build --debug

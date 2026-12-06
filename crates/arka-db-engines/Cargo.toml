@@ -10,3 +10,11 @@ authors.workspace = true
 
 [dependencies]
 arka-db-core = { workspace = true }
+async-trait = { workspace = true }
+mysql_async = { workspace = true }
+redis = { workspace = true }
+rusqlite = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

@@ -7,6 +7,8 @@
 //! - la aplicación no conoce infraestructura ni motores;
 //! - los comandos mutan y devuelven `()`/id; las consultas no mutan y devuelven DTOs.
 
+pub mod catalog;
 pub mod connections;
+pub mod map;
 pub mod shared;
 pub mod system;

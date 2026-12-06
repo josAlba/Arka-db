@@ -22,6 +22,9 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
   (estado vacío), inspector e IPC tipado sin Node ni TypeScript.
 - ADR-0010: UI en Rust con Tauri 2 + Leptos; sustituye la capa de UI de ADR-0001.
 - Tests bloqueantes `architecture` y `cqrs`, más tests unitarios de dominio, shared kernel e infraestructura.
+- Persistencia local de perfiles SQLite e introspección real de SQLite, MySQL, MariaDB y Redis.
+- Wiring Tauri del mapa, listado y creación de conexiones SQLite mediante IPC; router de catálogo por motor.
+- Workflows de integración Docker, empaquetado Tauri multiplataforma, checksums y releases draft.
 - CI en GitHub Actions para Rust (fmt, clippy, test, build) y UI (lint, typecheck, test, build).
 - Logo PNG 1024 × 1024 para README y set de iconos Tauri generado desde el SVG de marca.
 - SDD completo en `docs/sdd/` (constitución, visión, especificación funcional, arquitectura, dominio, UX, motores,

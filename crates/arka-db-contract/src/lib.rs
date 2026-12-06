@@ -11,6 +11,10 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod catalog;
+pub mod connection;
+pub mod map;
+
 /// Versión del contrato IPC. Cambia cuando un mensaje o DTO rompe compatibilidad.
 pub const CONTRACT_VERSION: &str = "0.1.0";
 

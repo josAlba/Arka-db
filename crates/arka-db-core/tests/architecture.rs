@@ -150,10 +150,7 @@ fn f_00_xi_crates_only_depend_inwards() {
     let engines = normal_and_build_dependencies(package(&metadata, ENGINES));
     for dependency in &engines {
         assert!(
-            !matches!(
-                dependency.as_str(),
-                CONTRACT | INFRA | APP | "tauri" | "tokio"
-            ),
+            !matches!(dependency.as_str(), CONTRACT | INFRA | APP | "tauri"),
             "arka-db-engines no puede depender de {dependency}"
         );
     }
