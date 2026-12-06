@@ -53,6 +53,10 @@ fn normal_and_build_dependencies(package: &Package) -> Vec<String> {
 }
 
 fn collect_rust_files(directory: &Path, files: &mut Vec<PathBuf>) {
+    collect_files(directory, files, Some("rs"));
+}
+
+fn collect_files(directory: &Path, files: &mut Vec<PathBuf>, extension: Option<&str>) {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) => panic!("no se pudo leer {}: {error}", directory.display()),
@@ -61,8 +65,11 @@ fn collect_rust_files(directory: &Path, files: &mut Vec<PathBuf>) {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            collect_rust_files(&path, files);
-        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            collect_files(&path, files, extension);
+        } else if extension.is_none_or(|extension| {
+            path.extension()
+                .is_some_and(|candidate| candidate == extension)
+        }) {
             files.push(path);
         }
     }
@@ -236,4 +243,64 @@ fn f_00_xi_application_does_not_know_infrastructure_or_drivers() {
         ],
         "la aplicación solo conoce dominio, contrato y sus puertos",
     );
+}
+
+#[test]
+fn f_00_xi_ui_is_rust_only_and_depends_only_on_contract() {
+    let ui = workspace_root().join("ui");
+
+    assert!(
+        ui.join("Cargo.toml").is_file(),
+        "la UI debe ser un crate Rust"
+    );
+
+    for forbidden in [
+        "package.json",
+        "pnpm-lock.yaml",
+        "tsconfig.json",
+        "vite.config.ts",
+        "eslint.config.js",
+    ] {
+        assert!(
+            !ui.join(forbidden).exists(),
+            "la UI no puede contener tooling Node: {forbidden}"
+        );
+    }
+
+    let manifest = fs::read_to_string(ui.join("Cargo.toml")).expect("ui/Cargo.toml legible");
+    for forbidden in [
+        "arka-db-core",
+        "arka-db-infra",
+        "arka-db-engines",
+        "tauri =",
+    ] {
+        assert!(
+            !manifest.contains(forbidden),
+            "la UI no puede depender de {forbidden}"
+        );
+    }
+    assert!(
+        manifest.contains("arka-db-contract"),
+        "la UI debe usar el contrato IPC"
+    );
+    assert!(
+        manifest.contains("leptos"),
+        "la UI debe construirse con Leptos"
+    );
+
+    let mut files = Vec::new();
+    collect_files(&ui.join("src"), &mut files, None);
+    assert!(!files.is_empty(), "la UI debe tener código Rust");
+
+    for file in files {
+        let extension = file
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or_default();
+        assert!(
+            !matches!(extension, "ts" | "tsx" | "js" | "jsx"),
+            "{} introduce JavaScript/TypeScript en la UI",
+            file.display()
+        );
+    }
 }

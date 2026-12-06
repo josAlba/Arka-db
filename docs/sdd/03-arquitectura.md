@@ -2,13 +2,13 @@
 
 ## Vista general
 
-Arka DB es una aplicación **Tauri 2** con el motor en **Rust** y la interfaz en **React 19 + TypeScript** (ADR-0001).
-El núcleo es hexagonal (puertos y adaptadores), con DDD y CQRS. La UI es un cliente tipado: no conoce drivers, disco
-ni red; solo el contrato IPC.
+Arka DB es una aplicación **Tauri 2** con el motor en **Rust** y la interfaz en **Leptos CSR (Rust/WASM) + Trunk**
+(ADR-0010). El núcleo es hexagonal (puertos y adaptadores), con DDD y CQRS. La UI es un cliente tipado: no conoce
+drivers, disco ni red; solo el contrato IPC. No hay JavaScript ni TypeScript escritos a mano, ni toolchain Node.
 
 ```mermaid
 flowchart TB
-    subgraph UI["arka-db-ui · React 19 + TypeScript + Motion + React Flow"]
+    subgraph UI["arka-db-ui · Rust · Leptos CSR + Trunk (WASM)"]
         MAP["Mapa de inicio<br/>(servidores + bases, sin aristas)"]
         ERD["Grafo del esquema<br/>(tablas + relaciones)"]
         SQL["Editor SQL + resultados"]
@@ -69,7 +69,7 @@ flowchart TB
 | **Motores** | `crates/arka-db-engines` | `arka-db-core` solo traits/DTOs, drivers | Adaptadores PostgreSQL, MySQL/MariaDB, SQLite, Redis… |
 | **Plataforma** | `crates/arka-db-platform` (si hace falta) | FFI del sistema | El único crate con `unsafe`; notificaciones, energía, rutas |
 | **Entrega** | `app/` (`arka-db-app`) | todo lo anterior + Tauri | Composition root, IPC, eventos, ventana |
-| **UI** | `ui/` | **solo** `arka-db-contract` | Pantallas, mapas, grafos, editor, grid, design system |
+| **UI** | `ui/` | **solo** `arka-db-contract` | Pantallas, mapas, grafos, editor y grid en **Rust (Leptos CSR + Trunk)** |
 
 `crates/arka-db-core/tests/architecture.rs` verifica que el núcleo no declara dependencias de E/S ni usa
 `std::fs`, `std::process`, `std::net`, `std::env`, reloj del sistema ni async.
@@ -173,12 +173,13 @@ arka-db-ui ──► arka-db-contract
 - `application`: prohibido importar `arka-db-infra`, `arka-db-engines`, `arka-db-app`, `tauri` o drivers.
 - `infra` y `engines`: implementan puertos; sin reglas de negocio.
 - `app`: único composition root; único lugar con implementaciones concretas.
-- `ui`: solo `arka-db-contract`; prohibido importar Rust, drivers, SQLite o red.
+- `ui`: solo `arka-db-contract`; prohibido importar el núcleo, drivers, SQLite o red. Es un crate Rust/WASM
+  (Leptos + Trunk) y no introduce Node, TypeScript ni JavaScript escrito a mano.
 
 ### Verificación automática
 | Test | Qué comprueba | Bloquea |
 |---|---|---|
-| `crates/arka-db-core/tests/architecture.rs` | Grafo de crates, imports prohibidos, dominio sin E/S/async/reloj/serde, aplicación sin infraestructura | Sí |
+| `crates/arka-db-core/tests/architecture.rs` | Grafo de crates, imports prohibidos, dominio sin E/S/async/reloj/serde, aplicación sin infraestructura, UI Rust sin Node | Sí |
 | `crates/arka-db-core/tests/cqrs.rs` | Commands mutan y devuelven `()`/id; queries no mutan; un handler por mensaje | Sí |
 | `crates/arka-db-infra/tests/contract/*` | Cada adaptador cumple su puerto | Sí |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Lints y `unwrap`/`panic` fuera de tests | Sí |
@@ -222,7 +223,7 @@ crates/
 ├─ arka-db-engines/           # postgres, mysql, sqlite, redis, sqlserver, mongodb
 └─ arka-db-platform/          # FFI del sistema (si hace falta)
 app/                          # Tauri: main.rs, wiring.rs, ipc.rs, events.rs
-ui/                           # React: app, features, design-system, lib, bindings.ts
+ui/                           # Rust: Leptos CSR, features, design-system, ipc, styles
 docs/                         # SDD, ADR, brand, research
 ```
 
@@ -236,7 +237,7 @@ docs/                         # SDD, ADR, brand, research
 
 ## Seguridad (resumen)
 
-- Tauri con CSP estricta, `freezePrototype` y capabilities mínimas.
+- Tauri con CSP estricta (incluye `wasm-unsafe-eval`), `freezePrototype` y capabilities mínimas.
 - IPC solo acepta mensajes registrados en el bus y de la clase correcta.
 - Credenciales en el llavero; logs y auditoría redactados.
 - Producción en solo lectura; destructivo con wizard y confirmación tipada.
@@ -244,7 +245,7 @@ docs/                         # SDD, ADR, brand, research
 - Sin shell; procesos externos con args en array (si algún día hay CLI opcional).
 
 ## Decisiones clave
-- [ADR-0001](../adr/0001-tauri-rust-react.md) Tauri 2 + Rust + React 19.
+- [ADR-0001](../adr/0001-tauri-rust-react.md) Tauri 2 + Rust + React 19 (UI sustituida por ADR-0010).
 - [ADR-0002](../adr/0002-motores-nativos-rust.md) Drivers nativos; sin JVM/JDBC.
 - [ADR-0003](../adr/0003-cqrs-ddd-solid-obligatorios.md) CQRS, DDD y SOLID obligatorios y verificados.
 - [ADR-0004](../adr/0004-mapa-y-grafo.md) Mapa de inicio sin aristas + grafo ER secundario.
@@ -253,4 +254,5 @@ docs/                         # SDD, ADR, brand, research
 - [ADR-0007](../adr/0007-seguridad-credenciales-modo-lectura.md) Llavero, solo lectura y guardia de producción.
 - [ADR-0008](../adr/0008-asistente-ia-opcional.md) IA opcional multi-proveedor.
 - [ADR-0009](../adr/0009-marca-y-tema-calido.md) Marca y tema cálido derivados del logo.
+- [ADR-0010](../adr/0010-ui-en-rust.md) UI en Rust con Tauri 2 + Leptos (sustituye la UI de ADR-0001).
 - [Índice de ADRs](../adr/README.md).

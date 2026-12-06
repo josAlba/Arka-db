@@ -61,34 +61,34 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: pnpm
-        uses: pnpm/action-setup@v4
+      - name: Rust stable (WASM)
+        uses: dtolnay/rust-toolchain@stable
         with:
-          version: 12
+          targets: wasm32-unknown-unknown
 
-      - name: Node
-        uses: actions/setup-node@v4
+      - name: Caché de Cargo (UI)
+        uses: Swatinem/rust-cache@v2
         with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: ui/pnpm-lock.yaml
+          workspaces: "ui -> target"
 
-      - name: Instalar dependencias
-        working-directory: ui
-        run: pnpm install --frozen-lockfile
+      - name: Trunk
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -sSfL \
+            https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-gnu.tar.gz \
+            -o /tmp/trunk.tar.gz
+          tar -xzf /tmp/trunk.tar.gz -C "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      - name: Lint
-        working-directory: ui
-        run: pnpm lint
+      - name: Formato
+        run: cargo fmt --manifest-path ui/Cargo.toml -- --check
 
-      - name: Typecheck
-        working-directory: ui
-        run: pnpm typecheck
+      - name: Clippy (WASM, sin avisos)
+        run: cargo clippy --manifest-path ui/Cargo.toml --target wasm32-unknown-unknown --all-targets -- -D warnings
 
-      - name: Tests
-        working-directory: ui
-        run: pnpm test
+      - name: Tests de la UI
+        run: cargo test --manifest-path ui/Cargo.toml --lib
 
-      - name: Build
+      - name: Build WASM con Trunk
         working-directory: ui
-        run: pnpm build
+        run: trunk build --release

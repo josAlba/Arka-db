@@ -18,8 +18,9 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
   bloqueada por defecto.
 - Adaptadores de infraestructura: `SystemClock` y `UuidIdGenerator`.
 - Shell Tauri 2 con IPC `dispatch`, `dispatch_stream` y `cancel`, y consulta de vida `system.ping`.
-- UI React 19 + TypeScript con tokens de marca, columna de servidores, mapa de inicio sin aristas (estado vacío) e
-  inspector.
+- UI **Rust/Leptos CSR + Trunk** (WASM) con tokens de marca, columna de servidores, mapa de inicio sin aristas
+  (estado vacío), inspector e IPC tipado sin Node ni TypeScript.
+- ADR-0010: UI en Rust con Tauri 2 + Leptos; sustituye la capa de UI de ADR-0001.
 - Tests bloqueantes `architecture` y `cqrs`, más tests unitarios de dominio, shared kernel e infraestructura.
 - CI en GitHub Actions para Rust (fmt, clippy, test, build) y UI (lint, typecheck, test, build).
 - Logo PNG 1024 × 1024 para README y set de iconos Tauri generado desde el SVG de marca.
@@ -35,6 +36,7 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
 - Guías `AGENTS.md`, `CLAUDE.md`, plantilla de PR y `THIRD_PARTY_NOTICES.md`.
 
 ### Changed
+- La UI pasa de React/TypeScript a **Rust/Leptos + Trunk**; se elimina Node, pnpm y el tooling JS del repositorio.
 - El mapa de inicio no dibuja relaciones; el ERD es una vista secundaria con relaciones y cardinalidades.
 
 ### Security

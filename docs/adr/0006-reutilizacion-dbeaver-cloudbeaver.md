@@ -17,8 +17,8 @@ identidad visual.
    contra motores reales y llevan cabecera Apache-2.0 + aviso de cambios + `THIRD_PARTY_NOTICES.md`.
 2. **Referencia, no copia**: ERD, SQL editor, grid, planes, transferencia, IA. Se usan para listar features, casos
    límite y patrones de UX; la implementación es propia.
-3. **Spike de data grid**: evaluar vendorizar `@dbeaver/react-data-grid` (Apache-2.0) frente a `react-data-grid`
-   (MIT) o TanStack. Si el desacoplamiento cuesta más de ~2 días, se usa la alternativa MIT.
+3. **Grid propio**: la UI es Rust/WASM (ADR-0010), así que no se vendorizan paquetes React (`react-data-grid`,
+   TanStack). Se portan patrones de UX y se implementa un grid virtualizado en Leptos/`web-sys`.
 4. **Prohibido**: DBeaver PRO, marcas/logos, iconos, código EPL/LGPL sin análisis, y copiar archivos sin registrar
    procedencia.
 5. **Sin JVM/JDBC**: la arquitectura de drivers es nativa Rust (ADR-0002).
@@ -34,7 +34,7 @@ identidad visual.
 |---|---|
 | Incrustar DBeaver (JVM) | Peso, arranque, Eclipse; contradice “liviano” |
 | Usar CloudBeaver como frontend | Acoplado a GraphQL/MobX/servidor; no es Tauri |
-| Copiar ERD/SQL editor de DBeaver | Eclipse/GEF y Java; incompatible con React/Rust |
+| Copiar ERD/SQL editor de DBeaver | Eclipse/GEF y Java; incompatible con Rust |
 | No reutilizar nada | Se pierde conocimiento valioso y tiempo en dialectos |
 
 ## Verificación

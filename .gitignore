@@ -11,16 +11,9 @@
 **/tauri.conf.json.bak
 **/Cargo.lock.bak
 
-# Node / UI
-node_modules/
+# UI Rust (Leptos + Trunk)
 /ui/dist/
-/ui/.vite/
-/ui/coverage/
-/pnpm-debug.log*
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-.pnpm-store/
+/ui/target/
 
 # Tests / coverage
 /coverage/

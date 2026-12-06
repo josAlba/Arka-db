@@ -247,13 +247,13 @@
 - ERD: `listbox` virtualizado con `aria-activedescendant`; flechas entre vecinos; `Enter` detalle; `Space` fijar.
 - Grid: navegación por celdas, `Enter` edita, `Esc` cancela, `Ctrl/Cmd+C` copia; encabezados con `aria-sort`.
 - Movimiento reducido respetado en mapa, ERD, partículas y transiciones.
-- Pruebas axe sin violaciones `critical`/`serious`.
+- Auditoría a11y automatizada con WebDriver en Rust y revisión manual sin violaciones `critical`/`serious`.
 
 ## Rendimiento
 - Mapa: 200 servidores / 2 000 bases a 60 fps; virtualización por viewport; nodos fuera de pantalla no se montan.
 - ERD: 2 000 tablas / 10 000 aristas a 60 fps; aristas en canvas; layout en worker; sin recalcular al hacer pan.
 - Grid: 1 000 000 de filas virtualizadas; solo se renderizan las visibles; los `RowBatch` se añaden sin re-render completo.
-- Presupuesto de frame < 16 ms; pruebas con Playwright + trazas de rendimiento.
+- Presupuesto de frame < 16 ms; pruebas con WebDriver en Rust + trazas de rendimiento.
 
 ## i18n
 - Diccionarios `es` y `en`; español por defecto y fallback.

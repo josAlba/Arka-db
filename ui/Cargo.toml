@@ -1,0 +1,32 @@
+[package]
+name = "arka-db-ui"
+description = "Interfaz de Arka DB en Rust: Leptos CSR sobre Tauri 2, empaquetada con Trunk."
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/josAlba/Arka-db"
+authors = ["Arka DB contributors"]
+
+# La UI es un workspace independiente: Trunk la compila a wasm32 y no debe
+# entrar en `cargo test --workspace` del motor.
+[workspace]
+
+[dependencies]
+arka-db-contract = { path = "../crates/arka-db-contract" }
+console_error_panic_hook = "0.1"
+js-sys = "0.3"
+leptos = { version = "0.8", features = ["csr"] }
+serde = { version = "1", features = ["derive"] }
+serde-wasm-bindgen = "0.6"
+serde_json = "1"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "Document", "Element", "Node", "Url", "Window"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

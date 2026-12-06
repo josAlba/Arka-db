@@ -6,7 +6,7 @@ Si una decisión cambia, se crea una enmienda o un ADR nuevo; no se reescribe la
 | ADR | Título | Estado |
 |---|---|---|
 | [0000](0000-plantilla.md) | Plantilla | — |
-| [0001](0001-tauri-rust-react.md) | Tauri 2 + Rust + React 19 | Aceptada |
+| [0001](0001-tauri-rust-react.md) | Tauri 2 + Rust + React 19 | Sustituida parcialmente por 0010 |
 | [0002](0002-motores-nativos-rust.md) | Motores nativos Rust, sin JVM/JDBC | Aceptada |
 | [0003](0003-cqrs-ddd-solid-obligatorios.md) | CQRS, DDD y SOLID obligatorios y verificados | Aceptada (bloqueante) |
 | [0004](0004-mapa-y-grafo.md) | Mapa de inicio sin aristas + grafo ER secundario | Aceptada |
@@ -15,6 +15,7 @@ Si una decisión cambia, se crea una enmienda o un ADR nuevo; no se reescribe la
 | [0007](0007-seguridad-credenciales-modo-lectura.md) | Llavero, solo lectura y guardia de producción | Aceptada |
 | [0008](0008-asistente-ia-opcional.md) | Asistente IA opcional multi-proveedor | Aceptada |
 | [0009](0009-marca-y-tema-calido.md) | Marca y tema cálido derivados del logo | Aceptada |
+| [0010](0010-ui-en-rust.md) | UI en Rust con Tauri 2 + Leptos | Aceptada |
 
 ## Convención
 
