@@ -3,9 +3,9 @@
 Guía operativa para **agentes de IA y personas** que trabajen en este repositorio. Es de lectura obligatoria antes de
 cambiar nada.
 
-> **Fase actual: definición.** Este repositorio contiene el SDD, la marca y los agentes. **No hay código de producción
-> todavía.** No se crea scaffold, `Cargo.toml`, workflows ni componentes hasta que la spec y el ADR correspondientes
-> estén aprobados.
+> **Fase actual: fundaciones (oleada 0) y MVP 0.1.0 en construcción.** El workspace Cargo, el contrato IPC, el shared
+> kernel, los tests de arquitectura/CQRS, la CI y el shell Tauri + React ya existen. A partir de aquí se implementa por
+> feature: toda pieza nueva necesita su spec `F-XX`, su ADR si hay decisión y su test rojo antes del código.
 
 > **Fuente de verdad del diseño:** [`docs/sdd/`](docs/sdd/README.md).
 > Si un cambio contradice el SDD, primero se actualiza el SDD (o se crea un ADR en `docs/adr/`) y después se programa.
@@ -44,7 +44,7 @@ README.md               # Presentación pública
 THIRD_PARTY_NOTICES.md  # Atribuciones Apache-2.0
 ```
 
-Cuando exista el scaffold, la estructura prevista es:
+La estructura es:
 
 ```
 crates/
@@ -55,9 +55,13 @@ crates/
 └─ arka-db-platform/    # FFI del sistema (si hace falta)
 app/                    # Tauri: composition root, IPC, eventos
 ui/                     # React: app, features, design-system, lib
+.github/workflows/      # CI: Rust + UI
 ```
 
-## 3. Comandos habituales (cuando exista el scaffold)
+La estructura actual ya contiene `crates/arka-db-contract`, `crates/arka-db-core`, `crates/arka-db-infra`,
+`crates/arka-db-engines`, `app/` y `ui/`. `arka-db-platform` se creará solo si hace falta FFI del sistema.
+
+## 3. Comandos habituales
 
 ```bash
 # Backend
@@ -227,7 +231,7 @@ Una tarea está hecha cuando:
 
 ## 12. Lo que **no** se hace
 
-- No se implementa código en la fase de definición.
+- No se implementa una feature sin spec ni se anuncia un motor sin adaptador.
 - No se añaden dependencias sin revisar licencia/tamaño.
 - No se rompe la regla de dependencias «solo para esta feature».
 - No se escribe en producción sin desbloqueo explícito.

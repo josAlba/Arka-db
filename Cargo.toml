@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/arka-db-contract",
+    "crates/arka-db-core",
+    "crates/arka-db-infra",
+    "crates/arka-db-engines",
+    "app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/josAlba/Arka-db"
+authors = ["Arka DB contributors"]
+
+[workspace.dependencies]
+arka-db-contract = { path = "crates/arka-db-contract" }
+arka-db-core = { path = "crates/arka-db-core" }
+arka-db-infra = { path = "crates/arka-db-infra" }
+arka-db-engines = { path = "crates/arka-db-engines" }
+
+async-trait = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+
+tauri = { version = "2", features = [] }
+tauri-build = { version = "2", features = [] }

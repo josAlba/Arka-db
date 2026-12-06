@@ -1,0 +1,13 @@
+[package]
+name = "arka-db-infra"
+description = "Adaptadores de infraestructura de Arka DB: reloj, identificadores, repositorios y llavero."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+arka-db-core = { workspace = true }
+uuid = { workspace = true }
