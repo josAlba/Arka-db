@@ -1,0 +1,256 @@
+# 03 · Arquitectura
+
+## Vista general
+
+Arka DB es una aplicación **Tauri 2** con el motor en **Rust** y la interfaz en **React 19 + TypeScript** (ADR-0001).
+El núcleo es hexagonal (puertos y adaptadores), con DDD y CQRS. La UI es un cliente tipado: no conoce drivers, disco
+ni red; solo el contrato IPC.
+
+```mermaid
+flowchart TB
+    subgraph UI["arka-db-ui · React 19 + TypeScript + Motion + React Flow"]
+        MAP["Mapa de inicio<br/>(servidores + bases, sin aristas)"]
+        ERD["Grafo del esquema<br/>(tablas + relaciones)"]
+        SQL["Editor SQL + resultados"]
+        DAT["Grid de datos"]
+    end
+
+    subgraph APP["arka-db-app · Tauri 2 · composition root"]
+        IPC["IPC tipado<br/>dispatch / dispatch_stream"]
+        BUS["Bus CQRS"]
+        EVT["Eventos → UI"]
+        WIRE["wiring.rs"]
+    end
+
+    subgraph CORE["arka-db-core · sin E/S"]
+        CMD["Commands + handlers"]
+        QRY["Queries + handlers"]
+        DOM["Dominio<br/>Connection · Catalog · Graph · Query · Schema"]
+        PORTS[["Puertos (traits)"]]
+        PROJ["Proyecciones / read models"]
+    end
+
+    subgraph INFRA["arka-db-infra · adaptadores"]
+        REPO["Repositorios SQLite"]
+        SEC["Llavero"]
+        TUN["SSH / TLS"]
+        POOL["Pool y sesiones"]
+    end
+
+    subgraph ENG["arka-db-engines · drivers"]
+        PG["PostgreSQL"]
+        MY["MySQL / MariaDB"]
+        SQ["SQLite"]
+        RD["Redis"]
+        MS["SQL Server (P1)"]
+        MG["MongoDB (P1)"]
+    end
+
+    MAP & ERD & SQL & DAT --> IPC
+    IPC --> BUS
+    BUS --> CMD & QRY
+    CMD & QRY --> DOM
+    CMD & QRY --> PORTS
+    PORTS -. implementan .-> INFRA
+    PORTS -. implementan .-> ENG
+    PROJ --> EVT
+    EVT --> MAP & ERD & SQL & DAT
+    WIRE --> INFRA & ENG
+```
+
+## Capas = crates (regla de dependencia impuesta por Cargo)
+
+| Capa | Crate / ruta | Puede depender de | Contiene |
+|---|---|---|---|
+| **Contrato** | `crates/arka-db-contract` | `serde` | Mensajes CQRS (`Message` con `TYPE`, `KIND`, `Output`) y DTOs |
+| **Dominio** | `crates/arka-db-core/src/<ctx>/domain` | `shared` | VOs, agregados, servicios de dominio, eventos |
+| **Aplicación** | `crates/arka-db-core/src/<ctx>/application` | dominio, `shared` | Handlers (uno por mensaje), puertos (traits) |
+| **Infraestructura** | `crates/arka-db-infra` | `arka-db-core`, tokio, rusqlite/sqlx, keyring, russh | Repos, llavero, SSH/TLS, pool, proyecciones |
+| **Motores** | `crates/arka-db-engines` | `arka-db-core` solo traits/DTOs, drivers | Adaptadores PostgreSQL, MySQL/MariaDB, SQLite, Redis… |
+| **Plataforma** | `crates/arka-db-platform` (si hace falta) | FFI del sistema | El único crate con `unsafe`; notificaciones, energía, rutas |
+| **Entrega** | `app/` (`arka-db-app`) | todo lo anterior + Tauri | Composition root, IPC, eventos, ventana |
+| **UI** | `ui/` | **solo** `arka-db-contract` | Pantallas, mapas, grafos, editor, grid, design system |
+
+`crates/arka-db-core/tests/architecture.rs` verifica que el núcleo no declara dependencias de E/S ni usa
+`std::fs`, `std::process`, `std::net`, `std::env`, reloj del sistema ni async.
+
+## Bounded contexts
+
+| Contexto | Responsabilidad | Agregados / modelos clave |
+|---|---|---|
+| `connections` | Perfiles, credenciales, grupos, entornos, salud | `ConnectionProfile`, `ConnectionGroup`, `Endpoint`, `Environment`, `ReadOnlyPolicy` |
+| `catalog` | Introspección y metadatos normalizados | `CatalogSnapshot`, `DbObject`, `Table`, `Column`, `Index`, `Constraint`, `Routine` |
+| `map` | Read model del inicio: estado de servidores y bases | `ServerMap`, `ServerNode`, `DatabaseNode`, `ServerStatus` |
+| `schema` | Grafo ER, relaciones, selección/foco, DDL, diff y migraciones | `SchemaGraph`, `Relation`, `Cardinality`, `SchemaSelection`, `SchemaDiff`, `MigrationPlan` |
+| `query` | Editor, ejecución, resultados, planes, historial | `QuerySession`, `SqlStatement`, `QueryResult`, `ExecutionPlan` |
+| `data` | Navegación y edición de filas | `DataPage`, `RowDraft`, `CellChange`, `OptimisticLock` |
+| `keyvalue` | Redis: keyspace, claves, TTL, consola | `RedisKey`, `KeyValue`, `Namespace`, `KeyTtl` |
+| `workspace` | Pestañas, disposición, favoritos, consultas guardadas | `WorkspaceLayout`, `Tab`, `SavedQuery`, `RecentObject` |
+| `assistant` | IA opcional multi-proveedor | `AiProviderConfig`, `PromptContext`, `Suggestion` |
+| `audit` | Registro de acciones y consultas | `AuditEntry`, `AuditFilter` |
+
+Relaciones (context map):
+- `map` es **downstream** de `connections` y `catalog` (read model, *conformist*).
+- `schema` consume `CatalogSnapshot` y produce `SchemaGraph` y `SchemaDiff`; no conoce drivers.
+- `query` consume `CatalogSnapshot` para autocompletado; `data` consume `query` para paginar.
+- `keyvalue` es independiente; comparte el puerto de conexión y el de ejecución de comandos.
+- `assistant` es genérico: recibe contexto (esquema, SQL, plan) y devuelve sugerencias; no conoce motores.
+- `audit` se alimenta de eventos de `query`, `data` y `schema`.
+
+## CQRS
+
+```rust
+pub trait Message: Serialize + DeserializeOwned + Send + 'static {
+    const TYPE: &'static str;          // p. ej. "query.execute"
+    const KIND: MessageKind;           // Query | Command
+    type Output: Serialize + DeserializeOwned;
+}
+
+#[async_trait]
+pub trait Handler<M: Message>: Send + Sync {
+    async fn handle(&self, msg: M, ctx: &Ctx) -> AppResult<M::Output>;
+}
+```
+
+- `Bus::register::<M, _>(handler)` (un handler por mensaje; duplicados = pánico en arranque).
+- `dispatch_json(kind, type, payload, ctx)` valida que el tipo exista y sea de la clase indicada.
+- **Commands** mutan y devuelven `()` o un id; **queries** devuelven DTOs y no mutan.
+- `Ctx` lleva streaming (`ctx.emit(chunk)` → `tauri::ipc::Channel`) y cancelación cooperativa
+  (`cancel_stream` → `ctx.is_cancelled()`).
+- Middlewares del bus para auditoría y tiempos.
+
+### Flujo de una consulta
+```
+UI ─▶ invoke("dispatch_stream", {type:"query.execute", payload}) ─▶ ipc
+   ─▶ Bus ─▶ ExecuteQueryHandler ─▶ SqlStatement::parse() (dominio valida)
+   ─▶ QueryExecutor::execute() (puerto) ─▶ PostgresDriver (tokio-postgres)
+   ─▶ RowBatch ─▶ ctx.emit() ─▶ UI pinta filas
+   ─▶ QueryFinished (evento) ─▶ proyección historial/auditoría ─▶ UI refresca
+```
+
+### Flujo de un command destructivo
+```
+UI ─▶ invoke("dispatch", {type:"schema.apply_migration", payload}) ─▶ Bus
+   ─▶ ApplyMigrationHandler ─▶ MigrationPlan (dominio valida riesgo)
+   ─▶ SchemaWriter::apply() (puerto) ─▶ driver ─▶ transacción
+   ─▶ MigrationApplied (evento) ─▶ auditoría + refresco de catálogo + mapa
+```
+
+## Puertos principales
+
+| Puerto | Contexto | Adaptador(es) |
+|---|---|---|
+| `ConnectionTester` | connections | `PostgresTester`, `MySqlTester`, `SqliteTester`, `RedisTester` |
+| `SecretStore` | connections | `KeyringSecretStore` (llavero del sistema) |
+| `CatalogReader` | catalog | `PostgresCatalog`, `MySqlCatalog`, `SqliteCatalog`, `RedisCatalog` |
+| `QueryExecutor` | query | `PostgresExecutor`, `MySqlExecutor`, `SqliteExecutor`, `RedisExecutor` |
+| `QueryCanceller` | query | Cancel token por driver (`pg_cancel`, `KILL QUERY`, `sqlite3_interrupt`) |
+| `ExplainReader` | query | `PostgresExplain`, `MySqlExplain`, `SqliteExplain` |
+| `SchemaWriter` | schema | DDL por dialecto + transacciones |
+| `DataWriter` | data | `INSERT`/`UPDATE`/`DELETE` parametrizados |
+| `KeyValueReader/Writer` | keyvalue | `RedisKeyspace` |
+| `MapReader` | map | Proyección SQLite + salud en vivo |
+| `WorkspaceStore<T>` | workspace | `JsonDocumentStore` / SQLite con escritura atómica |
+| `AiCompletionPort` | assistant | `OpenRouterProvider`, `AnthropicProvider`, `OpenAIProvider`, `OllamaProvider` |
+| `AuditStore` | audit | SQLite con retención y redacción |
+| `Clock` / `IdGenerator` | shared | Inyectados; nunca `Utc::now()` en dominio |
+
+## Reglas de arquitectura obligatorias y verificación
+
+> **Bloqueantes.** No son recomendaciones. Un PR que las viole se rechaza aunque funcione.
+
+### Regla de dependencias
+```
+arka-db-app ──► arka-db-infra ──► arka-db-core (application) ──► arka-db-core (domain)
+      │                ├──► arka-db-engines
+      │                └──► arka-db-platform
+      └──────────────────────► arka-db-core (application)
+arka-db-ui ──► arka-db-contract
+```
+
+- `domain`: prohibido `tokio`, `sqlx`, `rusqlite`, `redis`, `reqwest`, `tauri`, `serde`, `std::fs`, `std::process`,
+  `std::net`, `std::env`, reloj del sistema.
+- `application`: prohibido importar `arka-db-infra`, `arka-db-engines`, `arka-db-app`, `tauri` o drivers.
+- `infra` y `engines`: implementan puertos; sin reglas de negocio.
+- `app`: único composition root; único lugar con implementaciones concretas.
+- `ui`: solo `arka-db-contract`; prohibido importar Rust, drivers, SQLite o red.
+
+### Verificación automática
+| Test | Qué comprueba | Bloquea |
+|---|---|---|
+| `crates/arka-db-core/tests/architecture.rs` | Grafo de crates, imports prohibidos, dominio sin E/S/async/reloj/serde, aplicación sin infraestructura | Sí |
+| `crates/arka-db-core/tests/cqrs.rs` | Commands mutan y devuelven `()`/id; queries no mutan; un handler por mensaje | Sí |
+| `crates/arka-db-infra/tests/contract/*` | Cada adaptador cumple su puerto | Sí |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Lints y `unwrap`/`panic` fuera de tests | Sí |
+| `cargo llvm-cov` | Dominio + aplicación ≥ 90 % | Sí |
+| `cargo deny check` | Licencias y dependencias | Sí |
+
+Si necesitas algo que el test prohíbe, la respuesta es **un puerto nuevo**, no una excepción en el test.
+
+### CQRS obligatorio
+- Commands: `Result<() | Id>`, mutan, validan invariantes.
+- Queries: `Result<Dto>`, no mutan, no abren transacciones de escritura.
+- Un handler por mensaje; los buses son la única entrada desde la UI.
+- La UI no compone consultas SQL de negocio ni hace `JOIN`s; pide read models.
+
+### DDD obligatorio
+- VOs inmutables con validación en constructor; agregados con invariantes.
+- IDs entre contextos; no referencias directas a agregados de otro contexto.
+- Eventos de dominio en pasado (`QueryFinished`, `MigrationApplied`).
+- Lenguaje ubicuo en [04](04-modelo-de-dominio.md).
+
+### SOLID obligatorio
+- **S**: un handler = un caso de uso; un componente = una responsabilidad.
+- **O**: motor/proveedor nuevo = adaptador nuevo, sin tocar el núcleo.
+- **L**: contract tests compartidos por puerto.
+- **I**: puertos pequeños; prohibido un gateway omnicomprensivo.
+- **D**: traits en aplicación; implementaciones en infraestructura; wiring en `app`.
+
+## Estructura de carpetas prevista
+
+```
+Cargo.toml
+crates/
+├─ arka-db-contract/          # mensajes CQRS y DTOs
+├─ arka-db-core/              # dominio + aplicación (sin E/S)
+│  ├─ src/shared/             # Result, DomainError, Bus, Ctx, Clock, IdGenerator
+│  ├─ src/{connections,catalog,map,schema,query,data,keyvalue,workspace,assistant,audit}/
+│  │  ├─ domain/
+│  │  └─ application/
+│  └─ tests/architecture.rs
+├─ arka-db-infra/             # repos SQLite, llavero, SSH/TLS, pool, proyecciones
+├─ arka-db-engines/           # postgres, mysql, sqlite, redis, sqlserver, mongodb
+└─ arka-db-platform/          # FFI del sistema (si hace falta)
+app/                          # Tauri: main.rs, wiring.rs, ipc.rs, events.rs
+ui/                           # React: app, features, design-system, lib, bindings.ts
+docs/                         # SDD, ADR, brand, research
+```
+
+## Datos locales
+
+- SQLite en el directorio de datos de la app: perfiles (sin secretos), grupos, ajustes, disposición, historial,
+  consultas guardadas, instantáneas de catálogo y auditoría.
+- Migraciones versionadas y escritura atómica; copia de seguridad antes de migrar.
+- Los secretos **nunca** se escriben en SQLite; solo referencias al llavero.
+- Exportación/importación de ajustes y conexiones sin secretos por defecto.
+
+## Seguridad (resumen)
+
+- Tauri con CSP estricta, `freezePrototype` y capabilities mínimas.
+- IPC solo acepta mensajes registrados en el bus y de la clase correcta.
+- Credenciales en el llavero; logs y auditoría redactados.
+- Producción en solo lectura; destructivo con wizard y confirmación tipada.
+- SQL generado con identificadores citados y valores parametrizados.
+- Sin shell; procesos externos con args en array (si algún día hay CLI opcional).
+
+## Decisiones clave
+- [ADR-0001](../adr/0001-tauri-rust-react.md) Tauri 2 + Rust + React 19.
+- [ADR-0002](../adr/0002-motores-nativos-rust.md) Drivers nativos; sin JVM/JDBC.
+- [ADR-0003](../adr/0003-cqrs-ddd-solid-obligatorios.md) CQRS, DDD y SOLID obligatorios y verificados.
+- [ADR-0004](../adr/0004-mapa-y-grafo.md) Mapa de inicio sin aristas + grafo ER secundario.
+- [ADR-0005](../adr/0005-ejecucion-streaming-cancelacion.md) Streaming, backpressure y cancelación.
+- [ADR-0006](../adr/0006-reutilizacion-dbeaver-cloudbeaver.md) Reutilización Apache-2.0 con atribución.
+- [ADR-0007](../adr/0007-seguridad-credenciales-modo-lectura.md) Llavero, solo lectura y guardia de producción.
+- [ADR-0008](../adr/0008-asistente-ia-opcional.md) IA opcional multi-proveedor.
+- [ADR-0009](../adr/0009-marca-y-tema-calido.md) Marca y tema cálido derivados del logo.
+- [Índice de ADRs](../adr/README.md).

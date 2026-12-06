@@ -1,0 +1,263 @@
+# 05 · UX / UI y grafo
+
+## Principios
+1. **El mapa es la app.** Al abrir, ves todos tus servidores y bases en un lienzo central, sin aristas, con la
+   columna izquierda siempre presente. El estado se lee de un vistazo.
+2. **Calma por defecto.** Con todo en orden, la pantalla es cálida y casi monocroma; el naranja vivo y el movimiento
+   rápido se reservan para lo que está pasando ahora o necesita atención.
+3. **Color con significado.** El color de identidad dice *quién* es el servidor (motor/grupo); el estado se expresa
+   con insignia, texto, patrón, grosor y movimiento. El rojo/ámbar de estado solo aparece en insignias.
+4. **Ver antes de hacer.** Toda acción destructiva muestra su efecto, el SQL exacto y un resumen; las acciones
+   irreversibles piden confirmación tipada.
+5. **Un paso, una decisión.** Los wizards tienen 2–5 pasos, barra de progreso, «Atrás» siempre y resumen final.
+6. **Errores que enseñan.** Cada error dice qué pasó, por qué y cómo arreglarlo, con una acción si es posible.
+7. **Teclado primero.** Paleta `Ctrl/Cmd+K`, atajos centralizados y navegación completa sin ratón.
+
+## Estructura de la ventana
+
+```
+╭──────────────────────────────────────────────────────────────────────────────────────────────╮
+│  ◈ Arka DB    Inicio   Esquema   Consultas   Datos   Historial        ⌘K   ⚙   — □ ✕        │
+├───────────────┬───────────────────────────────────────────────────────────────┬──────────────┤
+│  SERVIDORES   │                     MAPA DE INICIO                            │  INSPECTOR   │
+│  [Buscar…]    │                                                               │  shop        │
+│  ▾ Producción │   ╭──────────────╮   ╭──────────────╮   ╭──────────────╮       │  PostgreSQL  │
+│   ● shop      │   │ ● shop       │   │ ● crm        │   │ ○ legacy     │       │  ● En línea  │
+│   ● crm       │   │ PostgreSQL   │   │ MySQL        │       │ SQLite       │       │  12 ms       │
+│  ▾ Local      │   │ ▣ 4 bases    │   │ ▣ 2 bases    │       │ ▣ 1 base     │       │  3 consultas │
+│   ○ dev       │   │ 3 consultas  │       │ 0 consultas  │       │ sin conexión │       │  4 bases     │
+│   ○ lab       │   ╰──────────────╯   ╰──────────────╯   ╰──────────────╯       │  [Abrir]     │
+│  + Añadir     │                                                               │              │
+│               │   (sin líneas entre nodos: la pertenencia va dentro)          │              │
+├───────────────┴───────────────────────────────────────────────────────────────┴──────────────┤
+│  ⟳ shop · consulta en curso  ▓▓▓▓▓▓░░░░ 42 %  ·  filas 12 400 · 0:03   │  ⌘K  ·  sin telemetría │
+╰──────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+- **Barra superior**: marca, navegación (Inicio, Esquema, Consultas, Datos, Historial), paleta, ajustes.
+- **Columna izquierda**: todos los servidores, agrupados, con búsqueda, filtros y `+ Añadir`. Se puede colapsar a iconos.
+- **Centro**: el mapa (sin aristas) o, al entrar en un esquema, el grafo ER (con aristas).
+- **Inspector derecho**: detalle del servidor/base/objeto seleccionado; se pliega en anchos pequeños.
+- **Dock inferior**: ejecuciones activas, progreso, cancelar; solo aparece si hay algo en curso o si se abre.
+- Tamaño mínimo: 1100×720. En < 900 px, el inspector pasa a panel superpuesto y la columna izquierda se colapsa.
+
+## Pantalla de inicio: el mapa
+
+### Lienzo central (sin aristas)
+- Nodos de **servidor** (tarjeta grande) y de **base** (chip/tarjeta dentro del servidor o satélite).
+- **Nunca se dibujan líneas, cables ni aristas** entre servidores, bases o grupos. La relación se expresa por
+  contención (la base vive dentro de la tarjeta) o por agrupación visual (contenedor con etiqueta).
+- Fondo `--bg-0` con rejilla de puntos `--grid-dot`; pan, zoom, minimapa y «ajustar».
+- Cada tarjeta de servidor muestra:
+  - Punto de salud + nombre + host.
+  - Icono del motor + versión.
+  - Insignia de entorno (`DEV` verde, `STAGE` ámbar, `PROD` rojo) y candado si es solo lectura.
+  - Latencia, consultas activas, bases, consultas lentas, último error.
+  - Anillo/barra de pool de conexiones.
+- Cada base muestra: nombre, tamaño, tablas, consultas activas, bloqueos y estado.
+- El nodo seleccionado se eleva (`translateY(-2px)` + sombra); el resto se atenúa al 70 %. No se mueve nada más.
+
+### Estados y animación
+| Estado | Tarjeta | Animación / insignia |
+|---|---|---|
+| **En línea** | Borde de identidad, punto verde | Latido lento cada 6 s en el punto; sin movimiento si todo está en calma |
+| **Conectando** | Borde punteado | Puntos que recorren el borde de la tarjeta |
+| **Consultando** | Borde acento vivo, halo | Flujo de partículas **dentro** de la tarjeta; barra de progreso si hay % |
+| **Lenta** | Borde ámbar tenue | Insignia ⚠ ámbar que late cada 2 s |
+| **Solo lectura** | Candado ámbar | Sin animación; texto «Solo lectura» |
+| **Error** | Borde rojo, tarjeta atenuada | Insignia ✕ roja; una sacudida única al entrar |
+| **Sin conexión** | `saturate(.35)` + opacidad .72 | Insignia ⦸ + «sin conexión desde 10:42» |
+| **Desactivada** | Gris punteado | Sin animación; opacidad 50 % |
+
+- El estado **nunca** cambia el color de identidad. Un PostgreSQL caído sigue siendo azul; la ✕ roja lo explica.
+- Con movimiento reducido no hay partículas ni latidos; el estado sigue con icono, texto y patrón.
+
+### Columna izquierda
+- **Siempre visible**; se colapsa a iconos con un botón o `Ctrl/Cmd+B`.
+- Secciones por grupo (favoritos primero, luego grupos, luego «Sin grupo»).
+- Cada fila: punto de estado, icono del motor, nombre, host, entorno, latencia y acciones rápidas (conectar,
+  consultar, refrescar). El servidor seleccionado se resalta con el acento.
+- Búsqueda instantánea por nombre/host/motor; filtros por entorno, estado, grupo y favoritos.
+- `+ Añadir servidor` siempre al final; abre el wizard F-01.1.
+- Seleccionar una fila enfoca el nodo en el mapa; seleccionar un nodo enfoca la fila. Nunca se desincronizan.
+
+### Disposición
+- Modos: **Rejilla** (por defecto), **Constelación** (fuerza sin aristas), **Radial** (grupos en anillos),
+  **Columnas** (por entorno/grupo).
+- Agrupación visual por grupo/entorno/motor: contenedores redondeados con etiqueta; **sin líneas**.
+- Arrastrar nodos; la posición se guarda por usuario y modo. «Restablecer» con `spring.soft` y «Deshacer» 10 s.
+- Los nodos nuevos se colocan en el primer hueco razonable y no desordenan lo guardado.
+
+### Zoom semántico
+- **Lejos** (< 0,42): nombre, punto de estado y motor.
+- **Medio**: host, latencia, bases y contadores.
+- **Cerca**: métricas, últimas consultas y acciones.
+- El detalle aparece al acercarse; no se recorta texto de forma abrupta (crossfade).
+
+### Accesibilidad del mapa
+- La columna izquierda es una lista (`role="listbox"`) con `aria-activedescendant`; `↑/↓` recorren servidores.
+- El mapa expone una lista accesible equivalente con nombre, motor, entorno y estado.
+- `←/→` navegan entre servidores en el mapa; `Enter` abre el inspector; `Ctrl/Cmd+Enter` abre el espacio de trabajo.
+- Cada nodo tiene `aria-label` completo; el estado siempre tiene texto, no solo color.
+
+## Vista Esquema: el grafo ER (con aristas)
+
+> Es una vista **secundaria**. Se abre al entrar en una base de datos o esquema, o desde el inspector.
+> Aquí sí hay líneas: son las relaciones entre tablas. El mapa de inicio nunca las tiene.
+
+```
+╭────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ← shop / public    [Jerárquico ▾]  [Filtros]  [Aislar]  [Ajustar]  [Exportar ▾]               │
+├────────────────┬───────────────────────────────────────────────────────────────────────────────┤
+│ TABLAS (12)    │                                                                               │
+│ [Buscar…]      │    customers              orders               order_items                    │
+│                │   ╭──────────────╮      ╭──────────────╮      ╭──────────────╮               │
+│ ▸ customers    │   │ customers    │─1:N─▶│ orders       │─1:N─▶│ order_items  │               │
+│ ▸ orders     ◉ │   │ id      PK   │      │ id      PK   │      │ id      PK   │               │
+│ ▸ order_items  │   │ email        │      │ customer_id  │      │ order_id FK  │               │
+│ ▸ payments     │   ╰──────────────╯      ╰──────────────╯      ╰──────────────╯               │
+│ ▸ products     │      naranja suave       naranja intenso        naranja suave                 │
+│ ▸ audit_log    │                                                                               │
+│ …              │    payments (gris)       products (gris)       audit_log (gris)               │
+├────────────────┴───────────────────────────────────────────────────────────────────────────────┤
+│  Seleccionada: orders · customers 1:N · order_items 1:N · 12 tablas · 18 relaciones            │
+╰────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+### Columna izquierda «Tablas»
+- Todas las tablas y vistas del esquema; búsqueda, agrupación por esquema y tipo (tabla/vista/materializada).
+- Muestra filas aproximadas y un punto si tiene relaciones.
+- La fila seleccionada se marca con el acento; `↑/↓` recorren la lista; `Enter` selecciona; doble `Enter` abre.
+- La columna y el grafo comparten selección; nunca se desincronizan.
+
+### Selección con foco visual (comportamiento central)
+| Estado | Color | Opacidad | Aristas | Accesibilidad |
+|---|---|---|---|---|
+| **Seleccionada** | `--brand-500` (naranja intenso) + borde/insignia | 100 % | Sus aristas, resaltadas | `aria-selected="true"`, «Seleccionada» |
+| **Relacionada directa** (1 salto) | `--brand-300` / tinte naranja suave | 100 % | Arista con la seleccionada, resaltada con cardinalidad | «Relacionada» |
+| **No relacionada** | Gris (`filter: grayscale(1)`) | ~35 % | Ocultas o muy atenuadas | «Sin relación con la selección» |
+| **Hover relacionada** | `--brand-400` | 100 % | Arista más gruesa + tooltip | `aria-describedby` |
+| **Hover no relacionada** | Gris claro | ~55 % | — | — |
+| **Selección múltiple** | Primaria `--brand-500`; secundarias borde naranja | 100 % | Unión de vecindarios | «Seleccionada» / «Relacionada» |
+| **Sin selección** | Color de identidad de cada tabla | 100 % | Todas, con cardinalidad | — |
+
+- Al seleccionar, el resto se vuelve gris **sin moverse**; solo cambia color/opacidad y se eleva la seleccionada.
+- Limpiar la selección (`Esc` o clic en el fondo) restaura todos los colores con `stateCrossfade` de 400 ms.
+- El foco **no depende solo del color**: insignia, texto en el inspector y `aria-selected`.
+- Si la tabla no tiene relaciones, se muestra en naranja y el inspector dice «Sin relaciones».
+
+### Aristas y cardinalidad
+- Cada arista lleva una píldora con `1:1`, `1:N` o `N:M` (en la UI también `1:m` y `m:m`), con dirección y columnas.
+- Al pasar el ratón: `orders.customer_id → customers.id · 1:N · FK`.
+- FK: línea sólida; dependencia de vista: discontinua; `N:M` puede mostrarse con doble línea o píldora `N:M`.
+- Si hay varias FK entre las mismas tablas, se dibujan como aristas paralelas o se agrupan con un contador `×2`.
+- Las aristas de tablas no relacionadas con la selección se ocultan (rendimiento) o se atenúan al 15 %.
+
+### Layouts e interacción
+- Layouts: jerárquico (ELK), fuerza, radial, rejilla, manual. Cambio animado con `spring.soft`.
+- Filtros: esquema, solo tablas/vistas, con/sin relaciones, texto, profundidad de vecinos.
+- «Aislar» oculta el resto; «Enfocar» encuadra el vecindario; «Ocultar aislados» para esquemas grandes.
+- Selección múltiple, arrastrar, fijar, colapsar columnas, menú contextual.
+- Doble clic en una tabla abre su panel de detalle; arrastrar al editor inserta el nombre cualificado.
+- Exportar PNG/SVG/Mermaid/DBML.
+
+### Rendimiento
+- Sin selección: se renderizan todas las aristas visibles (canvas) con virtualización.
+- Con selección: solo se dibujan las aristas del vecindario; el resto se descarta antes de pintar.
+- 2 000 tablas / 10 000 aristas a 60 fps; el layout no se recalcula al hacer pan/zoom.
+
+## Sistema de diseño
+
+### Marca
+- Logo: [`docs/brand/logo.svg`](../brand/logo.svg) y [`logo-mark.svg`](../brand/logo-mark.svg).
+- Acento: `--brand-500 #FF7A18`; hover `#FF9A3D`; pulsado `#F25C05`.
+- Neutros cálidos: fondo `#0F0B09`, paneles `#17110D`, tarjetas `#211812`, texto `#F7EEE6`.
+- Motores: PostgreSQL `#4C8DFF`, MySQL `#F29111`, MariaDB `#B57EDC`, SQLite `#4DB6AC`, Redis `#E5484D`.
+- Paleta completa y reglas en [`docs/brand/README.md`](../brand/README.md) y
+  [`tokens.css`](../brand/tokens.css).
+
+### Tokens clave
+| Token | Oscuro | Claro | Uso |
+|---|---|---|---|
+| `--bg-0` | `#0F0B09` | `#FFF8F1` | lienzo |
+| `--bg-1` | `#17110D` | `#FFFFFF` | paneles |
+| `--bg-2` | `#211812` | `#FFF1E4` | nodos |
+| `--fg-1` | `#F7EEE6` | `#1B120D` | texto |
+| `--accent` | `#FF7A18` | `#E85D00` | acción/foco |
+| `--ok` | `#2FBF71` | `#128A4B` | conectado |
+| `--warn` | `#F5A524` | `#A15C00` | aviso |
+| `--danger` | `#E5484D` | `#C0232B` | error/prod |
+| `--info` | `#4C8DFF` | `#1F5FD0` | selección |
+
+- Tipografía: Inter Variable (UI), JetBrains Mono (SQL, cifras, planes), `tabular-nums`.
+- Escala 12/13/14/16/20/28/40; radios 8/12/16/20; espaciado base 4.
+- Nodos = tarjetas de cristal mate: fondo `--bg-2`, borde 1 px, sombra suave; el estado va en el borde/insignia,
+  nunca rellenando toda la tarjeta de color.
+
+### Componentes base
+`Button` (primary/secondary/ghost/danger) · `Wizard` + `WizardStep` · `Field` · `TextInput` · `Select` · `Toggle` ·
+`Chip` · `Badge` · `Tabs` · `Dialog` · `Toast` · `EmptyState` · `Spinner` · `Kbd` · `DataGrid` · `SqlEditor` ·
+`MapCanvas` · `ServerCard` · `DatabaseChip` · `SchemaGraph` · `PlanGraph` · `KeyInspector` · `CommandPalette` ·
+`Inspector` · `StatusBadge` · `EnvironmentBadge`.
+
+## Patrón Wizard
+```
+┌ Nueva conexión ─────────────────────────────────────────── ① Motor ─ ② Servidor ─ ③ Contexto ─ ④ Resumen ┐
+│  ¿A qué motor te vas a conectar?                                                                        │
+│  (•) PostgreSQL   ( ) MySQL   ( ) MariaDB   ( ) SQLite   ( ) Redis                                      │
+│                                                                                                         │
+│  Puerto por defecto: 5432 · TLS: prefer · Túnel SSH: opcional                                           │
+│                                                                                                         │
+│  Vista previa:  postgresql://usuario@host:5432/base                                                     │
+│                                                    [Cancelar]   [Atrás]   [Siguiente →]                  │
+└─────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+- Validación en vivo con el mismo VO de dominio (vía query `validate.*`); una sola fuente de verdad.
+- Paso «Resumen» con lista de efectos y el SQL/comando equivalente cuando aplique.
+- Acciones destructivas: botón rojo, resumen y escribir el nombre para confirmar cuando la pérdida es irreversible.
+- Con movimiento reducido, los pasos cambian con un fade de 120 ms.
+
+## Catálogo de animaciones
+| Preset | Valores | Uso |
+|---|---|---|
+| `instant` | 90 ms ease-out | hover, foco |
+| `quick` | 160 ms cubic-bezier(.2,0,0,1) | menús, chips, tooltips |
+| `smooth` | 280 ms cubic-bezier(.2,0,0,1) | paneles, cambio de vista |
+| `spring.snappy` | stiffness 500 · damping 35 | reordenar, navegación |
+| `spring.soft` | stiffness 180 · damping 22 | expansión de nodos, inspector, cambio de layout |
+| `draw` | 500 ms ease-in-out sobre `pathLength` | aparición de aristas del ERD |
+| `flow` | partículas; velocidad = filas/s | consulta en curso, filas llegando |
+| `pulse` | 2.4 s bucle | salud del servidor en línea |
+| `celebrate` | 600 ms | consulta correcta, migración aplicada |
+| `alarm` | 300 ms, 3 sacudidas ±4 px | error, conexión caída (una vez) |
+| `stateCrossfade` | 400 ms | cambio de estado |
+| `progressSpring` / `countUp` | spring / 600 ms | progreso y cifras vivas |
+| `stagger` | 30–40 ms | entrada de listas y nodos |
+| `reduced` | fade 120 ms | sustituto con movimiento reducido |
+
+- Solo se animan `transform`, `opacity`, `stroke-dashoffset` y `pathLength`; el `filter`/glow solo en consulta activa.
+- Las partículas del mapa y del grafo van en **una sola capa `<canvas>`** con un `requestAnimationFrame` compartido.
+- Se pausan con la ventana oculta/minimizada y con `prefers-reduced-motion`.
+- El estado siempre tiene icono y texto, además de color.
+
+## Accesibilidad
+- WCAG 2.1 AA: contraste, foco visible, roles ARIA, `aria-live` para resultados y errores.
+- Enlace «Saltar al contenido» como primer foco; los diálogos atrapan `Tab`/`Shift+Tab` y devuelven el foco.
+- Mapa: lista accesible equivalente; `↑/↓` en la columna, `←/→` en el lienzo, `Enter` inspector.
+- ERD: `listbox` virtualizado con `aria-activedescendant`; flechas entre vecinos; `Enter` detalle; `Space` fijar.
+- Grid: navegación por celdas, `Enter` edita, `Esc` cancela, `Ctrl/Cmd+C` copia; encabezados con `aria-sort`.
+- Movimiento reducido respetado en mapa, ERD, partículas y transiciones.
+- Pruebas axe sin violaciones `critical`/`serious`.
+
+## Rendimiento
+- Mapa: 200 servidores / 2 000 bases a 60 fps; virtualización por viewport; nodos fuera de pantalla no se montan.
+- ERD: 2 000 tablas / 10 000 aristas a 60 fps; aristas en canvas; layout en worker; sin recalcular al hacer pan.
+- Grid: 1 000 000 de filas virtualizadas; solo se renderizan las visibles; los `RowBatch` se añaden sin re-render completo.
+- Presupuesto de frame < 16 ms; pruebas con Playwright + trazas de rendimiento.
+
+## i18n
+- Diccionarios `es` y `en`; español por defecto y fallback.
+- Claves semánticas (`map.empty`, `query.cancel`, `settings.theme`); nada de literales duplicados.
+- No se traducen datos técnicos: nombres de tablas/columnas, SQL, rutas, motores, comandos.
+- `aria-label`, `title` y placeholders visibles también pasan por el diccionario.
+- Test de completitud: ninguna clave vacía; no hay literales comunes fuera del diccionario.

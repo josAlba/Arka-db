@@ -1,0 +1,127 @@
+# 07 · Seguridad y credenciales
+
+## Modelo de amenazas
+
+| Amenaza | Vector | Mitigación |
+|---|---|---|
+| Robo de credenciales | SQLite, logs, exportaciones, portapapeles, IA | Llavero del sistema; referencias opacas; redacción; nunca exportar secretos por defecto |
+| Inyección SQL | Nombres de objetos, filtros, SQL generado | Identificadores citados por dialecto; valores parametrizados; sin concatenación |
+| Acción destructiva accidental | `DROP`, `TRUNCATE`, `DELETE` sin `WHERE`, migración | Wizard, previsualización, SQL exacto, confirmación tipada, transacción/backup |
+| Escritura en producción | Entorno `prod` | Solo lectura por defecto; desbloqueo explícito; confirmación |
+| Ejecución de comandos | Shell, drivers, extensiones | Sin shell; `tokio::process::Command` con args en array; sin plugins arbitrarios |
+| Fuga por IA | Prompt con datos sensibles | Opt-in, redacción, clave propia, proveedor local opcional |
+| MITM en túnel/TLS | SSH/TLS mal validado | TOFU de huella; `verify-full`; certificados de cliente |
+| Cadena de suministro | Dependencias Rust/npm | `cargo deny`, `npm audit`, versiones fijadas, revisión de licencias |
+| Licencias | Código copiado sin aviso | Auditoría, `NOTICE`, cabeceras, CI de licencias |
+
+## Credenciales
+
+- **Solo** en el llavero del sistema (`keyring`):
+  - `connection.<id>.password`
+  - `connection.<id>.ssh.password`
+  - `connection.<id>.ssh.passphrase`
+  - `ai.<provider>.apiKey`
+- El perfil guarda `SecretRef` (opaco), usuario y método; **nunca** la contraseña.
+- La UI solo recibe `hasPassword: bool` / `hasApiKey: bool`; jamás el valor.
+- Al probar una conexión, el secreto se resuelve en el backend y se pasa al driver en memoria; no se serializa.
+- Al exportar conexiones, los secretos se excluyen por defecto. La opción «cifrar con contraseña» usa `age` o
+  AES-GCM con clave derivada (Argon2id) y lo indica claramente.
+- Los logs, la auditoría y los mensajes de error redactan: contraseñas, cadenas de conexión, tokens, cabeceras
+  `Authorization`, literales de `INSERT`/`UPDATE` sensibles (configurable).
+
+## Solo lectura y producción
+
+### `ReadOnlyPolicy`
+```rust
+pub enum ReadOnlyPolicy {
+    ReadWrite,
+    ReadOnly,
+    Locked, // prod: solo lectura hasta desbloqueo explícito
+}
+```
+
+- Una conexión `prod` nace en `Locked`.
+- Para escribir: botón «Desbloquear escritura» → explica el riesgo → pide escribir el nombre del servidor →
+  desbloquea **solo la sesión actual** (no persiste) y muestra un banner rojo mientras dure.
+- Al cerrar la pestaña o reiniciar, vuelve a `Locked`.
+- El adaptador comprueba la política **antes** de enviar la sentencia; no confía en la UI.
+- `SELECT`, `EXPLAIN` sin `ANALYZE` y metadatos están permitidos en solo lectura.
+- En Redis, los comandos de escritura (`SET`, `DEL`, `FLUSHALL`, `CONFIG SET`…) se bloquean.
+
+## SQL destructivo
+
+- Detección conservadora en el dominio (`SqlStatement::is_destructive`):
+  - `DROP`, `TRUNCATE`, `ALTER` destructivo, `DELETE`/`UPDATE` sin `WHERE`, `FLUSHALL`, `FLUSHDB`,
+    `CONFIG SET` peligroso, `GRANT`/`REVOKE` masivo.
+  - Si el parser no está seguro, **pide confirmación** (falso positivo aceptable; falso negativo no).
+- Wizard de ejecución:
+  1. **SQL exacto** que se va a ejecutar.
+  2. **Impacto** (tablas, filas estimadas, dependencias, riesgo).
+  3. **Estrategia** (transacción, backup/instantánea, ventana).
+  4. **Confirmación** (checkbox + nombre del objeto para `breaking` en prod).
+- Si el motor no soporta transacciones DDL, se avisa y se ofrece backup/instantánea previa.
+- La auditoría registra la sentencia, el usuario, la hora, la duración y el resultado.
+
+## SQL generado
+
+- Identificadores: `"..."` en PostgreSQL/SQLite, `` `...` `` en MySQL/MariaDB, `[...]` en SQL Server; escape interno
+  correcto y rechazo de `\0`.
+- Valores: siempre parámetros (`$1`, `?`); el SQL de previsualización puede mostrar literales, pero la ejecución
+  usa parámetros.
+- `WHERE` de edición/borrado construido con la PK original; si no hay PK, edición deshabilitada.
+- Límite de filas afectadas; por encima, confirmación extra.
+- Nombres de esquema/tabla/columna validados contra el catálogo antes de citar; nunca se confía en el texto del usuario.
+
+## Túneles y TLS
+
+- SSH con `russh`; clave privada, contraseña o agente; passphrase en llavero.
+- Huella del host (TOFU): se muestra y se guarda; si cambia, se bloquea y se avisa.
+- TLS:
+  - `disable` (solo local), `prefer`, `require`, `verify-ca`, `verify-full`.
+  - Certificados de cliente y CA configurables; se guardan como archivos referenciados, no como secretos en SQLite.
+- Timeouts de conexión y de handshake; errores claros.
+
+## IA y privacidad
+
+- La IA es **opt-in**. Sin configurar, no hay llamadas de red.
+- Proveedores: OpenRouter, Anthropic, OpenAI y Ollama local.
+- Antes de enviar: se redactan secretos, cadenas de conexión y, si el usuario lo pide, PII/literales.
+- El contexto se limita al esquema/consulta/plan necesarios; se muestra un resumen de lo que se envía.
+- La respuesta es una **sugerencia**; nunca se ejecuta automáticamente.
+- La clave vive en el llavero; la UI solo ve `hasApiKey`.
+- Sin telemetría. Si algún día se añade, será opt-in y documentada.
+
+## Auditoría y logs
+
+- Auditoría local en SQLite: `audit_entries` con `connection`, `action`, `sql_redacted`, `risk`, `started_at`,
+  `duration_ms`, `rows`, `outcome`, `origin`.
+- Retención configurable (por defecto 90 días); exportación CSV/JSON.
+- Logs de aplicación con niveles; nunca secretos. `tracing` con campos redactados.
+- El usuario puede borrar la auditoría y los datos locales desde Ajustes.
+
+## Cadena de suministro y licencias
+
+- `cargo deny check` en CI: licencias permitidas (MIT, Apache-2.0, BSD, ISC, MPL-2.0; GPL-3.0 para el proyecto),
+  vulnerabilidades y duplicados.
+- `npm audit`/`pnpm audit` para la UI.
+- Dependencias fijadas (`Cargo.lock`, `pnpm-lock.yaml`); actualizaciones revisadas.
+- Toda reutilización de DBeaver/CloudBeaver (Apache-2.0) se registra en `THIRD_PARTY_NOTICES.md`, con cabeceras y
+  aviso de cambios. Prohibido DBeaver PRO, marcas/logos y componentes EPL/LGPL incompatibles sin análisis.
+- El proyecto es GPL-3.0; Apache-2.0 es compatible con GPLv3. El conjunto distribuido sigue siendo GPL-3.0.
+
+## Respuesta a incidentes
+
+1. Revocar credenciales en el motor y rotarlas.
+2. Borrar la caché local de la conexión afectada.
+3. Revisar la auditoría y los logs redactados.
+4. Publicar un aviso si afecta a una release.
+5. Añadir un test de regresión y actualizar el SDD/ADR.
+
+## Checklist de seguridad por PR
+- [ ] Sin secretos en código, tests, fixtures, logs ni SQLite.
+- [ ] Sin `Command::new("sh")` ni interpolación de strings en procesos.
+- [ ] Identificadores citados y valores parametrizados.
+- [ ] `ReadOnlyPolicy` comprobada en el adaptador, no solo en la UI.
+- [ ] Destructivo con wizard y confirmación.
+- [ ] Redacción en auditoría/logs.
+- [ ] Dependencias y licencias revisadas.

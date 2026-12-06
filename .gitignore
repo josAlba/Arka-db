@@ -1,0 +1,65 @@
+# Rust
+/target/
+**/*.rs.bk
+*.pdb
+*.profraw
+
+# Tauri
+/app/target/
+/app/gen/
+/app/.tauri/
+**/tauri.conf.json.bak
+**/Cargo.lock.bak
+
+# Node / UI
+node_modules/
+/ui/dist/
+/ui/.vite/
+/ui/coverage/
+/pnpm-debug.log*
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-store/
+
+# Tests / coverage
+/coverage/
+*.lcov
+/e2e/test-results/
+/e2e/playwright-report/
+/e2e/.cache/
+/testcontainers/
+
+# Entorno y secretos
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Datos locales de la app
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+!.gitkeep
+
+# Editores
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+/logs/
+
+# Builds
+/build/
+/dist/
