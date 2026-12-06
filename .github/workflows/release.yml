@@ -98,7 +98,7 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
           MANUAL_TAG: ${{ inputs.tag }}
         run: |
-           tag="${MANUAL_TAG:-$RELEASE_TAG}"
+          tag="${MANUAL_TAG:-$RELEASE_TAG}"
           mapfile -t files < <(find artifacts -type f -print | sort)
           cat > release-notes.md <<'EOF'
           ## Signing
