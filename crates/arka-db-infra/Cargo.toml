@@ -10,4 +10,5 @@ authors.workspace = true
 
 [dependencies]
 arka-db-core = { workspace = true }
+rusqlite = { workspace = true }
 uuid = { workspace = true }

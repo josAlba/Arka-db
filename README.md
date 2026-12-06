@@ -16,8 +16,8 @@ Mapa de servidores, grafo de relaciones, SQL y datos en una app local, rápida y
 </div>
 
 > **Estado: fundaciones (0.0.x) · MVP 0.1.0 en construcción.** El workspace Rust, el contrato IPC, el bus CQRS, la
-> ventana Tauri y el mapa de inicio (estado vacío) ya compilan y pasan CI. La siguiente rebanada conecta **SQLite** de
-> extremo a extremo: conexión → catálogo → grafo ER → consulta con streaming y cancelación.
+> ventana Tauri y los adaptadores de catálogo SQLite, MySQL/MariaDB y Redis ya compilan. La siguiente rebanada conecta
+> el wizard y la UI con esos adaptadores de extremo a extremo.
 
 ## Qué es
 
@@ -43,14 +43,19 @@ DataGrip, pero sin JVM ni menús interminables.
 |---|---|
 | **Oleada 0 · fundaciones** | ✅ Workspace Cargo, contrato IPC, shared kernel, bus CQRS, tests `architecture`/`cqrs`, CI y shell Tauri + Leptos |
 | **Mapa de inicio (F-03)** | 🟡 Estructura y estado vacío; columna de servidores, lienzo sin aristas e inspector |
-| **SQLite de extremo a extremo** | 🚧 Siguiente: conexión, introspección, ERD y consulta con streaming |
-| **PostgreSQL (MVP)** | ⏳ Después de la rebanada SQLite |
-| **MySQL/MariaDB, Redis y resto** | ⏳ Oleadas 2+ |
+| **SQLite, MySQL/MariaDB y Redis** | 🟡 Adaptadores de catálogo implementados; falta wiring completo de UI/IPC |
+| **PostgreSQL (MVP)** | ⏳ Siguiente adaptador SQL |
+| **SQL Server y MongoDB** | ⏳ v1.x |
 
 ## Capturas
 
-Todavía no hay capturas de producto: el shell ya existe, pero la primera rebanada funcional aún no. El mapa y el ERD
-están especificados en [`docs/sdd/05-ux-ui.md`](docs/sdd/05-ux-ui.md) con diagramas ASCII.
+![Mapa de inicio vacío](docs/screenshots/home-empty.svg)
+
+![Mapa con servidores y bases de datos](docs/screenshots/server-map.svg)
+
+Estas capturas corresponden al shell visual y al mapa de inicio de la release `0.1.0`; el mapa mantiene la decisión
+de producto de no dibujar aristas entre servidores y bases. El diseño completo está especificado en
+[`docs/sdd/05-ux-ui.md`](docs/sdd/05-ux-ui.md).
 
 ## Motores
 

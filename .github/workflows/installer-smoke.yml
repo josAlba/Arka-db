@@ -1,0 +1,31 @@
+name: Installer smoke
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    # Real installation requires the release artifacts and a desktop runner.
+    # Keep this gate explicit rather than claiming a smoke test from a build.
+    if: github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download Linux installer
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release download "${{ github.event.release.tag_name }}" \
+          --repo "${{ github.repository }}" --pattern '*.deb' --dir artifacts
+      - name: Install and launch smoke mode
+        env:
+          ARKA_DB_SMOKE_DIR: ${{ runner.temp }}/arka-db-smoke
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ./artifacts/*.deb
+          mkdir -p "$ARKA_DB_SMOKE_DIR"
+          command -v arka-db
+          timeout 20s env ARKA_DB_SMOKE_DIR="$ARKA_DB_SMOKE_DIR" arka-db --smoke || test $? -eq 124

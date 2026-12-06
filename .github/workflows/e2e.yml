@@ -1,0 +1,37 @@
+name: E2E and accessibility
+
+on:
+  pull_request:
+    branches: [main, develop]
+    paths: ["ui/**", "app/**", "e2e/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  playwright-axe:
+    # The e2e harness is intentionally opt-in until e2e/ is added. A skipped
+    # job must not make a release appear tested when no harness exists.
+    if: hashFiles('e2e/**') != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - name: Instalar Playwright y axe
+        working-directory: e2e
+        run: npm ci && npx playwright install --with-deps chromium
+      - name: Tests E2E y auditoría axe
+        working-directory: e2e
+        run: npm test
+      - name: Publicar informe
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: e2e/playwright-report
+          if-no-files-found: ignore

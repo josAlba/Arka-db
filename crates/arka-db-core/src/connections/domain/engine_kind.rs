@@ -42,9 +42,12 @@ impl EngineKind {
         matches!(self, Self::Sqlite)
     }
 
-    /// Motores del MVP 0.1.0 (PostgreSQL y SQLite). El resto llega en oleadas posteriores.
+    /// Motores con integración prevista para el MVP actual.
     pub fn is_in_mvp(self) -> bool {
-        matches!(self, Self::Postgres | Self::Sqlite)
+        matches!(
+            self,
+            Self::Postgres | Self::MySql | Self::MariaDb | Self::Sqlite | Self::Redis
+        )
     }
 }
 
@@ -70,6 +73,6 @@ mod tests {
         assert!(!EngineKind::Postgres.is_embedded());
         assert!(EngineKind::Postgres.is_in_mvp());
         assert!(EngineKind::Sqlite.is_in_mvp());
-        assert!(!EngineKind::Redis.is_in_mvp());
+        assert!(EngineKind::Redis.is_in_mvp());
     }
 }
