@@ -56,7 +56,7 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
           MANUAL_TAG: ${{ inputs.tag }}
         run: |
-           tag="${MANUAL_TAG:-$RELEASE_TAG}"
+          tag="${MANUAL_TAG:-$RELEASE_TAG}"
           version="${tag#v}"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]
           sed -i.bak -E "s/\"version\": \"[^\"]+\"/\"version\": \"$version\"/" app/tauri.conf.json
