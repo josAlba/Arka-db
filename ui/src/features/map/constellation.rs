@@ -27,8 +27,30 @@ fn click_origin(event: &web_sys::MouseEvent) -> (f64, f64) {
     }
 }
 
-/// Bases visibles por tarjeta antes de plegar el resto.
-const VISIBLE_DATABASES: usize = 3;
+/// Con muchas conexiones las tarjetas se compactan para que sigan viéndose de un vistazo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Density {
+    Roomy,
+    Compact,
+}
+
+impl Density {
+    fn for_servers(count: usize) -> Self {
+        if count > 4 {
+            Self::Compact
+        } else {
+            Self::Roomy
+        }
+    }
+
+    /// Bases visibles por tarjeta antes de plegar el resto.
+    fn visible_databases(self) -> usize {
+        match self {
+            Self::Roomy => 3,
+            Self::Compact => 2,
+        }
+    }
+}
 
 fn enter(workspace: Workspace, connection: &str, database: &str, event: &web_sys::MouseEvent) {
     workspace.origin.set(click_origin(event));
@@ -36,6 +58,11 @@ fn enter(workspace: Workspace, connection: &str, database: &str, event: &web_sys
         connection: connection.to_owned(),
         database: database.to_owned(),
     });
+}
+
+fn more_label(hidden: usize) -> String {
+    let noun = if hidden == 1 { "base" } else { "bases" };
+    format!("+{hidden} {noun}")
 }
 
 fn database_chip(
@@ -101,7 +128,12 @@ fn signal_level(latency_ms: u32) -> usize {
     }
 }
 
-fn cluster(workspace: Workspace, server: ServerNodeDto, first: usize) -> impl IntoView {
+fn cluster(
+    workspace: Workspace,
+    server: ServerNodeDto,
+    first: usize,
+    density: Density,
+) -> impl IntoView {
     let (_, engine_name, monogram) = engine(server.engine);
     let (color, icon) = workspace.targets.with_untracked(|targets| {
         targets
@@ -128,7 +160,8 @@ fn cluster(workspace: Workspace, server: ServerNodeDto, first: usize) -> impl In
         .latency_ms
         .filter(|_| online)
         .map(|value| format!("{value} ms"));
-    let hidden = server.databases.len().saturating_sub(VISIBLE_DATABASES);
+    let visible = density.visible_databases();
+    let hidden = server.databases.len().saturating_sub(visible);
     let all = RwSignal::new(false);
     let databases = StoredValue::new(server.databases);
     let id = server.id;
@@ -176,7 +209,7 @@ fn cluster(workspace: Workspace, server: ServerNodeDto, first: usize) -> impl In
             <div class="cluster__body">
                 <div class="cluster__chips">
                     {move || {
-                        let shown = if all.get() { usize::MAX } else { VISIBLE_DATABASES };
+                        let shown = if all.get() { usize::MAX } else { visible };
                         databases
                             .get_value()
                             .into_iter()
@@ -189,7 +222,7 @@ fn cluster(workspace: Workspace, server: ServerNodeDto, first: usize) -> impl In
                     }}
                     {(hidden > 0).then(|| view! {
                         <button type="button" class="db-more" on:click=move |_| all.update(|v| *v = !*v)>
-                            {move || if all.get() { "Ver menos".to_owned() } else { format!("+{hidden} bases") }}
+                            {move || if all.get() { "Ver menos".to_owned() } else { more_label(hidden) }}
                         </button>
                     })}
                 </div>
@@ -215,8 +248,15 @@ fn cluster(workspace: Workspace, server: ServerNodeDto, first: usize) -> impl In
 pub fn Constellation() -> impl IntoView {
     let workspace = expect_context::<Workspace>();
 
+    let density = Memo::new(move |_| {
+        let count = workspace
+            .map
+            .with(|map| map.as_ref().map_or(0, |map| map.servers.len()));
+        Density::for_servers(count)
+    });
+
     view! {
-        <div class="constellation">
+        <div class="constellation" class:constellation--compact=move || density.get() == Density::Compact>
             <svg class="orbit" viewBox="0 0 1000 600" preserveAspectRatio="none" aria-hidden="true">
                 <defs>
                     <linearGradient id="cyl-shade" x1="0" x2="1" y1="0" y2="0">
@@ -232,6 +272,7 @@ pub fn Constellation() -> impl IntoView {
             </svg>
             {move || {
                 let mut order = 0;
+                let density = density.get();
                 workspace
                     .map
                     .get()
@@ -241,11 +282,30 @@ pub fn Constellation() -> impl IntoView {
                             .map(|server| {
                                 let first = order;
                                 order += server.databases.len().max(1);
-                                cluster(workspace, server, first)
+                                cluster(workspace, server, first, density)
                             })
                             .collect_view()
                     })
             }}
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f_03_1_hidden_databases_are_counted_in_singular_and_plural() {
+        assert_eq!(more_label(1), "+1 base");
+        assert_eq!(more_label(4), "+4 bases");
+    }
+
+    #[test]
+    fn f_03_1_many_connections_switch_to_compact_cards() {
+        assert_eq!(Density::for_servers(4), Density::Roomy);
+        assert_eq!(Density::for_servers(5), Density::Compact);
+        assert_eq!(Density::Roomy.visible_databases(), 3);
+        assert_eq!(Density::Compact.visible_databases(), 2);
     }
 }

@@ -9,6 +9,7 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
 ## [Unreleased]
 
 ### Added
+- Tarjetas compactas en el inicio a partir de cinco conexiones; README reescrito con logo y capturas.
 - Columna izquierda con el logo, **Inicio** y **Conexiones** (árbol desplegable).
 - Barra superior: búsqueda de conexiones, bases y tablas (`Ctrl/⌘ K`), avisos de conexiones que fallan,
   configuración y perfil local con avatar de Gravatar opcional.
