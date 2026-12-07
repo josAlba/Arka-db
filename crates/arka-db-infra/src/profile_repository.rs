@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use arka_db_core::connections::application::ConnectionRepository;
 use arka_db_core::connections::{
-    ConnectionId, ConnectionLocation, ConnectionName, ConnectionProfile, EngineKind, Environment,
-    ReadOnlyPolicy, ServerTarget, SqlitePath,
+    Appearance, ConnectionId, ConnectionLocation, ConnectionName, ConnectionProfile, EngineKind,
+    Environment, ReadOnlyPolicy, ServerTarget, SqlitePath, SshAuth, SshTunnel, TlsMode,
 };
 use arka_db_core::shared::{AppResult, DomainError};
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension};
@@ -42,6 +42,7 @@ impl SqliteProfileRepository {
                  );",
             )
             .map_err(|error| storage("migrate", error))?;
+        add_missing_columns(&connection)?;
 
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
@@ -58,7 +59,137 @@ impl SqliteProfileRepository {
     }
 }
 
+/// Columnas añadidas después de la primera versión del almacén.
+const ADDED_COLUMNS: [(&str, &str); 8] = [
+    ("tls", "TEXT"),
+    ("ssh_host", "TEXT"),
+    ("ssh_port", "INTEGER"),
+    ("ssh_user", "TEXT"),
+    ("ssh_auth", "TEXT"),
+    ("ssh_key", "TEXT"),
+    ("color", "TEXT"),
+    ("icon", "TEXT"),
+];
+
+fn add_missing_columns(connection: &Connection) -> AppResult<()> {
+    for (name, kind) in ADDED_COLUMNS {
+        let exists: bool = connection
+            .query_row(
+                "SELECT COUNT(*) > 0 FROM pragma_table_info('connection_profiles') WHERE name = ?1",
+                [name],
+                |row| row.get(0),
+            )
+            .map_err(|error| storage("migrate", error))?;
+        if !exists {
+            // Nombre y tipo salen de la constante, no de entrada externa.
+            connection
+                .execute_batch(&format!(
+                    "ALTER TABLE connection_profiles ADD COLUMN {name} {kind}"
+                ))
+                .map_err(|error| storage("migrate", error))?;
+        }
+    }
+    Ok(())
+}
+
+fn write_options(connection: &Connection, profile: &ConnectionProfile) -> AppResult<()> {
+    let ssh = profile.ssh();
+    let (auth, key) = match ssh.map(SshTunnel::auth) {
+        None => (None, None),
+        Some(SshAuth::Agent) => (Some("agent"), None),
+        Some(SshAuth::KeyFile(path)) => (Some("key"), Some(path.as_str())),
+        Some(SshAuth::Password) => (Some("password"), None),
+    };
+    let tls = match profile.tls() {
+        TlsMode::Disable => "disable",
+        TlsMode::Prefer => "prefer",
+        TlsMode::Require => "require",
+        TlsMode::VerifyFull => "verify-full",
+    };
+    connection
+        .execute(
+            "UPDATE connection_profiles
+             SET tls = ?2, ssh_host = ?3, ssh_port = ?4, ssh_user = ?5, ssh_auth = ?6,
+                 ssh_key = ?7, color = ?8, icon = ?9
+             WHERE id = ?1",
+            params![
+                profile.id().as_str(),
+                tls,
+                ssh.map(SshTunnel::host),
+                ssh.map(SshTunnel::port),
+                ssh.map(SshTunnel::user),
+                auth,
+                key,
+                profile.appearance().color(),
+                profile.appearance().icon(),
+            ],
+        )
+        .map_err(|error| storage("save", error))?;
+    Ok(())
+}
+
+fn read_options(
+    connection: &Connection,
+    profile: ConnectionProfile,
+) -> AppResult<ConnectionProfile> {
+    type Options = (
+        Option<String>,
+        Option<String>,
+        Option<u16>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let (tls, host, port, user, auth, key, color, icon): Options = connection
+        .query_row(
+            "SELECT tls, ssh_host, ssh_port, ssh_user, ssh_auth, ssh_key, color, icon
+             FROM connection_profiles WHERE id = ?1",
+            [profile.id().as_str()],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                ))
+            },
+        )
+        .map_err(|error| storage("read", error))?;
+
+    let ssh = match (host, port, user) {
+        (Some(host), Some(port), Some(user)) => {
+            let auth = match (auth.as_deref(), key) {
+                (Some("key"), Some(path)) => SshAuth::KeyFile(path),
+                (Some("password"), _) => SshAuth::Password,
+                _ => SshAuth::Agent,
+            };
+            Some(SshTunnel::new(host, port, user, auth)?)
+        }
+        _ => None,
+    };
+    let tls = match tls.as_deref() {
+        Some("prefer") => TlsMode::Prefer,
+        Some("require") => TlsMode::Require,
+        Some("verify-full") => TlsMode::VerifyFull,
+        _ => TlsMode::Disable,
+    };
+    Ok(profile
+        .with_tls(tls)
+        .with_ssh(ssh)
+        .with_appearance(Appearance::new(color, icon)?))
+}
+
 impl ConnectionRepository for SqliteProfileRepository {
+    fn update(&self, profile: &ConnectionProfile) -> AppResult<()> {
+        write_options(&*self.lock()?, profile)
+    }
+
     fn save(&self, profile: &ConnectionProfile) -> AppResult<()> {
         let connection = self.lock()?;
         let target = profile.location().display_target();
@@ -82,7 +213,7 @@ impl ConnectionRepository for SqliteProfileRepository {
         );
 
         match result {
-            Ok(_) => Ok(()),
+            Ok(_) => write_options(&connection, profile),
             Err(rusqlite::Error::SqliteFailure(inner, _))
                 if inner.code == ErrorCode::ConstraintViolation =>
             {
@@ -112,9 +243,8 @@ impl ConnectionRepository for SqliteProfileRepository {
 
         let mut profiles = Vec::new();
         for row in rows {
-            profiles.push(profile_from_stored(
-                row.map_err(|error| storage("list", error))?,
-            )?);
+            let profile = profile_from_stored(row.map_err(|error| storage("list", error))?)?;
+            profiles.push(read_options(&connection, profile)?);
         }
         Ok(profiles)
     }
@@ -134,7 +264,11 @@ impl ConnectionRepository for SqliteProfileRepository {
             .optional()
             .map_err(|error| storage("find", error))?;
 
-        stored.map(profile_from_stored).transpose()
+        stored
+            .map(profile_from_stored)
+            .transpose()?
+            .map(|profile| read_options(&connection, profile))
+            .transpose()
     }
 }
 
@@ -159,7 +293,11 @@ fn profile_from_stored(stored: StoredProfile) -> AppResult<ConnectionProfile> {
         EngineKind::Sqlite => ConnectionLocation::Sqlite {
             path: SqlitePath::new(location)?,
         },
-        EngineKind::MySql | EngineKind::MariaDb | EngineKind::Redis => {
+        EngineKind::MySql
+        | EngineKind::MariaDb
+        | EngineKind::Redis
+        | EngineKind::Postgres
+        | EngineKind::InfluxDb => {
             let (host_port, database) = location
                 .split_once('/')
                 .map_or((location.as_str(), None), |(a, b)| (a, Some(b)));
@@ -184,6 +322,8 @@ fn profile_from_stored(stored: StoredProfile) -> AppResult<ConnectionProfile> {
                 EngineKind::MySql => ConnectionLocation::MySql { target },
                 EngineKind::MariaDb => ConnectionLocation::MariaDb { target },
                 EngineKind::Redis => ConnectionLocation::Redis { target },
+                EngineKind::Postgres => ConnectionLocation::Postgres { target },
+                EngineKind::InfluxDb => ConnectionLocation::InfluxDb { target },
                 _ => unreachable!(),
             }
         }
@@ -219,6 +359,7 @@ fn engine_to_str(engine: EngineKind) -> &'static str {
         EngineKind::Redis => "redis",
         EngineKind::SqlServer => "sqlserver",
         EngineKind::MongoDb => "mongodb",
+        EngineKind::InfluxDb => "influxdb",
     }
 }
 
@@ -231,6 +372,7 @@ fn engine_from_str(value: &str) -> AppResult<EngineKind> {
         "redis" => Ok(EngineKind::Redis),
         "sqlserver" => Ok(EngineKind::SqlServer),
         "mongodb" => Ok(EngineKind::MongoDb),
+        "influxdb" => Ok(EngineKind::InfluxDb),
         other => Err(DomainError::new(
             "connections.storage-error",
             "Motor desconocido en el almacén",
@@ -300,6 +442,22 @@ mod tests {
             .expect("exists");
         assert_eq!(found.id().as_str(), "conn-1");
         assert_eq!(found.location().display_target(), "/tmp/shop.db");
+    }
+
+    #[test]
+    fn f_01_6_repository_round_trips_tunnel_tls_and_appearance() {
+        let repository = SqliteProfileRepository::in_memory().expect("repo");
+        let ssh = SshTunnel::new("bastion", 2222, "ana", SshAuth::KeyFile("/k".into()));
+        let saved = profile("conn-1", "Tienda")
+            .with_tls(TlsMode::Require)
+            .with_ssh(Some(ssh.expect("ssh")));
+        repository.save(&saved).expect("save");
+        let colored = saved.with_appearance(
+            Appearance::new(Some("#FF7A18".into()), Some("shop".into())).expect("aspecto"),
+        );
+        repository.update(&colored).expect("update");
+
+        assert_eq!(repository.list().expect("list"), [colored]);
     }
 
     #[test]

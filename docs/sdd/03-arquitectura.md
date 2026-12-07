@@ -38,12 +38,13 @@ flowchart TB
     end
 
     subgraph ENG["arka-db-engines · drivers"]
-        PG["PostgreSQL"]
-        MY["MySQL / MariaDB"]
+         PG["PostgreSQL"]
+         IF["InfluxDB"]
+         MY["MySQL / MariaDB"]
         SQ["SQLite"]
         RD["Redis"]
         MS["SQL Server (P1)"]
-        MG["MongoDB (P1)"]
+         MG["MongoDB (P1)"]
     end
 
     MAP & ERD & SQL & DAT --> IPC
@@ -65,8 +66,8 @@ flowchart TB
 | **Contrato** | `crates/arka-db-contract` | `serde` | Mensajes CQRS (`Message` con `TYPE`, `KIND`, `Output`) y DTOs |
 | **Dominio** | `crates/arka-db-core/src/<ctx>/domain` | `shared` | VOs, agregados, servicios de dominio, eventos |
 | **Aplicación** | `crates/arka-db-core/src/<ctx>/application` | dominio, `shared` | Handlers (uno por mensaje), puertos (traits) |
-| **Infraestructura** | `crates/arka-db-infra` | `arka-db-core`, tokio, rusqlite/sqlx, keyring, russh | Repos, llavero, SSH/TLS, pool, proyecciones |
-| **Motores** | `crates/arka-db-engines` | `arka-db-core` solo traits/DTOs, drivers | Adaptadores PostgreSQL, MySQL/MariaDB, SQLite, Redis… |
+| **Infraestructura** | `crates/arka-db-infra` | `arka-db-core`, tokio, rusqlite/sqlx, keyring | Repos, llavero, SSH/TLS, pool, proyecciones |
+| **Motores** | `crates/arka-db-engines` | `arka-db-core` solo traits/DTOs, drivers | Adaptadores PostgreSQL, InfluxDB, MySQL/MariaDB, SQLite, Redis… |
 | **Plataforma** | `crates/arka-db-platform` (si hace falta) | FFI del sistema | El único crate con `unsafe`; notificaciones, energía, rutas |
 | **Entrega** | `app/` (`arka-db-app`) | todo lo anterior + Tauri | Composition root, IPC, eventos, ventana |
 | **UI** | `ui/` | **solo** `arka-db-contract` | Pantallas, mapas, grafos, editor y grid en **Rust (Leptos CSR + Trunk)** |
@@ -142,7 +143,7 @@ UI ─▶ invoke("dispatch", {type:"schema.apply_migration", payload}) ─▶ Bu
 |---|---|---|
 | `ConnectionTester` | connections | `PostgresTester`, `MySqlTester`, `SqliteTester`, `RedisTester` |
 | `SecretStore` | connections | `KeyringSecretStore` (llavero del sistema) |
-| `CatalogReader` | catalog | `PostgresCatalog`, `MySqlCatalog`, `SqliteCatalog`, `RedisCatalog` |
+| `CatalogReader` | catalog | `PostgresCatalog`, `InfluxDbCatalog`, `MySqlCatalog`, `SqliteCatalog`, `RedisCatalog` |
 | `QueryExecutor` | query | `PostgresExecutor`, `MySqlExecutor`, `SqliteExecutor`, `RedisExecutor` |
 | `QueryCanceller` | query | Cancel token por driver (`pg_cancel`, `KILL QUERY`, `sqlite3_interrupt`) |
 | `ExplainReader` | query | `PostgresExplain`, `MySqlExplain`, `SqliteExplain` |

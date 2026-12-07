@@ -1,143 +1,133 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use arka_db_contract::map::{ServerMapDto, ServerNodeDto, ServerStatusDto};
 use leptos::prelude::*;
 
-use crate::{brand, ipc};
+use super::constellation::Constellation;
+use crate::brand;
+use crate::features::assistant::AssistantPanel;
+use crate::features::map::{Dialog, Workspace};
+use crate::features::schema::SchemaView;
+use crate::features::settings::{SettingsDialog, Shell};
+use crate::features::topbar::TopBar;
+use crate::features::tree::TreeView;
+use crate::features::wizard::ConnectionDialog;
 
-fn status_label(status: ServerStatusDto) -> &'static str {
-    match status {
-        ServerStatusDto::Online => "En línea",
-        ServerStatusDto::Error => "Error",
-        ServerStatusDto::Offline => "Fuera de línea",
-    }
-}
-
-fn server_row(server: ServerNodeDto) -> impl IntoView {
-    let name = server.name.clone();
-    let status = status_label(server.status);
-    view! {
-        <button class="server-row" type="button" aria-label=format!("{}, {}", name, status)>
-            <span class="server-row__status" aria-hidden="true"></span>
-            <span class="server-row__name">{server.name}</span>
-            <span class="server-row__engine">{format!("{:?}", server.engine)}</span>
-            <span class="server-row__status-label">{status}</span>
-        </button>
-    }
-}
-
-/// Pantalla de inicio (F-03): columna izquierda con servidores, mapa central sin aristas
-/// e inspector. La primera release ya consulta el mapa real mediante IPC.
+/// Pantalla principal: árbol a la izquierda y, al centro, el mapa de bases (F-03) o,
+/// tras el zoom, el grafo de tablas (F-04).
 #[component]
 pub fn MapScreen() -> impl IntoView {
-    let search = RwSignal::new(String::new());
-    let map = RwSignal::new(None::<ServerMapDto>);
-    let error = RwSignal::new(None::<String>);
-    let reload = RwSignal::new(0_u32);
-
+    let workspace = Workspace::new();
+    provide_context(workspace);
+    let shell = Shell::new();
+    provide_context(shell);
     Effect::new(move |_| {
-        let _ = reload.get();
-        if !ipc::is_tauri() {
-            return;
-        }
-        wasm_bindgen_futures::spawn_local(async move {
-            match ipc::server_map().await {
-                Ok(value) => {
-                    error.set(None);
-                    map.set(Some(value));
-                }
-                Err(value) => error.set(Some(value.message().to_owned())),
-            }
-        });
+        workspace.refresh();
+        shell.reload();
     });
+    let show_connections = RwSignal::new(true);
+    let settings_open = Memo::new(move |_| shell.dialog.with(Option::is_some));
 
-    let create_connection = move |_| {
-        let Some(window) = web_sys::window() else {
-            return;
-        };
-        let Ok(Some(name)) = window.prompt_with_message("Nombre de la conexión") else {
-            return;
-        };
-        let Ok(Some(path)) = window.prompt_with_message("Ruta del archivo SQLite") else {
-            return;
-        };
-        wasm_bindgen_futures::spawn_local(async move {
-            if let Err(value) = ipc::create_sqlite(name, path).await {
-                error.set(Some(value.message().to_owned()));
-            } else {
-                reload.update(|value| *value = value.saturating_add(1));
-            }
-        });
+    let create_connection = move |_| workspace.dialog.set(Some(Dialog::New));
+
+    let has_servers = Memo::new(move |_| {
+        workspace
+            .map
+            .with(|map| map.as_ref().is_some_and(|map| !map.servers.is_empty()))
+    });
+    let is_open = Memo::new(move |_| workspace.open.with(Option::is_some));
+    let origin = move || {
+        let (x, y) = workspace.origin.get();
+        format!("--origin:{x:.1}% {y:.1}%")
     };
 
     view! {
         <div class="app-body">
-            <aside class="server-column" aria-label="Servidores">
-                <div class="column-header">
-                    <h2>"Servidores"</h2>
-                    <span class="count-badge">
-                        {move || map.get().map(|value| value.servers.len()).unwrap_or_default()}
-                    </span>
+            <aside class="server-column" aria-label="Navegación">
+                <div class="side-brand">
+                    <img src=brand::logo_url() alt="" width="44" height="44" />
+                    <h1>"Arka " <b>"DB"</b></h1>
                 </div>
-                <div class="column-search">
-                    <label class="arka-sr-only" for="server-search">"Buscar servidores"</label>
-                    <input
-                        id="server-search"
-                        class="field"
-                        type="search"
-                        prop:value=move || search.get()
-                        on:input=move |event| search.set(event_target_value(&event))
-                        placeholder="Buscar servidores"
-                        autocomplete="off"
-                    />
-                </div>
-                <div class="column-scroll">
-                    {move || {
-                        let term = search.get().to_lowercase();
-                        map.get()
-                            .map(|value| {
-                                value.servers.into_iter()
-                                    .filter(|server| term.is_empty() || server.name.to_lowercase().contains(&term))
-                                    .map(server_row)
-                                    .collect_view()
-                                    .into_any()
-                            })
-                            .unwrap_or_else(|| view! {
-                                <div class="column-empty">
-                                    <p class="column-empty__title">"Aún no hay servidores"</p>
-                                    <p class="column-empty__text">"Crea una conexión para verla aquí."</p>
-                                </div>
-                            }.into_any())
-                    }}
+                <nav class="side-nav">
+                    <button
+                        type="button"
+                        class="side-nav__item"
+                        aria-current=move || (!is_open.get()).then_some("page")
+                        on:click=move |_| workspace.leave()
+                    >
+                        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                            <path d="M3 11l9-8 9 8M5 9.5V21h5v-6h4v6h5V9.5" />
+                        </svg>
+                        <span>"Inicio"</span>
+                    </button>
+                    <button
+                        type="button"
+                        class="side-nav__item"
+                        aria-expanded=move || show_connections.get().to_string()
+                        on:click=move |_| show_connections.update(|open| *open = !*open)
+                    >
+                        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                            <ellipse cx="12" cy="5" rx="8" ry="3" />
+                            <path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" />
+                        </svg>
+                        <span>"Conexiones"</span>
+                        <span class="count-badge">
+                            {move || workspace.map.with(|map| map.as_ref().map_or(0, |map| map.servers.len()))}
+                        </span>
+                    </button>
+                </nav>
+                <div class="side-tree">
+                    <Show when=move || show_connections.get()>
+                        <TreeView />
+                    </Show>
                 </div>
                 <div class="column-footer">
                     <button type="button" class="button button--ghost" on:click=create_connection>
-                        "+ Nueva conexión SQLite"
+                        "+ Nueva conexión"
                     </button>
                 </div>
             </aside>
 
-            <main class="map-canvas arka-canvas" aria-label="Mapa de servidores y bases de datos">
-                <div class="map-empty">
-                    <img class="map-empty__logo" src=brand::logo_url() alt="Arka DB" width="148" height="148" />
-                    <p class="eyebrow">"Mapa de inicio"</p>
-                    <h1>"Tu mapa de datos"</h1>
-                    <p class="map-empty__lead">
-                        "Servidores y bases en un lienzo, " <strong>"sin líneas"</strong>
-                    </p>
-                    {move || error.get().map(|message| view! {
-                        <p class="map-empty__hint" role="alert">{message}</p>
-                    })}
-                    <button type="button" class="button button--primary" on:click=create_connection>
-                        "Crear mi primera conexión SQLite"
-                    </button>
+            <div class="main-column">
+            <TopBar />
+            <div class="main-row">
+            <main class="stage arka-canvas" style=origin>
+                <div
+                    class="stage__layer stage__map"
+                    class:stage__map--behind=move || is_open.get()
+                    aria-label="Mapa de servidores y bases de datos"
+                >
+                    <Show
+                        when=move || has_servers.get()
+                        fallback=move || view! {
+                            <div class="map-empty">
+                                <img class="map-empty__logo" src=brand::logo_url() alt="Arka DB" width="148" height="148" />
+                                <h1>"Tu mapa de datos"</h1>
+                                <p class="map-empty__lead">"Crea una conexión para ver tus bases aquí."</p>
+                                <button type="button" class="button button--primary" on:click=create_connection>
+                                    "Crear mi primera conexión"
+                                </button>
+                            </div>
+                        }
+                    >
+                        <Constellation />
+                    </Show>
                 </div>
+                <Show when=move || is_open.get()>
+                    <div class="stage__layer stage__schema">
+                        <SchemaView />
+                    </div>
+                </Show>
+                {move || workspace.error.get().map(|message| view! {
+                    <p class="stage__error" role="alert">{message}</p>
+                })}
             </main>
-
-            <aside class="inspector" aria-label="Inspector del servidor">
-                <h2 class="inspector__title">"Inspector"</h2>
-                <p class="inspector__empty">"Selecciona un servidor para ver su estado."</p>
-            </aside>
+            <AssistantPanel />
+            </div>
+            </div>
+            <Show when=move || settings_open.get()>
+                <SettingsDialog />
+            </Show>
+            {move || workspace.dialog.get().map(|dialog| view! { <ConnectionDialog dialog=dialog /> })}
         </div>
     }
 }

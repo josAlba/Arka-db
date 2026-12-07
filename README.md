@@ -1,162 +1,222 @@
 <div align="center">
 
-<img src="docs/brand/logo.png" width="120" alt="Arka DB" />
+<img src="docs/brand/logo.png" width="140" alt="Logo de Arka DB" />
 
 # Arka DB
 
 **El gestor de bases de datos que se ve.**
-Mapa de servidores, grafo de relaciones, SQL y datos en una app local, rápida y visual. Escrito en Rust.
 
-[![Licencia](https://img.shields.io/badge/licencia-GPL--3.0-blue)](LICENSE)
+Tus servidores en un mapa, tus tablas en un grafo.<br />
+Una app de escritorio local, escrita en Rust.
+
 [![CI](https://github.com/josAlba/Arka-db/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/josAlba/Arka-db/actions/workflows/ci.yml)
-[![Rust](https://img.shields.io/badge/Rust-Tauri%202-orange?logo=rust)](https://tauri.app)
-[![Leptos](https://img.shields.io/badge/Leptos-Rust%20%2F%20WASM-ef3939)](https://leptos.dev)
-[![Estado](https://img.shields.io/badge/estado-fundaciones%20%C2%B7%20MVP%200.1-informational)](#estado)
+[![Licencia](https://img.shields.io/badge/licencia-GPL--3.0-blue)](LICENSE)
+[![Tauri](https://img.shields.io/badge/Tauri%202-Rust-orange?logo=rust)](https://tauri.app)
+[![Leptos](https://img.shields.io/badge/Leptos-WASM-ef3939)](https://leptos.dev)
+[![Estado](https://img.shields.io/badge/estado-en%20desarrollo-informational)](#estado-del-proyecto)
+
+[Características](#características) · [Motores](#motores) · [Primeros pasos](#primeros-pasos) ·
+[Asistente IA](#asistente-ia) · [Arquitectura](#arquitectura) · [English](#english)
+
+<br />
+
+<img src="docs/screenshots/server-map.png" alt="Pantalla de inicio con una tarjeta animada por servidor y sus bases de datos" />
 
 </div>
 
-> **Estado: fundaciones (0.0.x) · MVP 0.1.0 en construcción.** El workspace Rust, el contrato IPC, el bus CQRS, la
-> ventana Tauri y los adaptadores de catálogo SQLite, MySQL/MariaDB y Redis ya compilan. La siguiente rebanada conecta
-> el wizard y la UI con esos adaptadores de extremo a extremo.
+> [!NOTE]
+> Arka DB está **en desarrollo**. Hoy sirve para conectarse y explorar la estructura de las bases; el editor SQL y
+> la edición de datos todavía no existen. Los instaladores de la
+> [página de releases](https://github.com/josAlba/Arka-db/releases) no están firmados.
+>
+> Las capturas son de la interfaz real con datos de ejemplo.
 
-## Qué es
+## Características
 
-Arka DB es un gestor de bases de datos de escritorio con la calma visual de Arka y la profundidad de DBeaver o
-DataGrip, pero sin JVM ni menús interminables.
+### Todo de un vistazo
 
-- **Inicio = mapa vivo**: al abrir, ves todos tus servidores y bases de datos en un lienzo central, **sin líneas ni
-  aristas**, con su estado, latencia, consultas activas y avisos. La **columna izquierda** tiene todos los servidores.
-- **Esquema = grafo ER**: al entrar en una base de datos, ves sus tablas y relaciones. La **columna izquierda** lista
-  todas las tablas; al seleccionar una, la seleccionada se pinta en **naranja intenso**, las relacionadas en
-  **naranja suave**, el resto en **gris**, y las aristas muestran la cardinalidad (`1:1`, `1:N`, `N:M`).
-- **Consultas**: editor SQL en Rust con resaltado (`syntect`), autocompletado desde el catálogo, ejecución con
-  streaming, cancelación y plan visual.
-- **Datos**: grid virtualizado, filtros, edición con transacción, vista previa del SQL y concurrencia optimista.
-- **Esquema**: DDL, comparación, migraciones con impacto y aplicación segura.
-- **Redis**: keyspace con `SCAN`, inspector de claves, TTL, memoria y mapa de namespaces.
-- **Seguridad**: credenciales en el llavero, producción en solo lectura, guardia de SQL destructivo y auditoría.
-- **IA opcional**: OpenRouter, Anthropic, OpenAI u Ollama; sugiere, nunca ejecuta.
+La pantalla de inicio muestra cada servidor con su estado, latencia y bases de datos, sin líneas entre ellos. A
+partir de cinco conexiones las tarjetas se compactan para que sigan cabiendo.
 
-## Estado
+<img src="docs/screenshots/server-map-many.png" alt="Pantalla de inicio con diez conexiones en tarjetas compactas" />
 
-| Pieza | Estado |
+### Esquema como grafo
+
+Pulsa una base y entra en ella: tablas y relaciones con cardinalidad `1:1`, `1:N` y `N:M`. La tabla elegida se pinta
+en naranja intenso, sus relacionadas en naranja suave y el resto en gris. La columna izquierda la despliega a la vez.
+
+<img src="docs/screenshots/schema-graph.png" alt="Grafo de tablas con la tabla orders seleccionada y sus relaciones resaltadas" />
+
+### Conexiones en cuatro pasos
+
+Motor, datos de conexión, aspecto y prueba. Con TLS, túnel SSH, contraseña guardada en el llavero del sistema y un
+color e icono propios para reconocer cada conexión.
+
+<img src="docs/screenshots/new-connection.png" alt="Asistente de nueva conexión en el paso de elegir motor" />
+
+### Siempre a mano
+
+| | |
 |---|---|
-| **Oleada 0 · fundaciones** | ✅ Workspace Cargo, contrato IPC, shared kernel, bus CQRS, tests `architecture`/`cqrs`, CI y shell Tauri + Leptos |
-| **Mapa de inicio (F-03)** | 🟡 Estructura y estado vacío; columna de servidores, lienzo sin aristas e inspector |
-| **SQLite, MySQL/MariaDB y Redis** | 🟡 Adaptadores de catálogo implementados; falta wiring completo de UI/IPC |
-| **PostgreSQL (MVP)** | ⏳ Siguiente adaptador SQL |
-| **SQL Server y MongoDB** | ⏳ v1.x |
+| **Búsqueda global** | Salta a cualquier conexión, base o tabla |
+| **Avisos** | Las conexiones que no responden, con el motivo |
+| **Perfil** | Nombre local y avatar de Gravatar opcional |
+| **Árbol de conexiones** | Entorno → conexión → bases → tablas → columnas |
 
-## Capturas
-
-![Mapa de inicio vacío](docs/screenshots/home-empty.svg)
-
-![Mapa con servidores y bases de datos](docs/screenshots/server-map.svg)
-
-Estas capturas corresponden al shell visual y al mapa de inicio de la release `0.1.0`; el mapa mantiene la decisión
-de producto de no dibujar aristas entre servidores y bases. El diseño completo está especificado en
-[`docs/sdd/05-ux-ui.md`](docs/sdd/05-ux-ui.md).
+| Atajo | Acción |
+|---|---|
+| `Ctrl/⌘ K` | Buscar |
+| `Ctrl/⌘ I` | Abrir o cerrar el asistente |
+| `Ctrl/⌘ Intro` | Enviar al asistente |
+| `Esc` | Quitar la selección o volver al mapa |
 
 ## Motores
 
-| Motor | v1 | Notas |
+| Motor | Estado | Autenticación y transporte |
 |---|---|---|
-| PostgreSQL | ✅ | `pg_catalog`, `EXPLAIN` JSON, cancelación |
-| MySQL | ✅ | `information_schema`, `EXPLAIN` JSON |
-| MariaDB | ✅ | Compatible con MySQL, dialecto propio |
-| SQLite | ✅ | `PRAGMA`, `EXPLAIN QUERY PLAN`, archivo local |
-| Redis | ✅ | `SCAN`, TTL, memoria, consola |
-| SQL Server | 🚧 v1.x | `tiberius` |
-| MongoDB | 🚧 v1.x | `mongodb` |
+| PostgreSQL | ✅ Disponible | Contraseña · TLS · túnel SSH |
+| MySQL | ✅ Disponible | Contraseña · TLS · túnel SSH |
+| MariaDB | ✅ Disponible | Contraseña · TLS · túnel SSH |
+| SQLite | ✅ Disponible | Archivo local |
+| Redis | ✅ Disponible | `AUTH` · TLS · túnel SSH |
+| InfluxDB 2 | ✅ Disponible | Token (lista los buckets) |
+| SQL Server | ⏳ Previsto | v1.x |
+| MongoDB | ⏳ Previsto | v1.x |
+
+## Primeros pasos
+
+### Instalar
+
+Descarga el instalador de tu sistema desde [releases](https://github.com/josAlba/Arka-db/releases) (Linux, Windows y
+macOS). No están firmados, así que el sistema pedirá confirmación al abrirlos; comprueba la descarga con
+`SHA256SUMS`.
+
+### Requisitos
+
+- Rust estable 1.85 o superior.
+- El objetivo `wasm32-unknown-unknown` y [Trunk](https://trunkrs.dev). No hace falta Node.
+- Un cliente `ssh` si vas a usar túneles.
+- En Linux, las bibliotecas de WebKitGTK:
+
+```bash
+sudo apt-get install build-essential libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
+```
+
+### Ejecutar desde el código
+
+```bash
+git clone https://github.com/josAlba/Arka-db.git
+```
+
+```bash
+rustup target add wasm32-unknown-unknown
+```
+
+```bash
+cargo install trunk --locked
+```
+
+En una terminal, desde la raíz del proyecto, la interfaz:
+
+```bash
+cd ui && trunk serve
+```
+
+En otra, la aplicación:
+
+```bash
+cargo run -p arka-db-app
+```
+
+El pie de la ventana debe mostrar «Motor conectado».
+
+## Asistente IA
+
+Es **opcional** y no hace ninguna llamada hasta que lo configuras en **Configuración → Asistente IA** con tu clave de
+[OpenRouter](https://openrouter.ai) y un modelo.
+
+<img src="docs/screenshots/assistant.png" alt="Asistente IA proponiendo una consulta SQL junto al grafo de tablas" />
+
+- **Qué se envía:** tu mensaje, la conversación y los nombres, tipos y claves de las tablas de la base abierta. Puedes
+  verlo antes de enviar.
+- **Qué no se envía:** filas, valores por defecto, contraseñas de conexión ni direcciones de tus servidores.
+- **Propone, no ejecuta:** las respuestas son sugerencias que tú revisas.
+- El círculo del cuadro de texto estima cuánto contexto del modelo estás usando.
+
+OpenRouter reenvía la petición al proveedor del modelo elegido y puede cobrarte por ella. Todavía no hay streaming ni
+otros proveedores.
+
+## Seguridad y privacidad
+
+- Las contraseñas, frases de paso y claves de API se guardan en el **llavero del sistema**.
+- Las conexiones de producción se abren en **solo lectura**.
+- **Sin telemetría.** Gravatar solo se consulta si escribes tu correo en el perfil.
+
+Detalle en [seguridad y credenciales](docs/sdd/07-seguridad-y-credenciales.md).
 
 ## Arquitectura
 
-**Tauri 2 + Rust + Leptos**. El motor es Rust puro con **DDD + CQRS + SOLID + Hexagonal + TDD**; la UI es Rust
-compilado a WASM con **Leptos CSR + Trunk**, un cliente tipado sobre IPC. Nada de JVM, JDBC, Node ni TypeScript.
+**Tauri 2 + Rust + Leptos**, con DDD, CQRS, SOLID, arquitectura hexagonal y TDD. La interfaz es Rust compilado a
+WASM y habla con el motor por un contrato IPC tipado. Sin JVM, JDBC, Node ni TypeScript.
 
 ```mermaid
 flowchart LR
-  UI["UI · Leptos (Rust/WASM)"] -->|IPC tipado| APP["app · Tauri"]
+  UI["UI · Leptos (WASM)"] -->|IPC tipado| APP["app · Tauri"]
   APP --> BUS["Bus CQRS"]
-  BUS --> CORE["core · dominio + aplicación"]
-  CORE --> PORTS["puertos (traits)"]
-  PORTS -.-> INFRA["infra · SQLite, llavero, SSH/TLS"]
-  PORTS -.-> ENG["engines · drivers Rust"]
+  BUS --> CORE["core · dominio y aplicación"]
+  CORE --> PORTS["puertos"]
+  PORTS -.-> INFRA["infra · SQLite local, llavero, OpenRouter"]
+  PORTS -.-> ENG["engines · drivers y túnel SSH"]
 ```
 
-- **Inicio**: mapa de servidores/bases, sin aristas, columna izquierda de servidores.
-- **Esquema**: grafo ER con columna de tablas, selección naranja/gris y cardinalidades.
-- **Reglas obligatorias**: [`docs/sdd/00-constitucion.md`](docs/sdd/00-constitucion.md) y
-  [`docs/adr/0003`](docs/adr/0003-cqrs-ddd-solid-obligatorios.md). Un PR que las viole se rechaza.
+## Estado del proyecto
+
+| Área | Estado |
+|---|---|
+| Fundaciones: workspace, contrato IPC, bus CQRS y CI | ✅ |
+| Mapa de inicio y árbol de conexiones | 🟡 En curso |
+| Grafo de tablas | 🟡 Faltan filtros, layouts y exportación |
+| Conexiones | 🟡 Faltan editar, borrar, grupos y favoritos |
+| Asistente IA | 🟡 Faltan streaming y otros proveedores |
+| Editor SQL y resultados | ⏳ Previsto |
+| Edición de datos, DDL y migraciones | ⏳ Previsto |
+
+El plan por versiones está en el [roadmap](docs/sdd/10-roadmap.md).
 
 ## Documentación
 
 | Documento | Contenido |
 |---|---|
-| [SDD](docs/sdd/README.md) | Fuente de verdad: visión, spec, arquitectura, dominio, UX, testing, roadmap |
-| [Especificación funcional](docs/sdd/02-especificacion-funcional.md) | Features `F-XX` con Gherkin |
-| [Auditoría DBeaver/CloudBeaver](docs/research/dbeaver-audit.md) | Qué se puede reutilizar y con qué licencia |
-| [Marca](docs/brand/README.md) | Logo, paleta, tipografía y movimiento |
+| [SDD](docs/sdd/README.md) | Fuente de verdad: visión, especificación, arquitectura, dominio, UX y testing |
+| [Constitución](docs/sdd/00-constitucion.md) | Reglas obligatorias del proyecto |
 | [ADRs](docs/adr/) | Decisiones de arquitectura |
+| [Marca](docs/brand/README.md) | Logo, paleta, tipografía y movimiento |
 | [AGENTS.md](AGENTS.md) | Guía operativa para agentes y personas |
-| [Agentes](.opencode/agents/) | 10 agentes especializados |
-
-## Reutilización y licencias
-
-- El proyecto es **GPL-3.0**.
-- Se puede incorporar código **Apache-2.0** (compatible con GPLv3) manteniendo avisos, cabeceras y `NOTICE`.
-- DBeaver CE y CloudBeaver son Apache-2.0: se usan como **referencia** y se portan **datos de dialecto** con
-  atribución. **No** se usa DBeaver PRO, ni sus marcas/logos, ni su arquitectura Java/OSGi/JDBC.
-- Detalle en [la auditoría](docs/research/dbeaver-audit.md) y [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
-## Desarrollo
-
-Requisitos: Rust stable (1.85+), `wasm32-unknown-unknown`, Trunk y, en Linux, WebKitGTK 4.1. No hace falta Node.
-
-```bash
-# Motor
-cargo fmt --all
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo test -p arka-db-core --test architecture   # bloqueante
-cargo test -p arka-db-core --test cqrs           # bloqueante
-cargo build -p arka-db-app
-
-# UI (Rust/WASM)
-rustup target add wasm32-unknown-unknown
-cargo install trunk --locked
-cd ui
-cargo fmt
-cargo clippy --target wasm32-unknown-unknown --all-targets -- -D warnings
-cargo test --lib
-trunk build --release
-```
-
-Para abrir la app en desarrollo, arranca Trunk y el binario en dos terminales:
-
-```bash
-cd ui && trunk serve        # http://localhost:1420
-cargo run -p arka-db-app    # ventana Tauri
-```
-
-El pie debe mostrar «Motor conectado · contrato 0.1.0». Sin Tauri, `trunk serve` abre una vista de navegador con el
-estado «sin motor Tauri».
 
 ## Contribuir
 
-1. Lee [`AGENTS.md`](AGENTS.md) y [`docs/sdd/README.md`](docs/sdd/README.md).
-2. Toda feature entra por la spec `F-XX` con criterios de aceptación.
-3. Si hay una decisión técnica, se crea un ADR.
-4. TDD: test rojo → verde → refactor.
-5. **No se hace push ni release sin confirmación del mantenedor.**
+1. Lee [`AGENTS.md`](AGENTS.md) y el [SDD](docs/sdd/README.md).
+2. Toda funcionalidad entra por una especificación `F-XX` con criterios de aceptación; las decisiones técnicas, por un
+   ADR.
+3. TDD: test en rojo, en verde y refactor.
+4. Antes de abrir un PR:
+
+```bash
+cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+```
+
+```bash
+cd ui && cargo fmt --check && cargo clippy --target wasm32-unknown-unknown -- -D warnings && cargo test --lib && trunk build --release
+```
 
 ## English
 
-**Arka DB** is a local, visual, Rust-powered database manager. Its home screen is a **server/database map without
-edges** plus a **left column with every server**. Opening a database shows an **ER graph with a table column**;
-selecting a table paints it **orange**, its direct neighbours **light orange**, everything else **grey**, and labels
-relationships with `1:1`, `1:N` and `N:M`. Spec-first, DDD/CQRS/SOLID/TDD, GPL-3.0. See the [SDD](docs/sdd/README.md).
+**Arka DB** is a local, visual database manager written in Rust. The home screen shows every server and its
+databases; opening one reveals an ER graph of its tables. It connects to PostgreSQL, MySQL, MariaDB, SQLite, Redis
+and InfluxDB, with TLS and SSH tunnels, and offers an opt-in AI assistant that only sees your schema. Work in
+progress: there is no SQL editor yet and installers are unsigned.
 
 ## Licencia
 
-GPL-3.0. Ver [LICENSE](LICENSE).
+[GPL-3.0](LICENSE). El código Apache-2.0 que se incorpore conserva sus avisos; ver
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Arka DB no usa DBeaver PRO ni marcas o logos de terceros.

@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Dobles en memoria de los puertos de conexiones, solo para tests.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use super::{ConnectionRepository, SecretStore};
+use crate::connections::domain::{ConnectionId, ConnectionProfile, SecretKind};
+use crate::shared::{AppResult, DomainError};
+
+#[derive(Default)]
+pub struct FakeRepository {
+    pub profiles: Mutex<Vec<ConnectionProfile>>,
+    pub reject_save: bool,
+}
+
+impl ConnectionRepository for FakeRepository {
+    fn save(&self, profile: &ConnectionProfile) -> AppResult<()> {
+        if self.reject_save {
+            return Err(DomainError::new("connections.duplicate-name", "duplicado"));
+        }
+        self.profiles.lock().expect("lock").push(profile.clone());
+        Ok(())
+    }
+
+    fn update(&self, profile: &ConnectionProfile) -> AppResult<()> {
+        for stored in self.profiles.lock().expect("lock").iter_mut() {
+            if stored.id() == profile.id() {
+                *stored = profile.clone();
+            }
+        }
+        Ok(())
+    }
+
+    fn list(&self) -> AppResult<Vec<ConnectionProfile>> {
+        Ok(self.profiles.lock().expect("lock").clone())
+    }
+
+    fn find(&self, id: &ConnectionId) -> AppResult<Option<ConnectionProfile>> {
+        Ok(self.list()?.into_iter().find(|profile| profile.id() == id))
+    }
+}
+
+#[derive(Default)]
+pub struct FakeSecrets(pub Mutex<HashMap<(String, SecretKind), String>>);
+
+impl SecretStore for FakeSecrets {
+    fn set(&self, id: &ConnectionId, kind: SecretKind, value: &str) -> AppResult<()> {
+        let key = (id.as_str().to_owned(), kind);
+        self.0.lock().expect("lock").insert(key, value.to_owned());
+        Ok(())
+    }
+
+    fn get(&self, id: &ConnectionId, kind: SecretKind) -> AppResult<Option<String>> {
+        let key = (id.as_str().to_owned(), kind);
+        Ok(self.0.lock().expect("lock").get(&key).cloned())
+    }
+
+    fn delete(&self, id: &ConnectionId, kind: SecretKind) -> AppResult<()> {
+        let key = (id.as_str().to_owned(), kind);
+        self.0.lock().expect("lock").remove(&key);
+        Ok(())
+    }
+}

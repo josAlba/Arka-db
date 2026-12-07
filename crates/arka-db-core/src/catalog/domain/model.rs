@@ -175,6 +175,7 @@ pub struct Table {
     columns: Vec<Column>,
     primary_key: Vec<String>,
     foreign_keys: Vec<ForeignKey>,
+    size_bytes: Option<u64>,
 }
 
 impl Table {
@@ -233,7 +234,17 @@ impl Table {
             columns,
             primary_key,
             foreign_keys,
+            size_bytes: None,
         })
+    }
+
+    pub fn with_size_bytes(mut self, size_bytes: Option<u64>) -> Self {
+        self.size_bytes = size_bytes;
+        self
+    }
+
+    pub fn size_bytes(&self) -> Option<u64> {
+        self.size_bytes
     }
 
     pub fn name(&self) -> &str {
@@ -444,6 +455,14 @@ mod tests {
             vec![],
         );
         assert_eq!(unknown_pk.unwrap_err().code(), "catalog.invalid-table");
+    }
+
+    #[test]
+    fn f_02_1_table_size_is_optional() {
+        let table = Table::new("t", TableKind::Table, vec![column("id", 1)], vec![], vec![])
+            .expect("tabla");
+        assert_eq!(table.size_bytes(), None);
+        assert_eq!(table.with_size_bytes(Some(16)).size_bytes(), Some(16));
     }
 
     #[test]

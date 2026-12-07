@@ -8,12 +8,17 @@
 use arka_db_core::connections::EngineKind;
 
 mod catalog_router;
+pub mod influxdb;
 pub mod mysql;
+pub mod postgres;
 pub mod redis;
 pub mod sqlite;
+pub mod tunnel;
 
 pub use catalog_router::CatalogReaderRouter;
+pub use influxdb::InfluxDbCatalogReader;
 pub use mysql::MysqlCatalogReader;
+pub use postgres::PostgresCatalogReader;
 pub use redis::RedisCatalogReader;
 pub use sqlite::SqliteCatalogReader;
 
@@ -23,6 +28,8 @@ pub const IMPLEMENTED_ENGINES: &[EngineKind] = &[
     EngineKind::MySql,
     EngineKind::MariaDb,
     EngineKind::Redis,
+    EngineKind::Postgres,
+    EngineKind::InfluxDb,
 ];
 
 pub fn is_implemented(engine: EngineKind) -> bool {
@@ -39,6 +46,7 @@ mod tests {
         assert!(is_implemented(EngineKind::MySql));
         assert!(is_implemented(EngineKind::MariaDb));
         assert!(is_implemented(EngineKind::Redis));
-        assert!(!is_implemented(EngineKind::Postgres));
+        assert!(is_implemented(EngineKind::Postgres));
+        assert!(is_implemented(EngineKind::InfluxDb));
     }
 }

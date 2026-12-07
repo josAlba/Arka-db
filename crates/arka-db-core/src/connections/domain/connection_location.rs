@@ -9,6 +9,8 @@ pub enum ConnectionLocation {
     MySql { target: ServerTarget },
     MariaDb { target: ServerTarget },
     Redis { target: ServerTarget },
+    Postgres { target: ServerTarget },
+    InfluxDb { target: ServerTarget },
 }
 
 impl ConnectionLocation {
@@ -23,17 +25,21 @@ impl ConnectionLocation {
     pub fn display_target(&self) -> String {
         match self {
             Self::Sqlite { path } => path.as_str().to_owned(),
-            Self::MySql { target } | Self::MariaDb { target } | Self::Redis { target } => {
-                target.display_target()
-            }
+            Self::MySql { target }
+            | Self::MariaDb { target }
+            | Self::Redis { target }
+            | Self::Postgres { target }
+            | Self::InfluxDb { target } => target.display_target(),
         }
     }
 
     pub fn server_target(&self) -> Option<&ServerTarget> {
         match self {
-            Self::MySql { target } | Self::MariaDb { target } | Self::Redis { target } => {
-                Some(target)
-            }
+            Self::MySql { target }
+            | Self::MariaDb { target }
+            | Self::Redis { target }
+            | Self::Postgres { target }
+            | Self::InfluxDb { target } => Some(target),
             Self::Sqlite { .. } => None,
         }
     }

@@ -65,6 +65,10 @@ mod tests {
                 .clone())
         }
 
+        fn update(&self, _profile: &ConnectionProfile) -> AppResult<()> {
+            Ok(())
+        }
+
         fn find(&self, id: &ConnectionId) -> AppResult<Option<ConnectionProfile>> {
             Ok(self
                 .profiles

@@ -58,6 +58,7 @@ fn table_to_dto(table: &Table) -> TableDto {
             .iter()
             .map(foreign_key_to_dto)
             .collect(),
+        size_bytes: table.size_bytes(),
     }
 }
 

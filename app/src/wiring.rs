@@ -1,49 +1,88 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::path::Path;
 use std::sync::Arc;
 
+use arka_db_contract::assistant::{
+    AskAssistant, ForgetApiKey, GetSettings, ListModels, PreviewContext, SaveAiSettings,
+    SaveProfile,
+};
 use arka_db_contract::catalog::ReadCatalog;
-use arka_db_contract::connection::{CreateSqliteConnection, ListConnections};
+use arka_db_contract::connection::{
+    CreateConnection, CreateSqliteConnection, ListConnections, TestConnection, UpdateAppearance,
+};
 use arka_db_contract::map::ServerMapQuery;
+use arka_db_core::assistant::application::{
+    AiProvider, ApiKeyStore, AskAssistantHandler, ForgetApiKeyHandler, GetSettingsHandler,
+    ListModelsHandler, PreviewContextHandler, SaveAiSettingsHandler, SaveProfileHandler,
+    SchemaSource, SettingsRepository,
+};
 use arka_db_core::catalog::application::{CatalogReader, ReadCatalogHandler};
 use arka_db_core::connections::application::ConnectionRepository;
 use arka_db_core::connections::application::{
-    CreateSqliteConnectionHandler, ListConnectionsHandler,
+    CreateConnectionHandler, CreateSqliteConnectionHandler, ListConnectionsHandler, SecretStore,
+    TestConnectionHandler, UpdateAppearanceHandler,
 };
 use arka_db_core::map::application::ServerMapHandler;
 use arka_db_core::shared::{AppResult, Bus, Clock, IdGenerator};
 use arka_db_core::system::{PingHandler, PingQuery};
 use arka_db_engines::CatalogReaderRouter;
-use arka_db_infra::{SqliteProfileRepository, SystemClock, UuidIdGenerator};
+use arka_db_infra::{
+    KeyringSecretStore, OpenRouterProvider, SqliteProfileRepository, SqliteSettingsRepository,
+    SystemClock, UuidIdGenerator,
+};
 
 /// Construye el bus CQRS y registra los handlers disponibles.
 ///
 /// Este es el único punto de composición: aquí se inyectan los adaptadores de infraestructura
 /// cuando existan (SQLite, llavero, repositorios).
-pub fn build_bus() -> AppResult<Bus> {
+pub fn build_bus(store: &Path) -> AppResult<Bus> {
     let mut bus = Bus::new();
 
     let ids = UuidIdGenerator::new();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
-    let repository: Arc<dyn ConnectionRepository> =
-        Arc::new(SqliteProfileRepository::open("arka-db-connections.sqlite")?);
+    let repository: Arc<dyn ConnectionRepository> = Arc::new(SqliteProfileRepository::open(store)?);
     let catalog_reader: Arc<dyn CatalogReader> =
         Arc::new(CatalogReaderRouter::new(Arc::clone(&clock)));
+    let secrets: Arc<dyn SecretStore> = Arc::new(KeyringSecretStore);
     let implemented_engines = arka_db_engines::IMPLEMENTED_ENGINES.len();
 
     bus.register_command::<CreateSqliteConnection, _>(CreateSqliteConnectionHandler::new(
         Arc::clone(&repository),
         Arc::new(UuidIdGenerator::new()),
     ))?;
+    bus.register_command::<CreateConnection, _>(CreateConnectionHandler::new(
+        Arc::clone(&repository),
+        Arc::clone(&secrets),
+        Arc::new(UuidIdGenerator::new()),
+    ))?;
+    bus.register_command::<UpdateAppearance, _>(UpdateAppearanceHandler::new(Arc::clone(
+        &repository,
+    )))?;
+    bus.register_query::<TestConnection, _>(TestConnectionHandler::new(
+        Arc::clone(&catalog_reader),
+        Arc::clone(&clock),
+    ))?;
     bus.register_query::<ListConnections, _>(ListConnectionsHandler::new(Arc::clone(&repository)))?;
     bus.register_query::<ReadCatalog, _>(ReadCatalogHandler::new(
         Arc::clone(&repository),
         Arc::clone(&catalog_reader),
+        Arc::clone(&secrets),
     ))?;
+    register_assistant(
+        &mut bus,
+        SchemaSource {
+            repository: Arc::clone(&repository),
+            reader: Arc::clone(&catalog_reader),
+            secrets: Arc::clone(&secrets),
+        },
+        store,
+    )?;
     bus.register_query::<ServerMapQuery, _>(ServerMapHandler::new(
         repository,
         catalog_reader,
         Arc::clone(&clock),
+        secrets,
     ))?;
     bus.register_query::<PingQuery, _>(PingHandler::new(
         "Arka DB",
@@ -54,4 +93,33 @@ pub fn build_bus() -> AppResult<Bus> {
     ))?;
 
     Ok(bus)
+}
+
+fn register_assistant(bus: &mut Bus, schema: SchemaSource, store: &Path) -> AppResult<()> {
+    let settings: Arc<dyn SettingsRepository> = Arc::new(SqliteSettingsRepository::open(store)?);
+    let keys: Arc<dyn ApiKeyStore> = Arc::new(KeyringSecretStore);
+    let provider: Arc<dyn AiProvider> = Arc::new(OpenRouterProvider::default());
+
+    bus.register_query::<GetSettings, _>(GetSettingsHandler::new(
+        Arc::clone(&settings),
+        Arc::clone(&keys),
+    ))?;
+    bus.register_command::<SaveProfile, _>(SaveProfileHandler::new(Arc::clone(&settings)))?;
+    bus.register_command::<SaveAiSettings, _>(SaveAiSettingsHandler::new(
+        Arc::clone(&settings),
+        Arc::clone(&keys),
+    ))?;
+    bus.register_command::<ForgetApiKey, _>(ForgetApiKeyHandler::new(Arc::clone(&keys)))?;
+    bus.register_query::<ListModels, _>(ListModelsHandler::new(
+        Arc::clone(&keys),
+        Arc::clone(&provider),
+    ))?;
+    bus.register_query::<PreviewContext, _>(PreviewContextHandler::new(
+        Arc::clone(&settings),
+        schema.clone(),
+    ))?;
+    bus.register_query::<AskAssistant, _>(AskAssistantHandler::new(
+        settings, keys, provider, schema,
+    ))?;
+    Ok(())
 }

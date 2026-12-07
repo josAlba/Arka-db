@@ -1,0 +1,276 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Panel del asistente: conversación, contexto del esquema y círculo de uso.
+
+use arka_db_contract::assistant::{
+    AskAssistant, ChatMessageDto, ChatRoleDto, ContextPreviewDto, ContextTargetDto, PreviewContext,
+};
+use leptos::prelude::*;
+use wasm_bindgen_futures::spawn_local;
+
+use super::model::{context_usage, segments, Segment};
+use crate::features::map::Workspace;
+use crate::features::settings::{Shell, Tab};
+use crate::ipc;
+
+const RING: f64 = 2.0 * std::f64::consts::PI * 9.0;
+
+fn copy(text: &str) {
+    if let Some(window) = web_sys::window() {
+        let _ = window.navigator().clipboard().write_text(text);
+    }
+}
+
+fn answer_view(content: &str) -> impl IntoView {
+    segments(content)
+        .into_iter()
+        .map(|segment| match segment {
+            Segment::Text(text) => view! { <p class="chat__text">{text}</p> }.into_any(),
+            Segment::Code { language, code } => {
+                let source = code.clone();
+                view! {
+                    <div class="chat__code">
+                        <div class="chat__code-bar">
+                            <span>{language}</span>
+                            <button type="button" on:click=move |_| copy(&source)>"Copiar"</button>
+                        </div>
+                        <pre><code>{code}</code></pre>
+                    </div>
+                }
+                .into_any()
+            }
+        })
+        .collect_view()
+}
+
+#[component]
+pub fn AssistantPanel() -> impl IntoView {
+    let workspace = expect_context::<Workspace>();
+    let shell = expect_context::<Shell>();
+    let messages = RwSignal::new(Vec::<ChatMessageDto>::new());
+    let draft = RwSignal::new(String::new());
+    let sending = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    let preview = RwSignal::new(None::<ContextPreviewDto>);
+    // Cambia al empezar de nuevo: las respuestas pendientes se descartan.
+    let conversation = RwSignal::new(0_u32);
+
+    let target = Memo::new(move |_| {
+        workspace.open.get().map(|db| ContextTargetDto {
+            table: workspace.selected.get().map(|table| table.table),
+            connection: db.connection,
+            database: db.database,
+        })
+    });
+    let configured = Memo::new(move |_| {
+        shell
+            .settings
+            .with(|settings| settings.has_api_key && settings.ai_model.is_some())
+    });
+
+    Effect::new(move |_| {
+        let (open, wanted) = (shell.assistant_open.get(), target.get());
+        preview.set(None);
+        if !open || !ipc::is_tauri() {
+            return;
+        }
+        spawn_local(async move {
+            let result = ipc::send(PreviewContext {
+                target: wanted.clone(),
+            })
+            .await;
+            if target.get_untracked() != wanted {
+                return;
+            }
+            match result {
+                Ok(context) => preview.set(Some(context)),
+                Err(failure) => error.set(Some(failure.message().to_owned())),
+            }
+        });
+    });
+
+    let usage = Memo::new(move |_| {
+        let schema = preview.with(|preview| preview.as_ref().map_or(0, |p| p.estimated_tokens));
+        let length = shell.settings.with(|settings| settings.context_length);
+        messages.with(|messages| {
+            draft.with(|draft| {
+                let texts = messages
+                    .iter()
+                    .map(|message| message.content.as_str())
+                    .chain([draft.as_str()]);
+                context_usage(schema, texts, length)
+            })
+        })
+    });
+
+    let can_send =
+        move || configured.get() && !sending.get() && !draft.with(|d| d.trim().is_empty());
+    let submit = move || {
+        if !can_send() {
+            return;
+        }
+        let question = draft.get_untracked().trim().to_owned();
+        draft.set(String::new());
+        error.set(None);
+        sending.set(true);
+        messages.update(|list| {
+            list.push(ChatMessageDto {
+                role: ChatRoleDto::User,
+                content: question.clone(),
+            });
+        });
+        let request = AskAssistant {
+            target: target.get_untracked(),
+            messages: messages.get_untracked(),
+        };
+        let asked_in = conversation.get_untracked();
+        spawn_local(async move {
+            let result = ipc::send(request).await;
+            if conversation.get_untracked() != asked_in {
+                return;
+            }
+            sending.set(false);
+            match result {
+                Ok(answer) => messages.update(|list| {
+                    list.push(ChatMessageDto {
+                        role: ChatRoleDto::Assistant,
+                        content: answer.text,
+                    });
+                }),
+                Err(failure) => {
+                    // La pregunta vuelve al cuadro para reintentar sin reescribirla.
+                    messages.update(|list| {
+                        list.pop();
+                    });
+                    draft.set(question);
+                    error.set(Some(failure.message().to_owned()));
+                }
+            }
+        });
+    };
+    let restart = move |_| {
+        conversation.update(|n| *n += 1);
+        messages.set(Vec::new());
+        sending.set(false);
+        error.set(None);
+    };
+
+    view! {
+        <aside
+            class="assistant"
+            class:assistant--closed=move || !shell.assistant_open.get()
+            aria-label="Asistente IA"
+            on:keydown=move |event| {
+                if event.key() == "Escape" {
+                    event.stop_propagation();
+                    shell.assistant_open.set(false);
+                }
+            }
+        >
+            <div class="assistant__header">
+                <h2>"Asistente"</h2>
+                <span class="assistant__model">{move || shell.settings.get().ai_model}</span>
+                <button type="button" class="icon-button" title="Nueva conversación" aria-label="Nueva conversación" on:click=restart>"+"</button>
+                <button type="button" class="icon-button" aria-label="Cerrar" on:click=move |_| shell.assistant_open.set(false)>"✕"</button>
+            </div>
+
+            <div class="assistant__chat" aria-live="polite">
+                <Show when=move || !configured.get()>
+                    <div class="assistant__setup">
+                        <p>"La IA es opcional y no hace ninguna llamada hasta que la configures. Solo propone: nunca ejecuta nada."</p>
+                        <button type="button" class="button button--primary" on:click=move |_| shell.dialog.set(Some(Tab::Assistant))>
+                            "Configurar OpenRouter"
+                        </button>
+                    </div>
+                </Show>
+                <Show when=move || configured.get() && messages.with(Vec::is_empty)>
+                    <p class="assistant__empty">"Pregunta por tu esquema o pide una consulta."</p>
+                </Show>
+                {move || {
+                    messages
+                        .get()
+                        .into_iter()
+                        .map(|message| match message.role {
+                            ChatRoleDto::User => {
+                                view! { <div class="chat chat--user">{message.content}</div> }.into_any()
+                            }
+                            ChatRoleDto::Assistant => {
+                                view! { <div class="chat chat--ai">{answer_view(&message.content)}</div> }.into_any()
+                            }
+                        })
+                        .collect_view()
+                }}
+                <Show when=move || sending.get()>
+                    <p class="assistant__thinking" role="status">"Pensando…"</p>
+                </Show>
+                {move || error.get().map(|message| view! { <p class="form-status form-status--error" role="alert">{message}</p> })}
+            </div>
+
+            <div class="assistant__composer">
+                <div class="assistant__chips">
+                    {move || match target.get() {
+                        Some(target) => view! {
+                            <span class="chip">{target.database}</span>
+                            {target.table.map(|table| view! { <span class="chip chip--table">{table}</span> })}
+                        }
+                        .into_any(),
+                        None => view! { <span class="chip chip--muted">"Sin base abierta"</span> }.into_any(),
+                    }}
+                </div>
+                {move || preview.get().map(|context| view! {
+                    <details class="assistant__preview">
+                        <summary>
+                            {format!(
+                                "Ver lo que se enviará · {} de {} tablas",
+                                context.tables_included, context.tables_total,
+                            )}
+                        </summary>
+                        <pre>{context.text}</pre>
+                    </details>
+                })}
+                <textarea
+                    aria-label="Mensaje para el asistente"
+                    placeholder="Escribe tu pregunta… (Ctrl + Intro envía)"
+                    rows="3"
+                    prop:value=move || draft.get()
+                    on:input=move |event| draft.set(event_target_value(&event))
+                    on:keydown=move |event| {
+                        if event.key() == "Enter" && (event.ctrl_key() || event.meta_key()) {
+                            event.prevent_default();
+                            submit();
+                        }
+                    }
+                ></textarea>
+                <div class="assistant__actions">
+                    <div
+                        class=move || format!("context-ring {}", usage.get().level())
+                        role="img"
+                        title=move || {
+                            let u = usage.get();
+                            format!("Contexto: ~{} de {} tokens", u.used, u.limit)
+                        }
+                        aria-label=move || format!("Contexto usado: {} %", usage.get().percent)
+                    >
+                        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+                            <circle class="context-ring__track" cx="12" cy="12" r="9" />
+                            <circle
+                                class="context-ring__fill"
+                                cx="12"
+                                cy="12"
+                                r="9"
+                                transform="rotate(-90 12 12)"
+                                stroke-dasharray=move || {
+                                    format!("{:.2} {RING:.2}", RING * f64::from(usage.get().percent) / 100.0)
+                                }
+                            />
+                        </svg>
+                        <span>{move || format!("{} %", usage.get().percent)}</span>
+                    </div>
+                    <button type="button" class="button button--primary" disabled=move || !can_send() on:click=move |_| submit()>
+                        "Enviar"
+                    </button>
+                </div>
+            </div>
+        </aside>
+    }
+}

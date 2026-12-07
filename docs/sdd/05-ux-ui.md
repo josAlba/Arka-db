@@ -72,7 +72,15 @@
 - El estado **nunca** cambia el color de identidad. Un PostgreSQL caído sigue siendo azul; la ✕ roja lo explica.
 - Con movimiento reducido no hay partículas ni latidos; el estado sigue con icono, texto y patrón.
 
+### Transición al grafo
+- Cada base es un orbe animado dentro del contenedor de su servidor. **No hay nodo central** ni aristas.
+- Al pulsar una base, el mapa hace zoom hacia ese punto y aparece su grafo de tablas; «← Mapa» o `Esc` invierten
+  el zoom. Con movimiento reducido solo hay fundido.
+
 ### Columna izquierda
+- Es un **árbol**: entorno → conexión (`host:puerto`) → Bases de datos → base → Tablas/Vistas (con tamaño) →
+  columnas. Las conexiones de producción se tiñen de rojo.
+- Seleccionar una tabla en el grafo la selecciona y la expande en el árbol, y viceversa.
 - **Siempre visible**; se colapsa a iconos con un botón o `Ctrl/Cmd+B`.
 - Secciones por grupo (favoritos primero, luego grupos, luego «Sin grupo»).
 - Cada fila: punto de estado, icono del motor, nombre, host, entorno, latencia y acciones rápidas (conectar,
@@ -169,7 +177,7 @@
 ## Sistema de diseño
 
 ### Marca
-- Logo: [`docs/brand/logo.svg`](../brand/logo.svg) y [`logo-mark.svg`](../brand/logo-mark.svg).
+- Logo original: [`docs/brand/logo.png`](../brand/logo.png).
 - Acento: `--brand-500 #FF7A18`; hover `#FF9A3D`; pulsado `#F25C05`.
 - Neutros cálidos: fondo `#0F0B09`, paneles `#17110D`, tarjetas `#211812`, texto `#F7EEE6`.
 - Motores: PostgreSQL `#4C8DFF`, MySQL `#F29111`, MariaDB `#B57EDC`, SQLite `#4DB6AC`, Redis `#E5484D`.

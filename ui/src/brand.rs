@@ -13,15 +13,10 @@ pub fn logo_url() -> &'static str {
         .as_str()
 }
 
-/// Símbolo sin fondo.
+/// Logo original para usos compactos.
 pub fn logo_mark_url() -> &'static str {
     LOGO_MARK
-        .get_or_init(|| {
-            object_url(
-                include_bytes!("../../docs/brand/logo-mark.svg"),
-                "image/svg+xml",
-            )
-        })
+        .get_or_init(|| object_url(include_bytes!("../../docs/brand/logo.png"), "image/png"))
         .as_str()
 }
 

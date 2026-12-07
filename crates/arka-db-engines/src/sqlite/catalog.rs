@@ -9,6 +9,7 @@ use arka_db_core::catalog::application::CatalogReader;
 use arka_db_core::catalog::{
     CatalogSnapshot, CatalogState, Column, Database, ForeignKey, Schema, Table, TableKind,
 };
+use arka_db_core::connections::ConnectionSecrets;
 use arka_db_core::connections::{ConnectionId, ConnectionProfile, EngineKind};
 use arka_db_core::shared::{AppResult, Clock, DomainError};
 use rusqlite::{Connection, OpenFlags};
@@ -25,7 +26,11 @@ impl SqliteCatalogReader {
 
 #[async_trait::async_trait]
 impl CatalogReader for SqliteCatalogReader {
-    async fn snapshot(&self, profile: &ConnectionProfile) -> AppResult<CatalogSnapshot> {
+    async fn snapshot(
+        &self,
+        profile: &ConnectionProfile,
+        _secrets: &ConnectionSecrets,
+    ) -> AppResult<CatalogSnapshot> {
         let path = profile
             .location()
             .sqlite_path()
@@ -428,7 +433,10 @@ mod tests {
         }
 
         let reader = SqliteCatalogReader::new(Arc::new(FixedClock));
-        let snapshot = reader.snapshot(&profile(&path)).await.expect("snapshot");
+        let snapshot = reader
+            .snapshot(&profile(&path), &ConnectionSecrets::default())
+            .await
+            .expect("snapshot");
 
         assert_eq!(snapshot.engine(), EngineKind::Sqlite);
         assert!(!snapshot.server_version().is_empty());
@@ -476,7 +484,7 @@ mod tests {
         let missing = std::env::temp_dir().join("arka-db-missing-catalog-file.sqlite");
 
         let error = reader
-            .snapshot(&profile(&missing))
+            .snapshot(&profile(&missing), &ConnectionSecrets::default())
             .await
             .expect_err("archivo inexistente");
 

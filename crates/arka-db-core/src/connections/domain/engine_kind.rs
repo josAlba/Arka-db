@@ -12,6 +12,7 @@ pub enum EngineKind {
     Redis,
     SqlServer,
     MongoDb,
+    InfluxDb,
 }
 
 impl EngineKind {
@@ -23,6 +24,7 @@ impl EngineKind {
             Self::Redis => Some(6379),
             Self::SqlServer => Some(1433),
             Self::MongoDb => Some(27017),
+            Self::InfluxDb => Some(8086),
         }
     }
 
@@ -35,6 +37,7 @@ impl EngineKind {
             Self::Redis => "Redis",
             Self::SqlServer => "SQL Server",
             Self::MongoDb => "MongoDB",
+            Self::InfluxDb => "InfluxDB",
         }
     }
 
@@ -46,7 +49,12 @@ impl EngineKind {
     pub fn is_in_mvp(self) -> bool {
         matches!(
             self,
-            Self::Postgres | Self::MySql | Self::MariaDb | Self::Sqlite | Self::Redis
+            Self::Postgres
+                | Self::MySql
+                | Self::MariaDb
+                | Self::Sqlite
+                | Self::Redis
+                | Self::InfluxDb
         )
     }
 }

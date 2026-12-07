@@ -15,6 +15,7 @@
 | Redis | 6.2 | **P0** | `redis` (async) | Sí | `SCAN`, `TYPE`, `TTL`, `MEMORY USAGE`, `COMMAND` |
 | SQL Server | 2019 | P1 | `tiberius` | Sí | `sys.*`, `SET SHOWPLAN_XML`, cancelación |
 | MongoDB | 6.0 | P1 | `mongodb` | Sí | Colecciones, índices, documentos; mapping a nodos |
+| InfluxDB | 2.x | P1 | HTTP API nativa (`reqwest`, rustls) | Sí | `/health`; buckets requieren token del `SecretStore` |
 | CockroachDB | 23 | P2 | `tokio-postgres` | Sí | Protocolo PG; dialecto propio |
 | DuckDB | 1.0 | P2 | `duckdb` | No | Archivo local; OLAP |
 
@@ -90,6 +91,7 @@ pub trait KeyValueReader: Send + Sync {
 | Redis | `SCAN`, `TYPE`, `TTL`, `MEMORY USAGE`, `OBJECT ENCODING` | No hay catálogo relacional; se modela keyspace/namespaces |
 | SQL Server | `sys.objects`, `sys.columns`, `sys.indexes`, `sys.foreign_keys` | P1 |
 | MongoDB | `listCollections`, `listIndexes`, `sample` | P1; documentos como filas |
+| InfluxDB | `/health` y buckets/measurements mediante API v2 | El endpoint de buckets requiere token; no se inventa catálogo sin credenciales |
 
 - La introspección se pagina y se puede cancelar.
 - Los nombres y tipos se normalizan al modelo de [04](04-modelo-de-dominio.md); lo desconocido es `None`, no un error.
@@ -165,7 +167,7 @@ pub trait KeyValueReader: Send + Sync {
 
 ## SSH, TLS y llavero
 
-- `russh` para túneles; claves en el llavero o en agente; huella TOFU.
+- OpenSSH del sistema para túneles (ADR-0011); secretos en el llavero o en agente; huella TOFU.
 - TLS por motor: `disable`, `prefer`, `require`, `verify-ca`, `verify-full`; certificados de cliente.
 - Las credenciales nunca se escriben en logs, SQLite, exportaciones ni en la UI.
 - Si cambia una huella o un certificado, se bloquea la conexión y se pide confirmación.

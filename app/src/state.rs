@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::path::Path;
 use std::sync::Arc;
 
 use arka_db_core::shared::{AppResult, Bus, CancellationRegistry};
@@ -13,9 +14,9 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new() -> AppResult<Self> {
+    pub fn new(store: &Path) -> AppResult<Self> {
         Ok(Self {
-            bus: Arc::new(wiring::build_bus()?),
+            bus: Arc::new(wiring::build_bus(store)?),
             cancellations: CancellationRegistry::new(),
         })
     }

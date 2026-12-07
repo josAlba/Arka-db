@@ -3,12 +3,36 @@
 Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
 [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y versionado [SemVer](https://semver.org/lang/es/).
 
-> **Fase actual: fundaciones (0.0.x) · MVP 0.1.0 en construcción.** El changelog registra la documentación, las
+> **En desarrollo.** `v0.1.0` se etiquetó pero no llegó a publicarse. El changelog registra la documentación, las
 > decisiones y el código que ya compila y pasa CI.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-07
+
+Primera versión con instaladores. Sirve para conectarse y explorar la estructura de las bases; todavía no hay editor
+SQL. Los instaladores no están firmados.
+
+### Fixed
+- La app instalada guarda conexiones y ajustes en su carpeta de datos, no en la carpeta desde la que se abre.
+- El workflow de release compila la interfaz WASM, usa runners vigentes y publica las sumas de verificación.
+
 ### Added
+- Tarjetas compactas en el inicio a partir de cinco conexiones; README reescrito con logo y capturas.
+- Columna izquierda con el logo, **Inicio** y **Conexiones** (árbol desplegable).
+- Barra superior: búsqueda de conexiones, bases y tablas (`Ctrl/⌘ K`), avisos de conexiones que fallan,
+  configuración y perfil local con avatar de Gravatar opcional.
+- Asistente IA opcional con OpenRouter (`Ctrl/⌘ I`): contexto del esquema visible antes de enviar, círculo de uso,
+  redacción de credenciales y clave en el llavero. Propone; nunca ejecuta.
+- Mapa de inicio animado con las bases agrupadas por servidor y zoom hacia el grafo de tablas.
+- Grafo de tablas con cardinalidad `1:1`, `1:N`, `N:M` y foco de selección.
+- Columna izquierda en árbol, con tamaño de tabla en MySQL/MariaDB y PostgreSQL.
+- Adaptadores de catálogo PostgreSQL e InfluxDB.
+- Wizard de conexión para MySQL, MariaDB, PostgreSQL, SQLite, Redis e InfluxDB, con contraseña en el llavero,
+  TLS y túnel SSH; color e icono por conexión.
+- Corregidos en MySQL/MariaDB un bloqueo al cerrar el pool y en PostgreSQL las columnas duplicadas.
+- Nuevo icono de la aplicación y capturas reales en el README.
+- Corregida en MySQL/MariaDB la lectura de claves foráneas y del ordinal de columnas.
 - **Fundaciones (oleada 0):** workspace Cargo con `arka-db-contract`, `arka-db-core`, `arka-db-infra`,
   `arka-db-engines` y `arka-db-app`.
 - Contrato IPC tipado (`Message`, `CommandMessage`, `QueryMessage`, `DispatchRequest`, `ErrorDto`, `StreamEvent`).

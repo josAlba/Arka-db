@@ -15,6 +15,7 @@ pub fn engine_to_dto(engine: EngineKind) -> EngineKindDto {
         EngineKind::Redis => EngineKindDto::Redis,
         EngineKind::SqlServer => EngineKindDto::Sqlserver,
         EngineKind::MongoDb => EngineKindDto::Mongodb,
+        EngineKind::InfluxDb => EngineKindDto::Influxdb,
     }
 }
 
@@ -41,7 +42,9 @@ fn target_to_dto(location: &ConnectionLocation) -> ConnectionTargetDto {
         },
         ConnectionLocation::MySql { target }
         | ConnectionLocation::MariaDb { target }
-        | ConnectionLocation::Redis { target } => ConnectionTargetDto::Server {
+        | ConnectionLocation::Redis { target }
+        | ConnectionLocation::Postgres { target }
+        | ConnectionLocation::InfluxDb { target } => ConnectionTargetDto::Server {
             host: target.host().to_owned(),
             port: target.port(),
             database: target.database().map(str::to_owned),
@@ -57,5 +60,7 @@ pub fn summary_to_dto(profile: &ConnectionProfile) -> ConnectionSummaryDto {
         environment: environment_to_dto(profile.environment()),
         read_only: profile.read_only().is_locked(),
         target: target_to_dto(profile.location()),
+        color: profile.appearance().color().map(str::to_owned),
+        icon: profile.appearance().icon().map(str::to_owned),
     }
 }

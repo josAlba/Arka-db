@@ -74,7 +74,8 @@ pub enum ReadOnlyPolicy {
 
 ## Túneles y TLS
 
-- SSH con `russh`; clave privada, contraseña o agente; passphrase en llavero.
+- SSH con el OpenSSH del sistema ([ADR-0011](../adr/0011-tunel-ssh-con-openssh.md)); clave privada, contraseña o
+  agente; passphrase en llavero.
 - Huella del host (TOFU): se muestra y se guarda; si cambia, se bloquea y se avisa.
 - TLS:
   - `disable` (solo local), `prefer`, `require`, `verify-ca`, `verify-full`.
@@ -90,6 +91,8 @@ pub enum ReadOnlyPolicy {
 - La respuesta es una **sugerencia**; nunca se ejecuta automáticamente.
 - La clave vive en el llavero; la UI solo ve `hasApiKey`.
 - Sin telemetría. Si algún día se añade, será opt-in y documentada.
+- Gravatar es opt-in: solo si el usuario escribe su correo en el perfil, la UI pide la foto a
+  `www.gravatar.com` con el hash SHA-256 del correo (único origen externo permitido en `img-src`).
 
 ## Auditoría y logs
 

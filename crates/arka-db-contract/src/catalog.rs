@@ -54,6 +54,9 @@ pub struct TableDto {
     pub columns: Vec<ColumnDto>,
     pub primary_key: Vec<String>,
     pub foreign_keys: Vec<ForeignKeyDto>,
+    /// Bytes en disco (datos + índices), si el motor lo informa.
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

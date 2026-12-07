@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.85"
 license = "GPL-3.0-or-later"
@@ -17,19 +17,21 @@ repository = "https://github.com/josAlba/Arka-db"
 authors = ["Arka DB contributors"]
 
 [workspace.dependencies]
-arka-db-contract = { path = "crates/arka-db-contract", version = "0.1.0" }
-arka-db-core = { path = "crates/arka-db-core", version = "0.1.0" }
-arka-db-infra = { path = "crates/arka-db-infra", version = "0.1.0" }
-arka-db-engines = { path = "crates/arka-db-engines", version = "0.1.0" }
+arka-db-contract = { path = "crates/arka-db-contract", version = "0.2.0" }
+arka-db-core = { path = "crates/arka-db-core", version = "0.2.0" }
+arka-db-infra = { path = "crates/arka-db-infra", version = "0.2.0" }
+arka-db-engines = { path = "crates/arka-db-engines", version = "0.2.0" }
 
 async-trait = "0.1"
 rusqlite = { version = "0.37", features = ["bundled"] }
-mysql_async = "0.36"
-redis = { version = "1", features = ["tokio-comp"] }
+mysql_async = { version = "0.36", features = ["native-tls-tls"] }
+tokio-postgres = "0.7"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+redis = { version = "1", features = ["tokio-comp", "tokio-native-tls-comp"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
-tokio = { version = "1", features = ["rt", "macros"] }
+tokio = { version = "1", features = ["rt", "macros", "process", "net", "time", "io-util"] }
 uuid = { version = "1", features = ["v4"] }
 
 tauri = { version = "2", features = [] }

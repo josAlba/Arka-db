@@ -6,7 +6,7 @@ use arka_db_contract::map::ServerMapDto;
 
 use crate::catalog::application::CatalogReader;
 use crate::catalog::domain::{CatalogSnapshot, TableKind};
-use crate::connections::application::ConnectionRepository;
+use crate::connections::application::{ConnectionRepository, SecretStore};
 use crate::map::application::map_to_dto;
 use crate::map::domain::{DatabaseNode, DatabaseStatus, ServerMap, ServerNode, ServerStatus};
 use crate::shared::{AppResult, Clock, Ctx, Handler};
@@ -15,6 +15,7 @@ pub struct ServerMapHandler {
     repository: Arc<dyn ConnectionRepository>,
     reader: Arc<dyn CatalogReader>,
     clock: Arc<dyn Clock>,
+    secrets: Arc<dyn SecretStore>,
 }
 
 impl ServerMapHandler {
@@ -22,11 +23,13 @@ impl ServerMapHandler {
         repository: Arc<dyn ConnectionRepository>,
         reader: Arc<dyn CatalogReader>,
         clock: Arc<dyn Clock>,
+        secrets: Arc<dyn SecretStore>,
     ) -> Self {
         Self {
             repository,
             reader,
             clock,
+            secrets,
         }
     }
 }
@@ -44,7 +47,12 @@ impl Handler<arka_db_contract::map::ServerMapQuery> for ServerMapHandler {
 
         for profile in profiles {
             let started_at = self.clock.now();
-            match self.reader.snapshot(&profile).await {
+            // Un llavero bloqueado se ve como error de ese servidor, no tumba el mapa.
+            let snapshot = match self.secrets.resolve(&profile) {
+                Ok(secrets) => self.reader.snapshot(&profile, &secrets).await,
+                Err(error) => Err(error),
+            };
+            match snapshot {
                 Ok(snapshot) => {
                     let latency_ms = elapsed_ms(started_at, self.clock.now());
                     let databases = databases_from_snapshot(&snapshot)?;
@@ -145,6 +153,10 @@ mod tests {
                 .clone())
         }
 
+        fn update(&self, _profile: &ConnectionProfile) -> AppResult<()> {
+            Ok(())
+        }
+
         fn find(&self, id: &ConnectionId) -> AppResult<Option<ConnectionProfile>> {
             Ok(self
                 .profiles
@@ -162,7 +174,11 @@ mod tests {
 
     #[async_trait::async_trait]
     impl CatalogReader for FakeReader {
-        async fn snapshot(&self, _profile: &ConnectionProfile) -> AppResult<CatalogSnapshot> {
+        async fn snapshot(
+            &self,
+            _profile: &ConnectionProfile,
+            _secrets: &crate::connections::domain::ConnectionSecrets,
+        ) -> AppResult<CatalogSnapshot> {
             self.result.clone()
         }
     }
@@ -217,7 +233,12 @@ mod tests {
         let reader = Arc::new(FakeReader {
             result: Ok(snapshot(&connection)),
         });
-        let handler = ServerMapHandler::new(repository, reader, Arc::new(FixedClock));
+        let handler = ServerMapHandler::new(
+            repository,
+            reader,
+            Arc::new(FixedClock),
+            Arc::new(crate::connections::application::fakes::FakeSecrets::default()),
+        );
 
         let map = pollster::block_on(handler.handle(ServerMapQuery, &Ctx::new())).expect("mapa");
 
@@ -234,7 +255,12 @@ mod tests {
         let reader = Arc::new(FakeReader {
             result: Err(DomainError::new("sqlite.open_failed", "No se pudo abrir")),
         });
-        let handler = ServerMapHandler::new(repository, reader, Arc::new(FixedClock));
+        let handler = ServerMapHandler::new(
+            repository,
+            reader,
+            Arc::new(FixedClock),
+            Arc::new(crate::connections::application::fakes::FakeSecrets::default()),
+        );
 
         let map = pollster::block_on(handler.handle(ServerMapQuery, &Ctx::new())).expect("mapa");
 

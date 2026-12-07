@@ -4,8 +4,14 @@
 
 pub mod clock;
 pub mod ids;
+mod openrouter;
 pub mod profile_repository;
+mod secret_store;
+mod settings_repository;
 
 pub use clock::SystemClock;
 pub use ids::UuidIdGenerator;
+pub use openrouter::OpenRouterProvider;
 pub use profile_repository::SqliteProfileRepository;
+pub use secret_store::KeyringSecretStore;
+pub use settings_repository::SqliteSettingsRepository;

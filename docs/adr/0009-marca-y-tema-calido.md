@@ -17,7 +17,7 @@ verde/ámbar/rojo.
 3. **Color de identidad** por motor/servidor/grupo (PostgreSQL azul, MySQL naranja, MariaDB violeta, SQLite teal,
    Redis rojo…). El estado **no** cambia el color de identidad; se expresa con insignia, texto, patrón y movimiento.
 4. **Rojo y ámbar de estado** solo en insignias/bordes de alerta; el gris se reserva para desactivado/sin conexión.
-5. **Logo** en `docs/brand/logo.svg` y `logo-mark.svg`; tokens en `docs/brand/tokens.css`.
+5. **Logo original** en `docs/brand/logo.png`; las variantes SVG provisionales no forman parte de la identidad visual.
 6. **Movimiento** con presets (`instant`, `quick`, `smooth`, `spring.*`, `draw`, `flow`, `pulse`, `celebrate`,
    `alarm`, `reduced`) y respeto a `prefers-reduced-motion`.
 
