@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! PostgreSQL catalog adapter. Queries are fixed and all user data is obtained as parameters.
+
+use std::{collections::BTreeMap, sync::Arc};
+
+use arka_db_core::catalog::application::CatalogReader;
+use arka_db_core::catalog::{
+    CatalogSnapshot, CatalogState, Column, Database, ForeignKey, Schema, Table, TableKind,
+};
+use arka_db_core::connections::{ConnectionProfile, EngineKind};
+use arka_db_core::shared::{AppResult, Clock, DomainError};
+use tokio_postgres::{Client, NoTls};
+
+pub struct PostgresCatalogReader {
+    clock: Arc<dyn Clock>,
+}
+
+impl PostgresCatalogReader {
+    pub fn new(clock: Arc<dyn Clock>) -> Self {
+        Self { clock }
+    }
+}
+
+#[async_trait::async_trait]
+impl CatalogReader for PostgresCatalogReader {
+    async fn snapshot(&self, profile: &ConnectionProfile) -> AppResult<CatalogSnapshot> {
+        let target = profile.location().server_target().ok_or_else(|| {
+            DomainError::new(
+                "pg.invalid-location",
+                "La conexión PostgreSQL no tiene destino",
+            )
+        })?;
+        let mut config = tokio_postgres::Config::new();
+        config.host(target.host()).port(target.port());
+        if let Some(user) = target.username() {
+            config.user(user);
+        }
+        if let Some(database) = target.database() {
+            config.dbname(database);
+        }
+        let (client, connection) = config.connect(NoTls).await.map_err(pg_error)?;
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        read_snapshot(&client, profile, self.clock.as_ref()).await
+    }
+}
+
+async fn read_snapshot(
+    client: &Client,
+    profile: &ConnectionProfile,
+    clock: &dyn Clock,
+) -> AppResult<CatalogSnapshot> {
+    let version = client
+        .query_one("SELECT current_setting('server_version')", &[])
+        .await
+        .map_err(pg_error)?
+        .get::<_, String>(0);
+    let rows = client
+        .query(
+            "SELECT table_schema, table_name, table_type,
+                    pg_total_relation_size(to_regclass(format('%I.%I', table_schema, table_name)))
+             FROM information_schema.tables
+             WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
+             ORDER BY table_schema, table_name",
+            &[],
+        )
+        .await
+        .map_err(pg_error)?;
+    let mut schemas: Vec<(String, Vec<Table>)> = Vec::new();
+    for row in rows {
+        let schema_name: String = row.get(0);
+        let table_name: String = row.get(1);
+        let kind = if row.get::<_, String>(2) == "VIEW" {
+            TableKind::View
+        } else {
+            TableKind::Table
+        };
+        let columns = client
+            .query(
+                "SELECT c.column_name, c.ordinal_position, c.data_type, c.is_nullable,
+                        CASE WHEN tc.constraint_type = 'PRIMARY KEY' THEN true ELSE false END,
+                        c.column_default
+                 FROM information_schema.columns c
+                 LEFT JOIN information_schema.key_column_usage k
+                   ON k.table_schema = c.table_schema AND k.table_name = c.table_name
+                  AND k.column_name = c.column_name
+                 LEFT JOIN information_schema.table_constraints tc
+                   ON tc.constraint_name = k.constraint_name
+                  AND tc.table_schema = k.table_schema
+                 WHERE c.table_schema = $1 AND c.table_name = $2
+                 ORDER BY c.ordinal_position",
+                &[&schema_name, &table_name],
+            )
+            .await
+            .map_err(pg_error)?
+            .into_iter()
+            .map(|column| {
+                let nullable: String = column.get(3);
+                Column::new(
+                    column.get::<_, String>(0),
+                    column.get::<_, i32>(1) as u32,
+                    column.get::<_, String>(2),
+                    nullable == "YES",
+                    column.get(4),
+                    column.get(5),
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let primary_key = columns
+            .iter()
+            .filter(|column| column.is_primary_key())
+            .map(|column| column.name().to_owned())
+            .collect();
+        let foreign_keys = read_foreign_keys(client, &schema_name, &table_name).await?;
+        let size_bytes = row
+            .get::<_, Option<i64>>(3)
+            .and_then(|size| u64::try_from(size).ok());
+        let table = Table::new(table_name, kind, columns, primary_key, foreign_keys)?
+            .with_size_bytes(size_bytes);
+        if let Some((_, tables)) = schemas.iter_mut().find(|(name, _)| name == &schema_name) {
+            tables.push(table);
+        } else {
+            schemas.push((schema_name, vec![table]));
+        }
+    }
+    let schema_models = schemas
+        .into_iter()
+        .map(|(name, tables)| Schema::new(name, tables))
+        .collect::<Result<Vec<_>, _>>()?;
+    let database_name = profile
+        .location()
+        .server_target()
+        .and_then(|target| target.database())
+        .unwrap_or("postgres")
+        .to_owned();
+    CatalogSnapshot::new(
+        profile.id().clone(),
+        EngineKind::Postgres,
+        version,
+        vec![Database::new(database_name, schema_models)?],
+        clock.now(),
+        CatalogState::Fresh,
+    )
+}
+
+async fn read_foreign_keys(
+    client: &Client,
+    schema: &str,
+    table: &str,
+) -> AppResult<Vec<ForeignKey>> {
+    let rows = client
+        .query(
+            "SELECT tc.constraint_name, kcu.column_name, ccu.table_name,
+                    ccu.column_name, rc.delete_rule, rc.update_rule, kcu.ordinal_position
+             FROM information_schema.table_constraints tc
+             JOIN information_schema.key_column_usage kcu
+               ON kcu.constraint_name = tc.constraint_name
+              AND kcu.table_schema = tc.table_schema
+              AND kcu.table_name = tc.table_name
+             JOIN information_schema.constraint_column_usage ccu
+               ON ccu.constraint_name = tc.constraint_name
+              AND ccu.constraint_schema = tc.table_schema
+             LEFT JOIN information_schema.referential_constraints rc
+               ON rc.constraint_name = tc.constraint_name
+              AND rc.constraint_schema = tc.table_schema
+             WHERE tc.constraint_type = 'FOREIGN KEY'
+               AND tc.table_schema = $1 AND tc.table_name = $2
+             ORDER BY tc.constraint_name, kcu.ordinal_position",
+            &[&schema, &table],
+        )
+        .await
+        .map_err(pg_error)?;
+    let mut grouped: BTreeMap<String, Vec<(String, String, String, String)>> = BTreeMap::new();
+    for row in rows {
+        grouped.entry(row.get(0)).or_default().push((
+            row.get(1),
+            row.get(2),
+            row.get(3),
+            row.get(4),
+        ));
+    }
+    grouped
+        .into_iter()
+        .map(|(name, parts)| {
+            let first = parts.first().ok_or_else(|| {
+                DomainError::new("pg.introspection_failed", "Clave foránea PostgreSQL vacía")
+            })?;
+            ForeignKey::new(
+                Some(name),
+                parts.iter().map(|part| part.0.clone()).collect(),
+                first.1.clone(),
+                parts.iter().map(|part| part.2.clone()).collect(),
+                Some(first.3.clone()),
+                None,
+            )
+        })
+        .collect()
+}
+
+fn pg_error(error: tokio_postgres::Error) -> DomainError {
+    let code = error
+        .as_db_error()
+        .map(|db| match db.code().code() {
+            "28P01" | "28000" => "pg.auth_failed",
+            "42P01" => "pg.unknown_table",
+            _ => "pg.query_failed",
+        })
+        .unwrap_or("pg.connection_failed");
+    DomainError::new(code, "No se pudo consultar PostgreSQL")
+        .with_detail("cause", error.to_string())
+}

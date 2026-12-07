@@ -6,18 +6,16 @@
 
 | Archivo | Uso |
 |---|---|
-| [`logo.svg`](logo.svg) | Logo principal sobre fondo cálido redondeado. Para README, web, lanzador e instaladores. |
-| [`logo.png`](logo.png) | La misma pieza en PNG 1024 × 1024, para visores que no renderizan SVG. |
-| [`logo-mark.svg`](logo-mark.svg) | Símbolo sin fondo. Para favicon, icono de bandeja, cabeceras y estados de carga. |
+| [`logo.png`](logo.png) | Logo original aportado por el autor, en 1024 × 1024. Fuente para README, web, lanzador e instaladores. |
 | [`tokens.css`](tokens.css) | Tokens de color, tipografía, radios, sombras y movimiento. Fuente de verdad para la UI. |
 
-El logo de referencia lo aportó el autor del proyecto. `logo.svg` es una **vectorización de trabajo** fiel a esa pieza; si el máster definitivo cambia, se sustituyen los SVG manteniendo los mismos tokens.
+El logo PNG es la referencia visual. No se debe sustituir por una recreación SVG: si se necesita una variante vectorial, debe entregarla el autor del proyecto.
 
 ## Reglas de uso
 
 - **Espacio de respeto**: deja libre el equivalente a un cuarto del ancho del símbolo por cada lado. No pegues texto ni bordes al arca.
 - **Tamaño mínimo**: 24 px para el símbolo; 96 px para el logo completo.
-- **Fondo**: el logo principal ya lleva su fondo cálido redondeado. Sobre fondos oscuros usa `logo.svg`; sobre fondos claros, el mismo logo o `logo-mark.svg` con el wordmark en tinta.
+- **Fondo**: el logo original ya lleva su fondo cálido redondeado. Usa `logo.png` sin recrearlo ni recolorearlo.
 - **No hacer**: deformar, rotar, cambiar la relación arca/base de datos, aplicar sombras duras, usar el logo como patrón, recolorear las olas o el casco con colores de estado.
 - **Wordmark**: «Arka DB» en Inter Variable, peso 700, tracking ligeramente negativo. «Arka» en tinta y «DB» en `--brand-500` o en tinta con una barra fina de acento.
 

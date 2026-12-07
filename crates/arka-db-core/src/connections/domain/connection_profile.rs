@@ -50,6 +50,36 @@ impl ConnectionProfile {
         )
     }
 
+    pub fn postgres(
+        id: ConnectionId,
+        name: ConnectionName,
+        target: super::ServerTarget,
+        environment: Environment,
+    ) -> AppResult<Self> {
+        Self::network(
+            id,
+            name,
+            EngineKind::Postgres,
+            ConnectionLocation::Postgres { target },
+            environment,
+        )
+    }
+
+    pub fn influxdb(
+        id: ConnectionId,
+        name: ConnectionName,
+        target: super::ServerTarget,
+        environment: Environment,
+    ) -> AppResult<Self> {
+        Self::network(
+            id,
+            name,
+            EngineKind::InfluxDb,
+            ConnectionLocation::InfluxDb { target },
+            environment,
+        )
+    }
+
     pub fn mariadb(
         id: ConnectionId,
         name: ConnectionName,

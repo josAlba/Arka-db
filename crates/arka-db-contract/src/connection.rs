@@ -17,6 +17,7 @@ pub enum EngineKindDto {
     Redis,
     Sqlserver,
     Mongodb,
+    Influxdb,
 }
 
 /// Entorno operativo de una conexión.

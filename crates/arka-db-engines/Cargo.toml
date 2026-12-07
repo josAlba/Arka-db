@@ -12,9 +12,12 @@ authors.workspace = true
 arka-db-core = { workspace = true }
 async-trait = { workspace = true }
 mysql_async = { workspace = true }
+reqwest = { workspace = true }
 redis = { workspace = true }
 rusqlite = { workspace = true }
+serde_json = { workspace = true }
 tokio = { workspace = true }
+tokio-postgres = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

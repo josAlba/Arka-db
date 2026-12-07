@@ -9,6 +9,12 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
 ## [Unreleased]
 
 ### Added
+- Mapa de inicio animado con las bases agrupadas por servidor y zoom hacia el grafo de tablas.
+- Grafo de tablas con cardinalidad `1:1`, `1:N`, `N:M` y foco de selección.
+- Columna izquierda en árbol, con tamaño de tabla en MySQL/MariaDB y PostgreSQL.
+- Adaptadores de catálogo PostgreSQL e InfluxDB.
+- Nuevo icono de la aplicación y capturas reales en el README.
+- Corregida en MySQL/MariaDB la lectura de claves foráneas y del ordinal de columnas.
 - **Fundaciones (oleada 0):** workspace Cargo con `arka-db-contract`, `arka-db-core`, `arka-db-infra`,
   `arka-db-engines` y `arka-db-app`.
 - Contrato IPC tipado (`Message`, `CommandMessage`, `QueryMessage`, `DispatchRequest`, `ErrorDto`, `StreamEvent`).

@@ -15,6 +15,7 @@ pub fn engine_to_dto(engine: EngineKind) -> EngineKindDto {
         EngineKind::Redis => EngineKindDto::Redis,
         EngineKind::SqlServer => EngineKindDto::Sqlserver,
         EngineKind::MongoDb => EngineKindDto::Mongodb,
+        EngineKind::InfluxDb => EngineKindDto::Influxdb,
     }
 }
 
@@ -41,7 +42,9 @@ fn target_to_dto(location: &ConnectionLocation) -> ConnectionTargetDto {
         },
         ConnectionLocation::MySql { target }
         | ConnectionLocation::MariaDb { target }
-        | ConnectionLocation::Redis { target } => ConnectionTargetDto::Server {
+        | ConnectionLocation::Redis { target }
+        | ConnectionLocation::Postgres { target }
+        | ConnectionLocation::InfluxDb { target } => ConnectionTargetDto::Server {
             host: target.host().to_owned(),
             port: target.port(),
             database: target.database().map(str::to_owned),

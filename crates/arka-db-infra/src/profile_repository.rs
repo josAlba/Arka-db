@@ -159,7 +159,11 @@ fn profile_from_stored(stored: StoredProfile) -> AppResult<ConnectionProfile> {
         EngineKind::Sqlite => ConnectionLocation::Sqlite {
             path: SqlitePath::new(location)?,
         },
-        EngineKind::MySql | EngineKind::MariaDb | EngineKind::Redis => {
+        EngineKind::MySql
+        | EngineKind::MariaDb
+        | EngineKind::Redis
+        | EngineKind::Postgres
+        | EngineKind::InfluxDb => {
             let (host_port, database) = location
                 .split_once('/')
                 .map_or((location.as_str(), None), |(a, b)| (a, Some(b)));
@@ -184,6 +188,8 @@ fn profile_from_stored(stored: StoredProfile) -> AppResult<ConnectionProfile> {
                 EngineKind::MySql => ConnectionLocation::MySql { target },
                 EngineKind::MariaDb => ConnectionLocation::MariaDb { target },
                 EngineKind::Redis => ConnectionLocation::Redis { target },
+                EngineKind::Postgres => ConnectionLocation::Postgres { target },
+                EngineKind::InfluxDb => ConnectionLocation::InfluxDb { target },
                 _ => unreachable!(),
             }
         }
@@ -219,6 +225,7 @@ fn engine_to_str(engine: EngineKind) -> &'static str {
         EngineKind::Redis => "redis",
         EngineKind::SqlServer => "sqlserver",
         EngineKind::MongoDb => "mongodb",
+        EngineKind::InfluxDb => "influxdb",
     }
 }
 
@@ -231,6 +238,7 @@ fn engine_from_str(value: &str) -> AppResult<EngineKind> {
         "redis" => Ok(EngineKind::Redis),
         "sqlserver" => Ok(EngineKind::SqlServer),
         "mongodb" => Ok(EngineKind::MongoDb),
+        "influxdb" => Ok(EngineKind::InfluxDb),
         other => Err(DomainError::new(
             "connections.storage-error",
             "Motor desconocido en el almacén",

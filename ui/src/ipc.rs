@@ -5,7 +5,10 @@
 //! Usa `window.__TAURI_INTERNALS__.invoke` mediante `js-sys`; no hay JavaScript propio ni
 //! `@tauri-apps/api`. Los DTOs son los mismos tipos Rust de `arka-db-contract`.
 
-use arka_db_contract::connection::{CreateSqliteConnection, EnvironmentDto};
+use arka_db_contract::catalog::{CatalogSnapshotDto, ReadCatalog};
+use arka_db_contract::connection::{
+    ConnectionSummaryDto, CreateSqliteConnection, EnvironmentDto, ListConnections,
+};
 use arka_db_contract::map::{ServerMapDto, ServerMapQuery};
 use arka_db_contract::{DispatchRequest, ErrorDto, Message, MessageKind, MutationId, PingOutput};
 use serde::de::DeserializeOwned;
@@ -119,6 +122,18 @@ pub async fn ping() -> Result<PingOutput, IpcError> {
 
 pub async fn server_map() -> Result<ServerMapDto, IpcError> {
     let request = DispatchRequest::new(MessageKind::Query, ServerMapQuery::TYPE, Value::Null);
+    invoke("dispatch", &request).await
+}
+
+pub async fn list_connections() -> Result<Vec<ConnectionSummaryDto>, IpcError> {
+    let request = DispatchRequest::new(MessageKind::Query, ListConnections::TYPE, Value::Null);
+    invoke("dispatch", &request).await
+}
+
+pub async fn catalog(connection: String) -> Result<CatalogSnapshotDto, IpcError> {
+    let payload = serde_json::to_value(ReadCatalog { connection })
+        .map_err(|error| IpcError::new("ipc.encode", error.to_string()))?;
+    let request = DispatchRequest::new(MessageKind::Query, ReadCatalog::TYPE, payload);
     invoke("dispatch", &request).await
 }
 

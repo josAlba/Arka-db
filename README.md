@@ -42,19 +42,19 @@ DataGrip, pero sin JVM ni menús interminables.
 | Pieza | Estado |
 |---|---|
 | **Oleada 0 · fundaciones** | ✅ Workspace Cargo, contrato IPC, shared kernel, bus CQRS, tests `architecture`/`cqrs`, CI y shell Tauri + Leptos |
-| **Mapa de inicio (F-03)** | 🟡 Estructura y estado vacío; columna de servidores, lienzo sin aristas e inspector |
+| **Mapa de inicio (F-03)** | 🟡 Árbol de conexiones, bases animadas sin aristas y zoom al grafo |
+| **Grafo de tablas (F-04)** | 🟡 Relaciones con cardinalidad, foco de selección, pan y zoom; faltan filtros, layouts y exportación |
 | **SQLite, MySQL/MariaDB y Redis** | 🟡 Adaptadores de catálogo implementados; falta wiring completo de UI/IPC |
 | **PostgreSQL (MVP)** | ⏳ Siguiente adaptador SQL |
 | **SQL Server y MongoDB** | ⏳ v1.x |
 
 ## Capturas
 
-![Mapa de inicio vacío](docs/screenshots/home-empty.svg)
+![Mapa de inicio: bases agrupadas por servidor, sin aristas](docs/screenshots/server-map.png)
 
-![Mapa con servidores y bases de datos](docs/screenshots/server-map.svg)
+![Grafo de tablas con la tabla seleccionada en naranja y expandida en la columna](docs/screenshots/schema-graph.png)
 
-Estas capturas corresponden al shell visual y al mapa de inicio de la release `0.1.0`; el mapa mantiene la decisión
-de producto de no dibujar aristas entre servidores y bases. El diseño completo está especificado en
+Capturas de la interfaz real con datos de ejemplo. El diseño está especificado en
 [`docs/sdd/05-ux-ui.md`](docs/sdd/05-ux-ui.md).
 
 ## Motores

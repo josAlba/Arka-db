@@ -69,7 +69,7 @@ pub fn App() -> impl IntoView {
             <header class="app-header">
                 <img
                     class="app-header__mark"
-                    src=brand::logo_mark_url()
+                    src=brand::logo_url()
                     alt=""
                     width="32"
                     height="32"
