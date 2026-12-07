@@ -7,44 +7,53 @@
 mod events;
 mod ipc;
 mod state;
+mod store;
 mod wiring;
 
+use std::path::{Path, PathBuf};
+
+use arka_db_core::shared::AppResult;
 use tauri::Manager;
 
-/// Arranca la ventana principal y el bus CQRS.
-pub fn run() {
-    if std::env::args().any(|argument| argument == "--smoke") {
-        match state::AppState::new() {
-            Ok(_) => {
-                println!("Arka DB smoke OK");
-                return;
-            }
-            Err(error) => {
-                eprintln!(
-                    "Arka DB smoke failed: {} ({})",
-                    error.message(),
-                    error.code()
-                );
-                std::process::exit(1);
-            }
-        }
-    }
+fn start(data_dir: &Path) -> AppResult<state::AppState> {
+    let previous = std::env::current_dir().unwrap_or_default();
+    state::AppState::new(&store::prepare(data_dir, &previous)?)
+}
 
-    let state = match state::AppState::new() {
-        Ok(state) => state,
+/// Comprueba que el núcleo arranca, sin abrir ventana (humo de instaladores).
+fn smoke() {
+    let dir = std::env::var_os("ARKA_DB_SMOKE_DIR")
+        .map_or_else(|| std::env::temp_dir().join("arka-db-smoke"), PathBuf::from);
+    match start(&dir) {
+        Ok(_) => println!("Arka DB smoke OK"),
         Err(error) => {
             eprintln!(
-                "No se pudo arrancar Arka DB: {} ({})",
+                "Arka DB smoke failed: {} ({})",
                 error.message(),
                 error.code()
             );
             std::process::exit(1);
         }
-    };
+    }
+}
+
+/// Arranca la ventana principal y el bus CQRS.
+pub fn run() {
+    if std::env::args().any(|argument| argument == "--smoke") {
+        smoke();
+        return;
+    }
 
     let result = tauri::Builder::default()
-        .manage(state)
         .setup(|app| {
+            let state = start(&app.path().app_data_dir()?).map_err(|error| {
+                format!(
+                    "No se pudo arrancar Arka DB: {} ({})",
+                    error.message(),
+                    error.code()
+                )
+            })?;
+            app.manage(state);
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_title("Arka DB");
             }

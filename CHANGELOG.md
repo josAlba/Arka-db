@@ -3,10 +3,19 @@
 Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
 [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y versionado [SemVer](https://semver.org/lang/es/).
 
-> **Fase actual: fundaciones (0.0.x) · MVP 0.1.0 en construcción.** El changelog registra la documentación, las
+> **En desarrollo.** `v0.1.0` se etiquetó pero no llegó a publicarse. El changelog registra la documentación, las
 > decisiones y el código que ya compila y pasa CI.
 
 ## [Unreleased]
+
+## [0.2.0] - 2026-12-07
+
+Primera versión con instaladores. Sirve para conectarse y explorar la estructura de las bases; todavía no hay editor
+SQL. Los instaladores no están firmados.
+
+### Fixed
+- La app instalada guarda conexiones y ajustes en su carpeta de datos, no en la carpeta desde la que se abre.
+- El workflow de release compila la interfaz WASM, usa runners vigentes y publica las sumas de verificación.
 
 ### Added
 - Tarjetas compactas en el inicio a partir de cinco conexiones; README reescrito con logo y capturas.

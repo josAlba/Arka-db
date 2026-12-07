@@ -26,7 +26,8 @@ Una app de escritorio local, escrita en Rust.
 
 > [!NOTE]
 > Arka DB está **en desarrollo**. Hoy sirve para conectarse y explorar la estructura de las bases; el editor SQL y
-> la edición de datos todavía no existen. Aún no hay instaladores publicados.
+> la edición de datos todavía no existen. Los instaladores de la
+> [página de releases](https://github.com/josAlba/Arka-db/releases) no están firmados.
 >
 > Las capturas son de la interfaz real con datos de ejemplo.
 
@@ -83,6 +84,12 @@ color e icono propios para reconocer cada conexión.
 | MongoDB | ⏳ Previsto | v1.x |
 
 ## Primeros pasos
+
+### Instalar
+
+Descarga el instalador de tu sistema desde [releases](https://github.com/josAlba/Arka-db/releases) (Linux, Windows y
+macOS). No están firmados, así que el sistema pedirá confirmación al abrirlos; comprueba la descarga con
+`SHA256SUMS`.
 
 ### Requisitos
 
@@ -207,7 +214,7 @@ cd ui && cargo fmt --check && cargo clippy --target wasm32-unknown-unknown -- -D
 **Arka DB** is a local, visual database manager written in Rust. The home screen shows every server and its
 databases; opening one reveals an ER graph of its tables. It connects to PostgreSQL, MySQL, MariaDB, SQLite, Redis
 and InfluxDB, with TLS and SSH tunnels, and offers an opt-in AI assistant that only sees your schema. Work in
-progress: there is no SQL editor or published installer yet.
+progress: there is no SQL editor yet and installers are unsigned.
 
 ## Licencia
 

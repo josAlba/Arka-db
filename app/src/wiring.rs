@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::path::Path;
 use std::sync::Arc;
 
 use arka_db_contract::assistant::{
@@ -31,18 +32,16 @@ use arka_db_infra::{
     SystemClock, UuidIdGenerator,
 };
 
-const STORE: &str = "arka-db-connections.sqlite";
-
 /// Construye el bus CQRS y registra los handlers disponibles.
 ///
 /// Este es el único punto de composición: aquí se inyectan los adaptadores de infraestructura
 /// cuando existan (SQLite, llavero, repositorios).
-pub fn build_bus() -> AppResult<Bus> {
+pub fn build_bus(store: &Path) -> AppResult<Bus> {
     let mut bus = Bus::new();
 
     let ids = UuidIdGenerator::new();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
-    let repository: Arc<dyn ConnectionRepository> = Arc::new(SqliteProfileRepository::open(STORE)?);
+    let repository: Arc<dyn ConnectionRepository> = Arc::new(SqliteProfileRepository::open(store)?);
     let catalog_reader: Arc<dyn CatalogReader> =
         Arc::new(CatalogReaderRouter::new(Arc::clone(&clock)));
     let secrets: Arc<dyn SecretStore> = Arc::new(KeyringSecretStore);
@@ -77,6 +76,7 @@ pub fn build_bus() -> AppResult<Bus> {
             reader: Arc::clone(&catalog_reader),
             secrets: Arc::clone(&secrets),
         },
+        store,
     )?;
     bus.register_query::<ServerMapQuery, _>(ServerMapHandler::new(
         repository,
@@ -95,8 +95,8 @@ pub fn build_bus() -> AppResult<Bus> {
     Ok(bus)
 }
 
-fn register_assistant(bus: &mut Bus, schema: SchemaSource) -> AppResult<()> {
-    let settings: Arc<dyn SettingsRepository> = Arc::new(SqliteSettingsRepository::open(STORE)?);
+fn register_assistant(bus: &mut Bus, schema: SchemaSource, store: &Path) -> AppResult<()> {
+    let settings: Arc<dyn SettingsRepository> = Arc::new(SqliteSettingsRepository::open(store)?);
     let keys: Arc<dyn ApiKeyStore> = Arc::new(KeyringSecretStore);
     let provider: Arc<dyn AiProvider> = Arc::new(OpenRouterProvider::default());
 
