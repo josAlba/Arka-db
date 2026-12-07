@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, developer]
+    branches: [main, develop]
   pull_request:
-    branches: [main, developer]
+    branches: [main, develop]
   workflow_dispatch:
 
 permissions:
@@ -48,11 +48,24 @@ jobs:
       - name: Clippy (sin avisos)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Tests (incluye architecture y cqrs)
+      - name: Tests
         run: cargo test --workspace
 
-      - name: Build de la app Tauri
-        run: cargo build -p arka-db-app
+      - name: Architecture contract (bloqueante)
+        run: cargo test -p arka-db-core --test architecture
+
+      - name: CQRS contract (bloqueante)
+        run: cargo test -p arka-db-core --test cqrs
+
+      - name: Cobertura
+        uses: taiki-e/install-action@cargo-llvm-cov
+      - name: Medir cobertura (informativo hasta completar la suite)
+        continue-on-error: true
+        run: cargo llvm-cov --workspace --fail-under-lines 80
+
+      - name: Licencias y advisories
+        uses: EmbarkStudios/cargo-deny-action@v2
+        continue-on-error: true
 
   ui:
     name: ui
@@ -84,6 +97,12 @@ jobs:
         run: cargo fmt --manifest-path ui/Cargo.toml -- --check
 
       - name: Clippy (WASM, sin avisos)
+        run: cargo clippy --manifest-path ui/Cargo.toml --target wasm32-unknown-unknown --all-targets -- -D warnings
+
+      - name: Typecheck WASM
+        run: cargo check --manifest-path ui/Cargo.toml --target wasm32-unknown-unknown --all-targets
+
+      - name: Lint UI
         run: cargo clippy --manifest-path ui/Cargo.toml --target wasm32-unknown-unknown --all-targets -- -D warnings
 
       - name: Tests de la UI

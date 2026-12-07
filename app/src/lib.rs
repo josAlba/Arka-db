@@ -13,6 +13,23 @@ use tauri::Manager;
 
 /// Arranca la ventana principal y el bus CQRS.
 pub fn run() {
+    if std::env::args().any(|argument| argument == "--smoke") {
+        match state::AppState::new() {
+            Ok(_) => {
+                println!("Arka DB smoke OK");
+                return;
+            }
+            Err(error) => {
+                eprintln!(
+                    "Arka DB smoke failed: {} ({})",
+                    error.message(),
+                    error.code()
+                );
+                std::process::exit(1);
+            }
+        }
+    }
+
     let state = match state::AppState::new() {
         Ok(state) => state,
         Err(error) => {

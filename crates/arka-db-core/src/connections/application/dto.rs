@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use arka_db_contract::connection::{
+    ConnectionSummaryDto, ConnectionTargetDto, EngineKindDto, EnvironmentDto,
+};
+
+use crate::connections::domain::{ConnectionLocation, ConnectionProfile, EngineKind, Environment};
+
+pub fn engine_to_dto(engine: EngineKind) -> EngineKindDto {
+    match engine {
+        EngineKind::Postgres => EngineKindDto::Postgres,
+        EngineKind::MySql => EngineKindDto::Mysql,
+        EngineKind::MariaDb => EngineKindDto::Mariadb,
+        EngineKind::Sqlite => EngineKindDto::Sqlite,
+        EngineKind::Redis => EngineKindDto::Redis,
+        EngineKind::SqlServer => EngineKindDto::Sqlserver,
+        EngineKind::MongoDb => EngineKindDto::Mongodb,
+    }
+}
+
+pub fn environment_to_dto(environment: Environment) -> EnvironmentDto {
+    match environment {
+        Environment::Dev => EnvironmentDto::Dev,
+        Environment::Staging => EnvironmentDto::Staging,
+        Environment::Prod => EnvironmentDto::Prod,
+    }
+}
+
+pub fn environment_from_dto(environment: EnvironmentDto) -> Environment {
+    match environment {
+        EnvironmentDto::Dev => Environment::Dev,
+        EnvironmentDto::Staging => Environment::Staging,
+        EnvironmentDto::Prod => Environment::Prod,
+    }
+}
+
+fn target_to_dto(location: &ConnectionLocation) -> ConnectionTargetDto {
+    match location {
+        ConnectionLocation::Sqlite { path } => ConnectionTargetDto::Sqlite {
+            path: path.as_str().to_owned(),
+        },
+        ConnectionLocation::MySql { target }
+        | ConnectionLocation::MariaDb { target }
+        | ConnectionLocation::Redis { target } => ConnectionTargetDto::Server {
+            host: target.host().to_owned(),
+            port: target.port(),
+            database: target.database().map(str::to_owned),
+        },
+    }
+}
+
+pub fn summary_to_dto(profile: &ConnectionProfile) -> ConnectionSummaryDto {
+    ConnectionSummaryDto {
+        id: profile.id().as_str().to_owned(),
+        name: profile.name().as_str().to_owned(),
+        engine: engine_to_dto(profile.engine()),
+        environment: environment_to_dto(profile.environment()),
+        read_only: profile.read_only().is_locked(),
+        target: target_to_dto(profile.location()),
+    }
+}

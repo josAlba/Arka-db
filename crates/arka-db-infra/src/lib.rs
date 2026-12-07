@@ -4,6 +4,8 @@
 
 pub mod clock;
 pub mod ids;
+pub mod profile_repository;
 
 pub use clock::SystemClock;
 pub use ids::UuidIdGenerator;
+pub use profile_repository::SqliteProfileRepository;

@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" viewBox="0 0 1440 900" role="img" aria-labelledby="title desc">
+  <title id="title">Arka DB: mapa de inicio vacío</title>
+  <desc id="desc">Vista oscura de Arka DB con columna de servidores, mapa central sin aristas e inspector.</desc>
+  <defs>
+    <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#2a1e17"/>
+    </pattern>
+    <linearGradient id="glow" x1="0" x2="1">
+      <stop offset="0" stop-color="#ff7a18" stop-opacity=".2"/>
+      <stop offset="1" stop-color="#ff7a18" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="1440" height="900" fill="#0f0b09"/>
+  <rect x="0" y="0" width="1440" height="72" fill="#17110d"/>
+  <rect x="0" y="71" width="1440" height="1" fill="#3a2a21"/>
+  <rect x="0" y="72" width="1440" height="780" fill="url(#grid)"/>
+  <rect x="0" y="72" width="330" height="780" fill="#17110d"/>
+  <rect x="329" y="72" width="1" height="780" fill="#3a2a21"/>
+  <rect x="1110" y="72" width="1" height="780" fill="#3a2a21"/>
+  <rect x="1111" y="72" width="329" height="780" fill="#17110d"/>
+  <circle cx="38" cy="36" r="18" fill="#ff7a18"/>
+  <path d="M29 43 38 22l9 21-9-5z" fill="#fff7ef"/>
+  <text x="68" y="34" fill="#f7eee6" font-family="Inter, sans-serif" font-size="18" font-weight="700">Arka DB</text>
+  <text x="68" y="53" fill="#948071" font-family="Inter, sans-serif" font-size="12">El gestor de bases de datos que se ve</text>
+  <rect x="1284" y="22" width="112" height="28" rx="14" fill="#2fbf7122" stroke="#2fbf71"/>
+  <circle cx="1302" cy="36" r="5" fill="#2fbf71"/>
+  <text x="1315" y="40" fill="#cbb8a8" font-family="Inter, sans-serif" font-size="12">Motor conectado</text>
+  <text x="24" y="112" fill="#f7eee6" font-family="Inter, sans-serif" font-size="20" font-weight="700">Servidores</text>
+  <rect x="254" y="94" width="42" height="26" rx="13" fill="#2b1f17"/>
+  <text x="270" y="112" fill="#948071" font-family="Inter, sans-serif" font-size="12">0</text>
+  <rect x="20" y="140" width="290" height="40" rx="8" fill="#211812" stroke="#3a2a21"/>
+  <text x="36" y="165" fill="#948071" font-family="Inter, sans-serif" font-size="13">Buscar por nombre, host o motor</text>
+  <text x="480" y="354" fill="#948071" font-family="Inter, sans-serif" font-size="13" letter-spacing="2">MAPA DE INICIO</text>
+  <text x="480" y="405" fill="#f7eee6" font-family="Inter, sans-serif" font-size="40" font-weight="700">Tu mapa de datos</text>
+  <text x="480" y="444" fill="#cbb8a8" font-family="Inter, sans-serif" font-size="17">Servidores y bases en un lienzo, sin líneas.</text>
+  <rect x="480" y="478" width="242" height="46" rx="10" fill="#ff7a18"/>
+  <text x="507" y="507" fill="#0f0b09" font-family="Inter, sans-serif" font-size="14" font-weight="700">Crear mi primera conexión</text>
+  <circle cx="1170" cy="116" r="5" fill="#ff7a18"/>
+  <text x="1188" y="121" fill="#f7eee6" font-family="Inter, sans-serif" font-size="20" font-weight="700">Inspector</text>
+  <text x="1150" y="420" fill="#948071" font-family="Inter, sans-serif" font-size="14">Selecciona un servidor</text>
+  <text x="1150" y="445" fill="#948071" font-family="Inter, sans-serif" font-size="14">para ver su estado.</text>
+  <rect x="0" y="852" width="1440" height="48" fill="#17110d"/>
+  <text x="24" y="882" fill="#948071" font-family="Inter, sans-serif" font-size="12">0.1.0 · Fundaciones</text>
+  <text x="1150" y="882" fill="#cbb8a8" font-family="Inter, sans-serif" font-size="12">Contrato IPC listo</text>
+</svg>

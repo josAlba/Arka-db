@@ -5,7 +5,9 @@
 //! Usa `window.__TAURI_INTERNALS__.invoke` mediante `js-sys`; no hay JavaScript propio ni
 //! `@tauri-apps/api`. Los DTOs son los mismos tipos Rust de `arka-db-contract`.
 
-use arka_db_contract::{DispatchRequest, ErrorDto, MessageKind, PingOutput};
+use arka_db_contract::connection::{CreateSqliteConnection, EnvironmentDto};
+use arka_db_contract::map::{ServerMapDto, ServerMapQuery};
+use arka_db_contract::{DispatchRequest, ErrorDto, Message, MessageKind, MutationId, PingOutput};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use wasm_bindgen::{JsCast, JsValue};
@@ -112,5 +114,25 @@ async fn invoke<T: DeserializeOwned>(
 /// Consulta de vida del motor.
 pub async fn ping() -> Result<PingOutput, IpcError> {
     let request = DispatchRequest::new(MessageKind::Query, "system.ping", Value::Null);
+    invoke("dispatch", &request).await
+}
+
+pub async fn server_map() -> Result<ServerMapDto, IpcError> {
+    let request = DispatchRequest::new(MessageKind::Query, ServerMapQuery::TYPE, Value::Null);
+    invoke("dispatch", &request).await
+}
+
+pub async fn create_sqlite(name: String, path: String) -> Result<MutationId, IpcError> {
+    let message = CreateSqliteConnection {
+        name,
+        path,
+        environment: EnvironmentDto::Dev,
+    };
+    let request = DispatchRequest::new(
+        MessageKind::Command,
+        CreateSqliteConnection::TYPE,
+        serde_json::to_value(message)
+            .map_err(|error| IpcError::new("ipc.encode", error.to_string()))?,
+    );
     invoke("dispatch", &request).await
 }
