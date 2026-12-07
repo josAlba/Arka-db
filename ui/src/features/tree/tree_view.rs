@@ -5,7 +5,8 @@
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
-use crate::features::map::Workspace;
+use crate::features::icons::ConnectionIcon;
+use crate::features::map::{Dialog, Workspace};
 use crate::features::tree::model::{self, Row, RowKind};
 
 fn icon(kind: &RowKind) -> &'static str {
@@ -72,6 +73,10 @@ fn row_view(workspace: Workspace, row: Row) -> impl IntoView {
     };
 
     let title = row.label.clone();
+    let edit = match &row.kind {
+        RowKind::Connection(id) => Some(id.clone()),
+        _ => None,
+    };
     view! {
         <div
             class="tree-row"
@@ -95,11 +100,31 @@ fn row_view(workspace: Workspace, row: Row) -> impl IntoView {
                 "›"
             </button>
             <button type="button" class="tree-row__main" on:click=activate title=title>
-                <span class=format!("tree-icon tree-icon--{}", icon(&row.kind)) aria-hidden="true"></span>
+                {match row.look {
+                    Some((kind, custom, color)) => view! {
+                        <ConnectionIcon engine_kind=kind icon=custom color=color size=15 />
+                    }
+                    .into_any(),
+                    None => view! {
+                        <span class=format!("tree-icon tree-icon--{}", icon(&row.kind)) aria-hidden="true"></span>
+                    }
+                    .into_any(),
+                }}
                 <span class="tree-row__label">{row.label}</span>
                 <span class="tree-row__detail">{row.detail}</span>
                 {row.size.map(|size| view! { <span class="tree-row__size">{size}</span> })}
             </button>
+            {edit.map(|id| view! {
+                <button
+                    type="button"
+                    class="tree-row__edit"
+                    title="Cambiar color e icono"
+                    aria-label="Cambiar color e icono"
+                    on:click=move |_| workspace.dialog.set(Some(Dialog::Appearance(id.clone())))
+                >
+                    "✎"
+                </button>
+            })}
         </div>
     }
 }

@@ -5,7 +5,9 @@
 use std::collections::{HashMap, HashSet};
 
 use arka_db_contract::catalog::{CatalogSnapshotDto, TableDto, TableKindDto};
-use arka_db_contract::connection::{ConnectionSummaryDto, ConnectionTargetDto, EnvironmentDto};
+use arka_db_contract::connection::{
+    ConnectionSummaryDto, ConnectionTargetDto, EngineKindDto, EnvironmentDto,
+};
 use arka_db_contract::map::{ServerNodeDto, ServerStatusDto};
 
 const SEP: char = '\u{1f}';
@@ -46,6 +48,8 @@ pub struct Row {
     pub expandable: bool,
     pub expanded: bool,
     pub production: bool,
+    /// Motor, icono y color de una fila de conexión.
+    pub look: Option<(EngineKindDto, Option<String>, Option<String>)>,
 }
 
 fn key(parts: &[&str]) -> String {
@@ -145,6 +149,7 @@ impl Builder<'_> {
             expandable,
             expanded,
             production,
+            look: None,
         });
         expanded
     }
@@ -295,7 +300,16 @@ pub fn rows(
                     .unwrap_or_default();
                 let kind = RowKind::Connection(server.id.clone());
                 let id = connection_key(&server.id);
-                if builder.push(id, 1, kind, &server.name, detail, true, production) {
+                let open = builder.push(id, 1, kind, &server.name, detail, true, production);
+                if let Some(row) = builder.rows.last_mut() {
+                    let summary = targets.get(&server.id);
+                    row.look = Some((
+                        server.engine,
+                        summary.and_then(|summary| summary.icon.clone()),
+                        summary.and_then(|summary| summary.color.clone()),
+                    ));
+                }
+                if open {
                     let note = key(&["note", &server.id]);
                     match catalogs.get(&server.id) {
                         Some(snapshot) => builder.databases(server, snapshot),
@@ -324,7 +338,6 @@ mod tests {
     use super::*;
     use crate::features::fixtures::shop;
     use arka_db_contract::catalog::{CatalogSnapshotDto, CatalogStateDto};
-    use arka_db_contract::connection::{EngineKindDto, EnvironmentDto};
     use arka_db_contract::map::{ServerNodeDto, ServerStatusDto};
     use std::collections::{HashMap, HashSet};
 

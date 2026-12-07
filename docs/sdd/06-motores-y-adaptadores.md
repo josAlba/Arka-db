@@ -167,7 +167,7 @@ pub trait KeyValueReader: Send + Sync {
 
 ## SSH, TLS y llavero
 
-- `russh` para túneles; claves en el llavero o en agente; huella TOFU.
+- OpenSSH del sistema para túneles (ADR-0011); secretos en el llavero o en agente; huella TOFU.
 - TLS por motor: `disable`, `prefer`, `require`, `verify-ca`, `verify-full`; certificados de cliente.
 - Las credenciales nunca se escriben en logs, SQLite, exportaciones ni en la UI.
 - Si cambia una huella o un certificado, se bloquea la conexión y se pide confirmación.

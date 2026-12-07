@@ -44,8 +44,7 @@ DataGrip, pero sin JVM ni menús interminables.
 | **Oleada 0 · fundaciones** | ✅ Workspace Cargo, contrato IPC, shared kernel, bus CQRS, tests `architecture`/`cqrs`, CI y shell Tauri + Leptos |
 | **Mapa de inicio (F-03)** | 🟡 Árbol de conexiones, bases animadas sin aristas y zoom al grafo |
 | **Grafo de tablas (F-04)** | 🟡 Relaciones con cardinalidad, foco de selección, pan y zoom; faltan filtros, layouts y exportación |
-| **SQLite, MySQL/MariaDB y Redis** | 🟡 Adaptadores de catálogo implementados; falta wiring completo de UI/IPC |
-| **PostgreSQL (MVP)** | ⏳ Siguiente adaptador SQL |
+| **Conexiones (F-01)** | 🟡 Wizard por pasos, llavero, TLS y túnel SSH; faltan editar, borrar, grupos y favoritos |
 | **SQL Server y MongoDB** | ⏳ v1.x |
 
 ## Capturas
@@ -54,18 +53,21 @@ DataGrip, pero sin JVM ni menús interminables.
 
 ![Grafo de tablas con la tabla seleccionada en naranja y expandida en la columna](docs/screenshots/schema-graph.png)
 
+![Nueva conexión por pasos, con color e icono](docs/screenshots/new-connection.png)
+
 Capturas de la interfaz real con datos de ejemplo. El diseño está especificado en
 [`docs/sdd/05-ux-ui.md`](docs/sdd/05-ux-ui.md).
 
 ## Motores
 
-| Motor | v1 | Notas |
+| Motor | Estado | Notas |
 |---|---|---|
-| PostgreSQL | ✅ | `pg_catalog`, `EXPLAIN` JSON, cancelación |
-| MySQL | ✅ | `information_schema`, `EXPLAIN` JSON |
-| MariaDB | ✅ | Compatible con MySQL, dialecto propio |
-| SQLite | ✅ | `PRAGMA`, `EXPLAIN QUERY PLAN`, archivo local |
-| Redis | ✅ | `SCAN`, TTL, memoria, consola |
+| PostgreSQL | ✅ conecta | Contraseña, TLS, túnel SSH |
+| MySQL | ✅ conecta | Contraseña, TLS, túnel SSH |
+| MariaDB | ✅ conecta | Contraseña, TLS, túnel SSH |
+| SQLite | ✅ conecta | Archivo local |
+| Redis | ✅ conecta | `AUTH`, TLS, túnel SSH |
+| InfluxDB 2 | ✅ conecta | Token; lista buckets |
 | SQL Server | 🚧 v1.x | `tiberius` |
 | MongoDB | 🚧 v1.x | `mongodb` |
 

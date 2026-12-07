@@ -13,6 +13,9 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
 - Grafo de tablas con cardinalidad `1:1`, `1:N`, `N:M` y foco de selección.
 - Columna izquierda en árbol, con tamaño de tabla en MySQL/MariaDB y PostgreSQL.
 - Adaptadores de catálogo PostgreSQL e InfluxDB.
+- Wizard de conexión para MySQL, MariaDB, PostgreSQL, SQLite, Redis e InfluxDB, con contraseña en el llavero,
+  TLS y túnel SSH; color e icono por conexión.
+- Corregidos en MySQL/MariaDB un bloqueo al cerrar el pool y en PostgreSQL las columnas duplicadas.
 - Nuevo icono de la aplicación y capturas reales en el README.
 - Corregida en MySQL/MariaDB la lectura de claves foráneas y del ordinal de columnas.
 - **Fundaciones (oleada 0):** workspace Cargo con `arka-db-contract`, `arka-db-core`, `arka-db-infra`,

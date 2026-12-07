@@ -60,5 +60,7 @@ pub fn summary_to_dto(profile: &ConnectionProfile) -> ConnectionSummaryDto {
         environment: environment_to_dto(profile.environment()),
         read_only: profile.read_only().is_locked(),
         target: target_to_dto(profile.location()),
+        color: profile.appearance().color().map(str::to_owned),
+        icon: profile.appearance().icon().map(str::to_owned),
     }
 }

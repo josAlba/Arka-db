@@ -12,8 +12,17 @@ use leptos::prelude::*;
 use crate::features::tree::model::{self, DbRef, TableRef};
 use crate::ipc;
 
+/// Diálogo abierto sobre la pantalla principal.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Dialog {
+    New,
+    /// Cambiar color e icono de una conexión.
+    Appearance(String),
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Workspace {
+    pub dialog: RwSignal<Option<Dialog>>,
     pub map: RwSignal<Option<ServerMapDto>>,
     pub targets: RwSignal<HashMap<String, ConnectionSummaryDto>>,
     pub catalogs: RwSignal<HashMap<String, CatalogSnapshotDto>>,
@@ -30,6 +39,7 @@ pub struct Workspace {
 impl Workspace {
     pub fn new() -> Self {
         Self {
+            dialog: RwSignal::new(None),
             map: RwSignal::new(None),
             targets: RwSignal::new(HashMap::new()),
             catalogs: RwSignal::new(HashMap::new()),

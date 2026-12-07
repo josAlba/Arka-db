@@ -4,9 +4,10 @@ use arka_db_core::catalog::application::CatalogReader;
 use arka_db_core::catalog::{
     CatalogSnapshot, CatalogState, Column, Database, ForeignKey, Schema, Table, TableKind,
 };
-use arka_db_core::connections::{ConnectionProfile, EngineKind};
+use arka_db_core::connections::{ConnectionProfile, EngineKind, ServerTarget};
+use arka_db_core::connections::{ConnectionSecrets, TlsMode};
 use arka_db_core::shared::{AppResult, Clock, DomainError};
-use mysql_async::{prelude::Queryable, OptsBuilder, Pool};
+use mysql_async::{prelude::Queryable, Conn, OptsBuilder, Pool, SslOpts};
 use std::{collections::BTreeMap, sync::Arc};
 
 pub struct MysqlCatalogReader {
@@ -21,20 +22,18 @@ impl MysqlCatalogReader {
 
 #[async_trait::async_trait]
 impl CatalogReader for MysqlCatalogReader {
-    async fn snapshot(&self, profile: &ConnectionProfile) -> AppResult<CatalogSnapshot> {
+    async fn snapshot(
+        &self,
+        profile: &ConnectionProfile,
+        secrets: &ConnectionSecrets,
+    ) -> AppResult<CatalogSnapshot> {
         let target = profile.location().server_target().ok_or_else(|| {
             DomainError::new(
                 "mysql.invalid-location",
                 "La conexión MySQL/MariaDB no tiene destino de red",
             )
         })?;
-        let opts = OptsBuilder::default()
-            .ip_or_hostname(target.host())
-            .tcp_port(target.port())
-            .user(target.username())
-            .db_name(target.database());
-        let pool = Pool::new(opts);
-        let mut connection = pool.get_conn().await.map_err(mysql_error)?;
+        let (pool, mut connection) = connect(target, profile.tls(), secrets).await?;
         let version: String = connection
             .query_first("SELECT VERSION()")
             .await
@@ -49,6 +48,13 @@ impl CatalogReader for MysqlCatalogReader {
             .query("SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA ORDER BY SCHEMA_NAME")
             .await
             .map_err(mysql_error)?;
+        let databases: Vec<String> = databases
+            .into_iter()
+            .filter(|name| match target.database() {
+                Some(wanted) => name == wanted,
+                None => !SYSTEM_SCHEMAS.contains(&name.as_str()),
+            })
+            .collect();
         let mut result = Vec::with_capacity(databases.len());
         for database in databases {
             let tables: Vec<(String, String, Option<u64>)> = connection.exec(
@@ -119,6 +125,8 @@ impl CatalogReader for MysqlCatalogReader {
             self.clock.now(),
             CatalogState::Fresh,
         )?;
+        // El pool espera a que vuelvan sus conexiones: hay que soltarla antes.
+        drop(connection);
         pool.disconnect().await.map_err(mysql_error)?;
         Ok(snapshot)
     }
@@ -157,12 +165,51 @@ fn group_foreign_keys(rows: Vec<KeyRow>) -> AppResult<BTreeMap<String, Vec<Forei
     Ok(result)
 }
 
+const SYSTEM_SCHEMAS: [&str; 4] = ["information_schema", "mysql", "performance_schema", "sys"];
+
+async fn connect(
+    target: &ServerTarget,
+    tls: TlsMode,
+    secrets: &ConnectionSecrets,
+) -> AppResult<(Pool, Conn)> {
+    let verify = tls == TlsMode::VerifyFull;
+    let encrypted = SslOpts::default()
+        .with_danger_accept_invalid_certs(!verify)
+        .with_danger_skip_domain_validation(!verify);
+    let attempts = match tls {
+        TlsMode::Disable => vec![None],
+        TlsMode::Prefer => vec![Some(encrypted), None],
+        TlsMode::Require | TlsMode::VerifyFull => vec![Some(encrypted)],
+    };
+
+    let mut last = None;
+    for ssl in attempts {
+        let opts = OptsBuilder::default()
+            .ip_or_hostname(target.host())
+            .tcp_port(target.port())
+            .user(target.username())
+            .pass(secrets.password.as_deref())
+            .ssl_opts(ssl);
+        let pool = Pool::new(opts);
+        match pool.get_conn().await {
+            Ok(connection) => return Ok((pool, connection)),
+            Err(error) => last = Some(mysql_error(error)),
+        }
+    }
+    Err(last.unwrap_or_else(|| DomainError::new("mysql.connection-failed", "Sin intentos")))
+}
+
 fn mysql_error(error: mysql_async::Error) -> DomainError {
-    DomainError::new(
-        "mysql.connection-failed",
-        "No se pudo consultar MySQL/MariaDB",
-    )
-    .with_detail("cause", error.to_string())
+    let rejected = matches!(&error, mysql_async::Error::Server(server) if server.code == 1045);
+    let base = if rejected {
+        DomainError::new("mysql.auth-failed", "Autenticación rechazada")
+    } else {
+        DomainError::new(
+            "mysql.connection-failed",
+            "No se pudo consultar MySQL/MariaDB",
+        )
+    };
+    base.with_detail("cause", error.to_string())
 }
 
 #[cfg(test)]

@@ -5,18 +5,27 @@ use std::sync::Arc;
 use arka_db_contract::catalog::{CatalogSnapshotDto, ReadCatalog};
 
 use crate::catalog::application::{snapshot_to_dto, CatalogReader};
-use crate::connections::application::ConnectionRepository;
+use crate::connections::application::{ConnectionRepository, SecretStore};
 use crate::connections::domain::ConnectionId;
 use crate::shared::{AppResult, Ctx, DomainError, Handler};
 
 pub struct ReadCatalogHandler {
     repository: Arc<dyn ConnectionRepository>,
     reader: Arc<dyn CatalogReader>,
+    secrets: Arc<dyn SecretStore>,
 }
 
 impl ReadCatalogHandler {
-    pub fn new(repository: Arc<dyn ConnectionRepository>, reader: Arc<dyn CatalogReader>) -> Self {
-        Self { repository, reader }
+    pub fn new(
+        repository: Arc<dyn ConnectionRepository>,
+        reader: Arc<dyn CatalogReader>,
+        secrets: Arc<dyn SecretStore>,
+    ) -> Self {
+        Self {
+            repository,
+            reader,
+            secrets,
+        }
     }
 }
 
@@ -32,7 +41,8 @@ impl Handler<ReadCatalog> for ReadCatalogHandler {
             .with_detail("connection", id.as_str())
         })?;
 
-        let snapshot = self.reader.snapshot(&profile).await?;
+        let secrets = self.secrets.resolve(&profile)?;
+        let snapshot = self.reader.snapshot(&profile, &secrets).await?;
         Ok(snapshot_to_dto(&snapshot))
     }
 }

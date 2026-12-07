@@ -6,6 +6,7 @@ pub mod application;
 pub mod domain;
 
 pub use domain::{
-    ConnectionId, ConnectionLocation, ConnectionName, ConnectionProfile, EngineKind, Environment,
-    ReadOnlyPolicy, ServerTarget, SqlitePath,
+    Appearance, ConnectionId, ConnectionLocation, ConnectionName, ConnectionProfile,
+    ConnectionSecrets, EngineKind, Environment, ReadOnlyPolicy, SecretKind, ServerTarget,
+    SqlitePath, SshAuth, SshTunnel, TlsMode,
 };

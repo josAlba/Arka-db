@@ -7,11 +7,13 @@
 
 use arka_db_contract::catalog::{CatalogSnapshotDto, ReadCatalog};
 use arka_db_contract::connection::{
-    ConnectionSummaryDto, CreateSqliteConnection, EnvironmentDto, ListConnections,
+    ConnectionDraft, ConnectionSummaryDto, ConnectionTestDto, CreateConnection, ListConnections,
+    TestConnection, UpdateAppearance,
 };
 use arka_db_contract::map::{ServerMapDto, ServerMapQuery};
 use arka_db_contract::{DispatchRequest, ErrorDto, Message, MessageKind, MutationId, PingOutput};
 use serde::de::DeserializeOwned;
+use serde::Serialize as _;
 use serde_json::Value;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
@@ -52,7 +54,10 @@ impl IpcError {
         }
 
         if let Ok(dto) = serde_wasm_bindgen::from_value::<ErrorDto>(value) {
-            return Self::new(dto.code, dto.message);
+            return match dto.details.get("cause") {
+                Some(cause) => Self::new(dto.code, format!("{}: {cause}", dto.message)),
+                None => Self::new(dto.code, dto.message),
+            };
         }
 
         Self::new("ipc.unknown", "El motor devolvió un error inesperado")
@@ -92,7 +97,8 @@ async fn invoke<T: DeserializeOwned>(
         .map_err(|_| IpcError::not_tauri())?;
 
     let args = js_sys::Object::new();
-    let request_value = serde_wasm_bindgen::to_value(request)
+    let request_value = request
+        .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
         .map_err(|error| IpcError::new("ipc.encode", error.to_string()))?;
     js_sys::Reflect::set(&args, &JsValue::from_str("request"), &request_value)
         .map_err(|_| IpcError::new("ipc.encode", "No se pudo preparar la petición"))?;
@@ -137,17 +143,30 @@ pub async fn catalog(connection: String) -> Result<CatalogSnapshotDto, IpcError>
     invoke("dispatch", &request).await
 }
 
-pub async fn create_sqlite(name: String, path: String) -> Result<MutationId, IpcError> {
-    let message = CreateSqliteConnection {
-        name,
-        path,
-        environment: EnvironmentDto::Dev,
+fn command<M: Message + serde::Serialize>(message: &M) -> Result<DispatchRequest, IpcError> {
+    let payload = serde_json::to_value(message)
+        .map_err(|error| IpcError::new("ipc.encode", error.to_string()))?;
+    Ok(DispatchRequest::new(M::KIND, M::TYPE, payload))
+}
+
+pub async fn create_connection(draft: ConnectionDraft) -> Result<(), IpcError> {
+    let request = command(&CreateConnection(draft))?;
+    invoke::<MutationId>("dispatch", &request).await.map(|_| ())
+}
+
+pub async fn test_connection(draft: ConnectionDraft) -> Result<ConnectionTestDto, IpcError> {
+    invoke("dispatch", &command(&TestConnection(draft))?).await
+}
+
+pub async fn update_appearance(
+    connection: String,
+    color: Option<String>,
+    icon: Option<String>,
+) -> Result<(), IpcError> {
+    let message = UpdateAppearance {
+        connection,
+        color,
+        icon,
     };
-    let request = DispatchRequest::new(
-        MessageKind::Command,
-        CreateSqliteConnection::TYPE,
-        serde_json::to_value(message)
-            .map_err(|error| IpcError::new("ipc.encode", error.to_string()))?,
-    );
-    invoke("dispatch", &request).await
+    invoke("dispatch", &command(&message)?).await
 }

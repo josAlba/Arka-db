@@ -13,6 +13,7 @@ pub mod mysql;
 pub mod postgres;
 pub mod redis;
 pub mod sqlite;
+pub mod tunnel;
 
 pub use catalog_router::CatalogReaderRouter;
 pub use influxdb::InfluxDbCatalogReader;

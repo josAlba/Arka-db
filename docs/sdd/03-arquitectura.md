@@ -66,7 +66,7 @@ flowchart TB
 | **Contrato** | `crates/arka-db-contract` | `serde` | Mensajes CQRS (`Message` con `TYPE`, `KIND`, `Output`) y DTOs |
 | **Dominio** | `crates/arka-db-core/src/<ctx>/domain` | `shared` | VOs, agregados, servicios de dominio, eventos |
 | **Aplicación** | `crates/arka-db-core/src/<ctx>/application` | dominio, `shared` | Handlers (uno por mensaje), puertos (traits) |
-| **Infraestructura** | `crates/arka-db-infra` | `arka-db-core`, tokio, rusqlite/sqlx, keyring, russh | Repos, llavero, SSH/TLS, pool, proyecciones |
+| **Infraestructura** | `crates/arka-db-infra` | `arka-db-core`, tokio, rusqlite/sqlx, keyring | Repos, llavero, SSH/TLS, pool, proyecciones |
 | **Motores** | `crates/arka-db-engines` | `arka-db-core` solo traits/DTOs, drivers | Adaptadores PostgreSQL, InfluxDB, MySQL/MariaDB, SQLite, Redis… |
 | **Plataforma** | `crates/arka-db-platform` (si hace falta) | FFI del sistema | El único crate con `unsafe`; notificaciones, energía, rutas |
 | **Entrega** | `app/` (`arka-db-app`) | todo lo anterior + Tauri | Composition root, IPC, eventos, ventana |

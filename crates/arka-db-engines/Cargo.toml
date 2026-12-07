@@ -12,6 +12,8 @@ authors.workspace = true
 arka-db-core = { workspace = true }
 async-trait = { workspace = true }
 mysql_async = { workspace = true }
+native-tls = "0.2"
+postgres-native-tls = "0.5"
 reqwest = { workspace = true }
 redis = { workspace = true }
 rusqlite = { workspace = true }
@@ -21,3 +23,4 @@ tokio-postgres = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread"] }

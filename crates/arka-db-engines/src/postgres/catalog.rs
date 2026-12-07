@@ -9,8 +9,10 @@ use arka_db_core::catalog::{
     CatalogSnapshot, CatalogState, Column, Database, ForeignKey, Schema, Table, TableKind,
 };
 use arka_db_core::connections::{ConnectionProfile, EngineKind};
+use arka_db_core::connections::{ConnectionSecrets, TlsMode};
 use arka_db_core::shared::{AppResult, Clock, DomainError};
-use tokio_postgres::{Client, NoTls};
+use postgres_native_tls::MakeTlsConnector;
+use tokio_postgres::{config::SslMode, Client};
 
 pub struct PostgresCatalogReader {
     clock: Arc<dyn Clock>,
@@ -24,7 +26,11 @@ impl PostgresCatalogReader {
 
 #[async_trait::async_trait]
 impl CatalogReader for PostgresCatalogReader {
-    async fn snapshot(&self, profile: &ConnectionProfile) -> AppResult<CatalogSnapshot> {
+    async fn snapshot(
+        &self,
+        profile: &ConnectionProfile,
+        secrets: &ConnectionSecrets,
+    ) -> AppResult<CatalogSnapshot> {
         let target = profile.location().server_target().ok_or_else(|| {
             DomainError::new(
                 "pg.invalid-location",
@@ -36,10 +42,30 @@ impl CatalogReader for PostgresCatalogReader {
         if let Some(user) = target.username() {
             config.user(user);
         }
-        if let Some(database) = target.database() {
-            config.dbname(database);
+        config.dbname(target.database().unwrap_or("postgres"));
+        if let Some(password) = secrets.password.as_deref() {
+            config.password(password);
         }
-        let (client, connection) = config.connect(NoTls).await.map_err(pg_error)?;
+        config
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .ssl_mode(match profile.tls() {
+                TlsMode::Disable => SslMode::Disable,
+                TlsMode::Prefer => SslMode::Prefer,
+                TlsMode::Require | TlsMode::VerifyFull => SslMode::Require,
+            });
+        let verify = profile.tls() == TlsMode::VerifyFull;
+        let connector = native_tls::TlsConnector::builder()
+            .danger_accept_invalid_certs(!verify)
+            .danger_accept_invalid_hostnames(!verify)
+            .build()
+            .map_err(|error| {
+                DomainError::new("pg.tls_failed", "No se pudo preparar TLS")
+                    .with_detail("cause", error.to_string())
+            })?;
+        let (client, connection) = config
+            .connect(MakeTlsConnector::new(connector))
+            .await
+            .map_err(pg_error)?;
         tokio::spawn(async move {
             let _ = connection.await;
         });
@@ -80,15 +106,20 @@ async fn read_snapshot(
         let columns = client
             .query(
                 "SELECT c.column_name, c.ordinal_position, c.data_type, c.is_nullable,
-                        CASE WHEN tc.constraint_type = 'PRIMARY KEY' THEN true ELSE false END,
+                        EXISTS (
+                            SELECT 1
+                            FROM information_schema.table_constraints tc
+                            JOIN information_schema.key_column_usage k
+                              ON k.constraint_name = tc.constraint_name
+                             AND k.table_schema = tc.table_schema
+                             AND k.table_name = tc.table_name
+                            WHERE tc.constraint_type = 'PRIMARY KEY'
+                              AND tc.table_schema = c.table_schema
+                              AND tc.table_name = c.table_name
+                              AND k.column_name = c.column_name
+                        ),
                         c.column_default
                  FROM information_schema.columns c
-                 LEFT JOIN information_schema.key_column_usage k
-                   ON k.table_schema = c.table_schema AND k.table_name = c.table_name
-                  AND k.column_name = c.column_name
-                 LEFT JOIN information_schema.table_constraints tc
-                   ON tc.constraint_name = k.constraint_name
-                  AND tc.table_schema = k.table_schema
                  WHERE c.table_schema = $1 AND c.table_name = $2
                  ORDER BY c.ordinal_position",
                 &[&schema_name, &table_name],
@@ -108,6 +139,9 @@ async fn read_snapshot(
                 )
             })
             .collect::<Result<Vec<_>, _>>()?;
+        if columns.is_empty() {
+            continue;
+        }
         let primary_key = columns
             .iter()
             .filter(|column| column.is_primary_key())
@@ -208,6 +242,10 @@ fn pg_error(error: tokio_postgres::Error) -> DomainError {
             _ => "pg.query_failed",
         })
         .unwrap_or("pg.connection_failed");
-    DomainError::new(code, "No se pudo consultar PostgreSQL")
-        .with_detail("cause", error.to_string())
+    let message = if code == "pg.auth_failed" {
+        "Autenticación rechazada"
+    } else {
+        "No se pudo consultar PostgreSQL"
+    };
+    DomainError::new(code, message).with_detail("cause", error.to_string())
 }

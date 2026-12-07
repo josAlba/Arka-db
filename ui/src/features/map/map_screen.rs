@@ -3,10 +3,11 @@
 use leptos::prelude::*;
 
 use super::constellation::Constellation;
-use crate::features::map::Workspace;
+use crate::brand;
+use crate::features::map::{Dialog, Workspace};
 use crate::features::schema::SchemaView;
 use crate::features::tree::TreeView;
-use crate::{brand, ipc};
+use crate::features::wizard::ConnectionDialog;
 
 /// Pantalla principal: árbol a la izquierda y, al centro, el mapa de bases (F-03) o,
 /// tras el zoom, el grafo de tablas (F-04).
@@ -16,23 +17,7 @@ pub fn MapScreen() -> impl IntoView {
     provide_context(workspace);
     Effect::new(move |_| workspace.refresh());
 
-    let create_connection = move |_| {
-        let Some(window) = web_sys::window() else {
-            return;
-        };
-        let Ok(Some(name)) = window.prompt_with_message("Nombre de la conexión") else {
-            return;
-        };
-        let Ok(Some(path)) = window.prompt_with_message("Ruta del archivo SQLite") else {
-            return;
-        };
-        wasm_bindgen_futures::spawn_local(async move {
-            match ipc::create_sqlite(name, path).await {
-                Ok(_) => workspace.refresh(),
-                Err(error) => workspace.error.set(Some(error.message().to_owned())),
-            }
-        });
-    };
+    let create_connection = move |_| workspace.dialog.set(Some(Dialog::New));
 
     let has_servers = Memo::new(move |_| {
         workspace
@@ -57,7 +42,7 @@ pub fn MapScreen() -> impl IntoView {
                 <TreeView />
                 <div class="column-footer">
                     <button type="button" class="button button--ghost" on:click=create_connection>
-                        "+ Nueva conexión SQLite"
+                        "+ Nueva conexión"
                     </button>
                 </div>
             </aside>
@@ -76,7 +61,7 @@ pub fn MapScreen() -> impl IntoView {
                                 <h1>"Tu mapa de datos"</h1>
                                 <p class="map-empty__lead">"Crea una conexión para ver tus bases aquí."</p>
                                 <button type="button" class="button button--primary" on:click=create_connection>
-                                    "Crear mi primera conexión SQLite"
+                                    "Crear mi primera conexión"
                                 </button>
                             </div>
                         }
@@ -93,6 +78,7 @@ pub fn MapScreen() -> impl IntoView {
                     <p class="stage__error" role="alert">{message}</p>
                 })}
             </main>
+            {move || workspace.dialog.get().map(|dialog| view! { <ConnectionDialog dialog=dialog /> })}
         </div>
     }
 }

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::{
-    ConnectionId, ConnectionLocation, ConnectionName, Environment, ReadOnlyPolicy, SqlitePath,
+    Appearance, ConnectionId, ConnectionLocation, ConnectionName, Environment, ReadOnlyPolicy,
+    SqlitePath, SshTunnel, TlsMode,
 };
 use crate::connections::domain::EngineKind;
 use crate::shared::AppResult;
@@ -15,6 +16,9 @@ pub struct ConnectionProfile {
     location: ConnectionLocation,
     environment: Environment,
     read_only: ReadOnlyPolicy,
+    tls: TlsMode,
+    ssh: Option<SshTunnel>,
+    appearance: Appearance,
 }
 
 impl ConnectionProfile {
@@ -32,6 +36,9 @@ impl ConnectionProfile {
             location: ConnectionLocation::Sqlite { path },
             environment,
             read_only: environment.default_read_only_policy(),
+            tls: TlsMode::default(),
+            ssh: None,
+            appearance: Appearance::default(),
         })
     }
 
@@ -124,6 +131,9 @@ impl ConnectionProfile {
             location,
             environment,
             read_only: environment.default_read_only_policy(),
+            tls: TlsMode::default(),
+            ssh: None,
+            appearance: Appearance::default(),
         })
     }
 
@@ -143,7 +153,50 @@ impl ConnectionProfile {
             location,
             environment,
             read_only,
+            tls: TlsMode::default(),
+            ssh: None,
+            appearance: Appearance::default(),
         })
+    }
+
+    pub fn with_tls(mut self, tls: TlsMode) -> Self {
+        self.tls = tls;
+        self
+    }
+
+    pub fn with_ssh(mut self, ssh: Option<SshTunnel>) -> Self {
+        self.ssh = ssh;
+        self
+    }
+
+    pub fn with_appearance(mut self, appearance: Appearance) -> Self {
+        self.appearance = appearance;
+        self
+    }
+
+    /// Mismo perfil apuntando a otro destino de red (el extremo local de un túnel).
+    pub fn redirected(mut self, target: super::ServerTarget) -> Self {
+        self.location = match self.location {
+            ConnectionLocation::Sqlite { path } => ConnectionLocation::Sqlite { path },
+            ConnectionLocation::MySql { .. } => ConnectionLocation::MySql { target },
+            ConnectionLocation::MariaDb { .. } => ConnectionLocation::MariaDb { target },
+            ConnectionLocation::Redis { .. } => ConnectionLocation::Redis { target },
+            ConnectionLocation::Postgres { .. } => ConnectionLocation::Postgres { target },
+            ConnectionLocation::InfluxDb { .. } => ConnectionLocation::InfluxDb { target },
+        };
+        self
+    }
+
+    pub fn tls(&self) -> TlsMode {
+        self.tls
+    }
+
+    pub fn ssh(&self) -> Option<&SshTunnel> {
+        self.ssh.as_ref()
+    }
+
+    pub fn appearance(&self) -> &Appearance {
+        &self.appearance
     }
 
     pub fn id(&self) -> &ConnectionId {
