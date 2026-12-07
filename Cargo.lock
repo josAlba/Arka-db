@@ -127,8 +127,12 @@ name = "arka-db-infra"
 version = "0.1.0"
 dependencies = [
  "arka-db-core",
+ "async-trait",
  "keyring",
+ "reqwest 0.12.28",
  "rusqlite",
+ "serde_json",
+ "tokio",
  "uuid",
 ]
 

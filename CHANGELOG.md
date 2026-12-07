@@ -9,6 +9,11 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
 ## [Unreleased]
 
 ### Added
+- Columna izquierda con el logo, **Inicio** y **Conexiones** (árbol desplegable).
+- Barra superior: búsqueda de conexiones, bases y tablas (`Ctrl/⌘ K`), avisos de conexiones que fallan,
+  configuración y perfil local con avatar de Gravatar opcional.
+- Asistente IA opcional con OpenRouter (`Ctrl/⌘ I`): contexto del esquema visible antes de enviar, círculo de uso,
+  redacción de credenciales y clave en el llavero. Propone; nunca ejecuta.
 - Mapa de inicio animado con las bases agrupadas por servidor y zoom hacia el grafo de tablas.
 - Grafo de tablas con cardinalidad `1:1`, `1:N`, `N:M` y foco de selección.
 - Columna izquierda en árbol, con tamaño de tabla en MySQL/MariaDB y PostgreSQL.

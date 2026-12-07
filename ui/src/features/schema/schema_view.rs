@@ -8,6 +8,7 @@ use wasm_bindgen::JsCast;
 use crate::features::map::Workspace;
 use crate::features::schema::layout::{layout, Layout, NodeBox, VISIBLE_COLUMNS};
 use crate::features::schema::relations::{Cardinality, Focus, SchemaModel, TableEntry};
+use crate::features::settings::Shell;
 use crate::features::tree::model::{DbRef, TableRef};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -352,9 +353,13 @@ fn graph(workspace: Workspace, db: DbRef, model: SchemaModel, plan: Layout) -> i
 #[component]
 pub fn SchemaView() -> impl IntoView {
     let workspace = expect_context::<Workspace>();
+    let shell = expect_context::<Shell>();
 
     let escape = window_event_listener(leptos::ev::keydown, move |event| {
-        if event.key() != "Escape" {
+        // Con un diálogo abierto, Escape es suyo.
+        let dialog_open = workspace.dialog.with_untracked(Option::is_some)
+            || shell.dialog.with_untracked(Option::is_some);
+        if event.key() != "Escape" || dialog_open {
             return;
         }
         if workspace.selected.get_untracked().is_some() {

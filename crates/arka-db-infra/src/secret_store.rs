@@ -2,6 +2,7 @@
 
 //! Llavero del sistema (Secret Service, Keychain o Credential Manager).
 
+use arka_db_core::assistant::application::ApiKeyStore;
 use arka_db_core::connections::application::SecretStore;
 use arka_db_core::connections::{ConnectionId, SecretKind};
 use arka_db_core::shared::{AppResult, DomainError};
@@ -46,6 +47,31 @@ impl SecretStore for KeyringSecretStore {
     }
 }
 
+fn api_key_entry() -> AppResult<Entry> {
+    Entry::new(SERVICE, "ai.openrouter.apiKey").map_err(unavailable)
+}
+
+impl ApiKeyStore for KeyringSecretStore {
+    fn get(&self) -> AppResult<Option<String>> {
+        match api_key_entry()?.get_password() {
+            Ok(value) => Ok(Some(value)),
+            Err(Error::NoEntry) => Ok(None),
+            Err(error) => Err(unavailable(error)),
+        }
+    }
+
+    fn set(&self, key: &str) -> AppResult<()> {
+        api_key_entry()?.set_password(key).map_err(unavailable)
+    }
+
+    fn delete(&self) -> AppResult<()> {
+        match api_key_entry()?.delete_credential() {
+            Ok(()) | Err(Error::NoEntry) => Ok(()),
+            Err(error) => Err(unavailable(error)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -56,10 +82,13 @@ mod tests {
     fn f_01_6_round_trips_a_secret_in_the_system_keyring() {
         let store = KeyringSecretStore;
         let id = ConnectionId::new("prueba-automatica").expect("id");
-        store.set(&id, SecretKind::Password, "valor").expect("set");
-        let read = store.get(&id, SecretKind::Password);
-        store.delete(&id, SecretKind::Password).expect("delete");
+        SecretStore::set(&store, &id, SecretKind::Password, "valor").expect("set");
+        let read = SecretStore::get(&store, &id, SecretKind::Password);
+        SecretStore::delete(&store, &id, SecretKind::Password).expect("delete");
         assert_eq!(read.expect("get").as_deref(), Some("valor"));
-        assert_eq!(store.get(&id, SecretKind::Password).expect("get"), None);
+        assert_eq!(
+            SecretStore::get(&store, &id, SecretKind::Password).expect("get"),
+            None
+        );
     }
 }

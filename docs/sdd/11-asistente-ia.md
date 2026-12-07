@@ -3,6 +3,12 @@
 > **La IA propone; el usuario decide.** Nunca ejecuta SQL, nunca escribe en la base de datos y nunca envía datos sin
 > consentimiento. Es una feature **opt-in** y **P1**; el producto funciona completo sin ella.
 
+## Estado de la implementación
+- Hecho: OpenRouter, preguntas sobre el esquema y SQL propuesto, vista previa de lo que se envía, círculo de
+  contexto (estimación de ~4 caracteres por token), redacción de credenciales y clave en el llavero.
+- Pendiente: streaming y botón «Detener», Anthropic, OpenAI y Ollama, planes de ejecución, historial persistente,
+  reintentos y «Abrir en el editor».
+
 ## Objetivo
 Ayudar a escribir, entender y optimizar SQL usando el contexto real del esquema, sin obligar a subir datos a la nube
 ni atar al usuario a un proveedor.

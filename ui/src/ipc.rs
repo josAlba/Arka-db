@@ -170,3 +170,8 @@ pub async fn update_appearance(
     };
     invoke("dispatch", &command(&message)?).await
 }
+
+/// Envía un mensaje del contrato (consulta o comando) y devuelve su salida tipada.
+pub async fn send<M: Message + serde::Serialize>(message: M) -> Result<M::Output, IpcError> {
+    invoke("dispatch", &command(&message)?).await
+}

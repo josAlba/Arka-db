@@ -45,6 +45,8 @@ DataGrip, pero sin JVM ni menús interminables.
 | **Mapa de inicio (F-03)** | 🟡 Árbol de conexiones, bases animadas sin aristas y zoom al grafo |
 | **Grafo de tablas (F-04)** | 🟡 Relaciones con cardinalidad, foco de selección, pan y zoom; faltan filtros, layouts y exportación |
 | **Conexiones (F-01)** | 🟡 Wizard por pasos, llavero, TLS y túnel SSH; faltan editar, borrar, grupos y favoritos |
+| **Barra superior** | 🟡 Búsqueda de conexiones, bases y tablas, avisos, perfil con Gravatar y configuración |
+| **Asistente IA (SDD 11)** | 🟡 Opcional, con OpenRouter y círculo de contexto; faltan streaming y otros proveedores |
 | **SQL Server y MongoDB** | ⏳ v1.x |
 
 ## Capturas
@@ -54,6 +56,8 @@ DataGrip, pero sin JVM ni menús interminables.
 ![Grafo de tablas con la tabla seleccionada en naranja y expandida en la columna](docs/screenshots/schema-graph.png)
 
 ![Nueva conexión por pasos, con color e icono](docs/screenshots/new-connection.png)
+
+![Asistente IA junto al grafo, con el contexto del esquema y el círculo de uso](docs/screenshots/assistant.png)
 
 Capturas de la interfaz real con datos de ejemplo. El diseño está especificado en
 [`docs/sdd/05-ux-ui.md`](docs/sdd/05-ux-ui.md).

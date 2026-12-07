@@ -91,6 +91,8 @@ pub enum ReadOnlyPolicy {
 - La respuesta es una **sugerencia**; nunca se ejecuta automáticamente.
 - La clave vive en el llavero; la UI solo ve `hasApiKey`.
 - Sin telemetría. Si algún día se añade, será opt-in y documentada.
+- Gravatar es opt-in: solo si el usuario escribe su correo en el perfil, la UI pide la foto a
+  `www.gravatar.com` con el hash SHA-256 del correo (único origen externo permitido en `img-src`).
 
 ## Auditoría y logs
 

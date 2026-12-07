@@ -4,8 +4,11 @@ use leptos::prelude::*;
 
 use super::constellation::Constellation;
 use crate::brand;
+use crate::features::assistant::AssistantPanel;
 use crate::features::map::{Dialog, Workspace};
 use crate::features::schema::SchemaView;
+use crate::features::settings::{SettingsDialog, Shell};
+use crate::features::topbar::TopBar;
 use crate::features::tree::TreeView;
 use crate::features::wizard::ConnectionDialog;
 
@@ -15,7 +18,14 @@ use crate::features::wizard::ConnectionDialog;
 pub fn MapScreen() -> impl IntoView {
     let workspace = Workspace::new();
     provide_context(workspace);
-    Effect::new(move |_| workspace.refresh());
+    let shell = Shell::new();
+    provide_context(shell);
+    Effect::new(move |_| {
+        workspace.refresh();
+        shell.reload();
+    });
+    let show_connections = RwSignal::new(true);
+    let settings_open = Memo::new(move |_| shell.dialog.with(Option::is_some));
 
     let create_connection = move |_| workspace.dialog.set(Some(Dialog::New));
 
@@ -32,14 +42,44 @@ pub fn MapScreen() -> impl IntoView {
 
     view! {
         <div class="app-body">
-            <aside class="server-column" aria-label="Servidores">
-                <div class="column-header">
-                    <h2>"Servidores"</h2>
-                    <span class="count-badge">
-                        {move || workspace.map.with(|map| map.as_ref().map_or(0, |map| map.servers.len()))}
-                    </span>
+            <aside class="server-column" aria-label="Navegación">
+                <div class="side-brand">
+                    <img src=brand::logo_url() alt="" width="44" height="44" />
+                    <h1>"Arka " <b>"DB"</b></h1>
                 </div>
-                <TreeView />
+                <nav class="side-nav">
+                    <button
+                        type="button"
+                        class="side-nav__item"
+                        aria-current=move || (!is_open.get()).then_some("page")
+                        on:click=move |_| workspace.leave()
+                    >
+                        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                            <path d="M3 11l9-8 9 8M5 9.5V21h5v-6h4v6h5V9.5" />
+                        </svg>
+                        <span>"Inicio"</span>
+                    </button>
+                    <button
+                        type="button"
+                        class="side-nav__item"
+                        aria-expanded=move || show_connections.get().to_string()
+                        on:click=move |_| show_connections.update(|open| *open = !*open)
+                    >
+                        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                            <ellipse cx="12" cy="5" rx="8" ry="3" />
+                            <path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" />
+                        </svg>
+                        <span>"Conexiones"</span>
+                        <span class="count-badge">
+                            {move || workspace.map.with(|map| map.as_ref().map_or(0, |map| map.servers.len()))}
+                        </span>
+                    </button>
+                </nav>
+                <div class="side-tree">
+                    <Show when=move || show_connections.get()>
+                        <TreeView />
+                    </Show>
+                </div>
                 <div class="column-footer">
                     <button type="button" class="button button--ghost" on:click=create_connection>
                         "+ Nueva conexión"
@@ -47,6 +87,9 @@ pub fn MapScreen() -> impl IntoView {
                 </div>
             </aside>
 
+            <div class="main-column">
+            <TopBar />
+            <div class="main-row">
             <main class="stage arka-canvas" style=origin>
                 <div
                     class="stage__layer stage__map"
@@ -78,6 +121,12 @@ pub fn MapScreen() -> impl IntoView {
                     <p class="stage__error" role="alert">{message}</p>
                 })}
             </main>
+            <AssistantPanel />
+            </div>
+            </div>
+            <Show when=move || settings_open.get()>
+                <SettingsDialog />
+            </Show>
             {move || workspace.dialog.get().map(|dialog| view! { <ConnectionDialog dialog=dialog /> })}
         </div>
     }
