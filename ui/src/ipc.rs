@@ -13,7 +13,7 @@ use arka_db_contract::connection::{
     UpdateConnection,
 };
 use arka_db_contract::map::{ServerMapDto, ServerMapQuery};
-use arka_db_contract::query::ExecuteQuery;
+use arka_db_contract::query::{ExecuteQuery, PreviewQuery, QueryConfirmationDto, QueryPreviewDto};
 use arka_db_contract::{
     DispatchRequest, ErrorDto, Message, MessageKind, MutationId, PingOutput, StreamEvent,
 };
@@ -421,13 +421,22 @@ where
     })
 }
 
+/// Divide un script y describe su riesgo antes de ejecutarlo (F-07.8).
+///
+/// La UI nunca decide si un SQL es destructivo: pide esta vista previa al dominio y usa el
+/// token devuelto para confirmar. `requires_typed_confirmation` exige el nombre de la conexión.
+pub async fn preview_query(connection: String, sql: String) -> Result<QueryPreviewDto, IpcError> {
+    invoke("dispatch", &command(&PreviewQuery { connection, sql })?).await
+}
+
 /// Ejecuta `query.execute` con streaming: cada evento del motor llega a `on_event`.
 pub async fn execute_query_stream<F>(
     request_id: String,
     connection: String,
     sql: String,
     max_rows: Option<u32>,
-    _confirm_destructive: bool,
+    continue_on_error: bool,
+    confirmation: Option<QueryConfirmationDto>,
     on_event: F,
 ) -> Result<(), IpcError>
 where
@@ -438,9 +447,8 @@ where
         connection,
         sql,
         max_rows,
-        // F-07.8 sustituye la confirmación booleana por un token de `query.preview`.
-        continue_on_error: false,
-        confirmation: None,
+        continue_on_error,
+        confirmation,
     })?;
 
     let args = js_sys::Object::new();

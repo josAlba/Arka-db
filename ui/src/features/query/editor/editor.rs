@@ -11,9 +11,9 @@ use leptos::prelude::*;
 
 use super::complete::{apply_suggestion, completion_prefix, suggest, Suggestion};
 use super::dialect::SqlDialect;
-use super::highlight::{highlight, Segment, TokenClass};
-use crate::features::query::model::utf16_to_byte;
+use super::highlight::{apply_statement_marks, highlight, Segment, TokenClass};
 pub use crate::features::query::model::{utf16_len, utf16_slice};
+use crate::features::query::model::{utf16_to_byte, StatementMark};
 
 /// Estado compartido entre el editor y el panel de consulta.
 #[derive(Clone, Copy)]
@@ -21,6 +21,8 @@ pub struct EditorState {
     pub text: RwSignal<String>,
     pub selection: RwSignal<String>,
     pub has_selection: RwSignal<bool>,
+    /// Inicio de la selección en unidades UTF-16; base de las marcas al ejecutar solo eso.
+    pub selection_start: RwSignal<usize>,
     pub dialect: RwSignal<SqlDialect>,
 }
 
@@ -29,12 +31,14 @@ impl EditorState {
         text: RwSignal<String>,
         selection: RwSignal<String>,
         has_selection: RwSignal<bool>,
+        selection_start: RwSignal<usize>,
         dialect: RwSignal<SqlDialect>,
     ) -> Self {
         Self {
             text,
             selection,
             has_selection,
+            selection_start,
             dialect,
         }
     }
@@ -46,6 +50,7 @@ pub fn SqlEditor(
     database: Memo<Option<DatabaseDto>>,
     running: Signal<bool>,
     confirm_pending: Signal<bool>,
+    marks: Signal<Vec<StatementMark>>,
     on_run: Callback<bool>,
     on_cancel: Callback<()>,
     on_clear_confirmation: Callback<()>,
@@ -68,14 +73,22 @@ pub fn SqlEditor(
             vec![Segment {
                 text: text.clone(),
                 class: TokenClass::Plain,
+                start: 0,
+                end: text.len(),
+                statement: None,
             }]
         } else {
             highlight(&text, state.dialect.get())
         };
+        // F-07.8: el estado de cada sentencia colorea el rango exacto del editor.
+        segments = apply_statement_marks(&text, segments, &marks.get());
         // Mantiene visible la última línea aunque el texto termine en salto de línea.
         segments.push(Segment {
             text: "\u{200b}".to_owned(),
             class: TokenClass::Plain,
+            start: text.len(),
+            end: text.len(),
+            statement: None,
         });
         segments
     });
@@ -131,6 +144,7 @@ pub fn SqlEditor(
         let selected = utf16_slice(&text, start, end);
         state.has_selection.set(!selected.is_empty());
         state.selection.set(selected.to_owned());
+        state.selection_start.set(start);
         caret.set(end);
     };
 
@@ -176,6 +190,7 @@ pub fn SqlEditor(
         caret.set(position);
         state.selection.set(String::new());
         state.has_selection.set(false);
+        state.selection_start.set(position);
         close_popup();
     };
 
@@ -211,6 +226,7 @@ pub fn SqlEditor(
         caret.set(position);
         state.selection.set(String::new());
         state.has_selection.set(false);
+        state.selection_start.set(position);
         close_popup();
     };
 
@@ -351,8 +367,9 @@ pub fn SqlEditor(
                                 .get()
                                 .into_iter()
                                 .map(|segment| {
+                                    let class = segment.css_class();
                                     view! {
-                                        <span class=segment.class.css_class()>
+                                        <span class=class>
                                             {segment.text}
                                         </span>
                                     }

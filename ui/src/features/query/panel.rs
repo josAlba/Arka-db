@@ -7,8 +7,9 @@
 
 use arka_db_contract::catalog::DatabaseDto;
 use arka_db_contract::query::{
-    CellValueDto, ColumnMetaDto, QueryPhaseDto, QueryStartedDto, QuerySummaryDto, RowBatchDto,
-    StatementKindDto, QUERY_FAILED, QUERY_FINISHED, QUERY_PHASE, QUERY_ROWS, QUERY_STARTED,
+    CellValueDto, ColumnMetaDto, QueryConfirmationDto, QueryPhaseDto, QueryPreviewDto,
+    QueryStartedDto, QueryStatementDto, QuerySummaryDto, RowBatchDto, StatementKindDto,
+    QUERY_FAILED, QUERY_FINISHED, QUERY_PHASE, QUERY_ROWS, QUERY_STARTED, QUERY_STATEMENT,
 };
 use arka_db_contract::{ErrorDto, StreamEvent};
 use leptos::prelude::*;
@@ -16,11 +17,12 @@ use wasm_bindgen_futures::spawn_local;
 
 use super::editor::{EditorState, SqlDialect, SqlEditor};
 use super::model::{
-    cell_class, cell_text, execution_sql, is_destructive, unlock_confirmation, MAX_RENDERED_ROWS,
+    cell_class, cell_text, confirmation_for, consolidate_statements, execution_sql,
+    fail_current_statement, settle_cancelled_statements, statement_kind_label, statement_marks,
+    statement_status, unlock_confirmation, upsert_statement, StatementMark, MAX_RENDERED_ROWS,
 };
 use super::timeline::{apply_phase, fail_running, finalize, PhaseView, QueryTimeline};
 use crate::features::map::Workspace;
-use crate::features::tree::model::DbRef;
 use crate::ipc;
 
 /// Estado reactivo del panel. Es `Copy` porque solo contiene signals.
@@ -30,6 +32,7 @@ struct QueryState {
     /// Selección actual del editor, ya recortada por offsets UTF-16.
     selection: RwSignal<String>,
     has_selection: RwSignal<bool>,
+    selection_start: RwSignal<usize>,
     /// Ámbito de la última ejecución: `Selección` o `Consulta completa`.
     scope: RwSignal<Option<&'static str>>,
     running: RwSignal<bool>,
@@ -39,13 +42,31 @@ struct QueryState {
     summary: RwSignal<Option<QuerySummaryDto>>,
     error: RwSignal<Option<String>>,
     request_id: RwSignal<Option<String>>,
+    /// Panel de confirmación firmada abierto (F-07.8).
     confirm_pending: RwSignal<bool>,
+    /// Estado de cada sentencia del script, actualizado por `query.statement`.
+    statements: RwSignal<Vec<QueryStatementDto>>,
+    /// SQL que se ejecutó; sus rangos de bytes se convierten a UTF-16 para el editor.
+    run_sql: RwSignal<Option<String>>,
+    /// Inicio de la ejecución en UTF-16: 0 si fue todo, `selectionStart` si fue una selección.
+    run_offset_utf16: RwSignal<usize>,
+    /// Interruptor «continuar en error» de la barra del editor.
+    continue_on_error: RwSignal<bool>,
+    /// Vista previa del dominio con sentencias y token de confirmación.
+    preview: RwSignal<Option<QueryPreviewDto>>,
+    typed_confirmation: RwSignal<String>,
+    /// SQL y ámbito pendientes de confirmar; se ejecutan exactamente como se previsualizaron.
+    pending_sql: RwSignal<Option<String>>,
+    pending_scope: RwSignal<Option<&'static str>>,
+    pending_offset_utf16: RwSignal<usize>,
+    /// Conexión del preview: la confirmación ejecuta en la misma aunque se cambie de base.
+    pending_connection: RwSignal<Option<String>>,
+    /// Secuencia de previews para descartar respuestas de peticiones ya abandonadas.
+    preview_seq: RwSignal<u64>,
     /// Fases de la línea de tiempo (F-07.7), en orden canónico.
     phases: RwSignal<Vec<PhaseView>>,
     /// Preferencia local de plegado; se abre al iniciar cada consulta.
     timeline_open: RwSignal<bool>,
-    /// `Ctrl/Cmd+Shift+Enter` ejecuta todo; se conserva al confirmar un SQL destructivo.
-    pending_all: RwSignal<bool>,
     /// Conexión cuyo catálogo quedó obsoleto tras un DDL; el panel la refresca y la limpia.
     catalog_dirty: RwSignal<Option<String>>,
     /// Desbloqueo de escritura de esta sesión: diálogo, texto y error.
@@ -62,6 +83,7 @@ impl QueryState {
             sql: RwSignal::new(String::new()),
             selection: RwSignal::new(String::new()),
             has_selection: RwSignal::new(false),
+            selection_start: RwSignal::new(0),
             scope: RwSignal::new(None),
             running: RwSignal::new(false),
             cancelling: RwSignal::new(false),
@@ -71,9 +93,19 @@ impl QueryState {
             error: RwSignal::new(None),
             request_id: RwSignal::new(None),
             confirm_pending: RwSignal::new(false),
+            statements: RwSignal::new(Vec::new()),
+            run_sql: RwSignal::new(None),
+            run_offset_utf16: RwSignal::new(0),
+            continue_on_error: RwSignal::new(false),
+            preview: RwSignal::new(None),
+            typed_confirmation: RwSignal::new(String::new()),
+            pending_sql: RwSignal::new(None),
+            pending_scope: RwSignal::new(None),
+            pending_offset_utf16: RwSignal::new(0),
+            pending_connection: RwSignal::new(None),
+            preview_seq: RwSignal::new(0),
             phases: RwSignal::new(Vec::new()),
             timeline_open: RwSignal::new(true),
-            pending_all: RwSignal::new(false),
             catalog_dirty: RwSignal::new(None),
             unlock_open: RwSignal::new(false),
             unlock_name: RwSignal::new(String::new()),
@@ -88,11 +120,31 @@ impl QueryState {
         self.summary.set(None);
         self.error.set(None);
         self.confirm_pending.set(false);
+        self.statements.set(Vec::new());
+        self.run_sql.set(None);
+        self.run_offset_utf16.set(0);
+        self.preview.set(None);
+        self.typed_confirmation.set(String::new());
         self.phases.set(Vec::new());
     }
 
-    /// Arranca `query.execute`. Si el SQL es destructivo y no hay confirmación, solo avisa.
-    fn start(self, db: DbRef, confirm: bool, all: bool) {
+    /// Marcas UTF-16 del editor para las sentencias de la última ejecución.
+    fn marks(self) -> Vec<StatementMark> {
+        let offset = self.run_offset_utf16.get();
+        self.run_sql.with(|sql| {
+            let Some(sql) = sql.as_deref() else {
+                return Vec::new();
+            };
+            self.statements
+                .with(|statements| statement_marks(sql, offset, statements))
+        })
+    }
+
+    /// Pide `query.preview` y decide entre ejecutar o pedir confirmación (F-07.8).
+    ///
+    /// La UI nunca evalúa por su cuenta si el SQL es destructivo: el dominio divide el script,
+    /// emite el token y exige (o no) el nombre tipado.
+    fn start(self, connection: String, all: bool) {
         let whole = self.sql.get_untracked();
         let selected = self.selection.get_untracked();
         let (sql, scope) = execution_sql(&whole, &selected, all);
@@ -108,23 +160,102 @@ impl QueryState {
             return;
         }
 
-        self.pending_all.set(all);
-        if is_destructive(&sql) && !confirm {
-            self.confirm_pending.set(true);
+        let offset = if scope == "Selección" {
+            self.selection_start
+                .get_untracked()
+                .min(whole.encode_utf16().count())
+        } else {
+            0
+        };
+        self.pending_sql.set(Some(sql.clone()));
+        self.pending_scope.set(Some(scope));
+        self.pending_offset_utf16.set(offset);
+        self.pending_connection.set(Some(connection.clone()));
+        self.preview.set(None);
+        self.confirm_pending.set(false);
+        self.typed_confirmation.set(String::new());
+        let sequence = self.preview_seq.get_untracked().wrapping_add(1);
+        self.preview_seq.set(sequence);
+
+        let state = self;
+        spawn_local(async move {
+            match ipc::preview_query(connection, sql).await {
+                Ok(preview) if state.preview_seq.get_untracked() == sequence => {
+                    if preview.requires_confirmation {
+                        state.preview.set(Some(preview));
+                        state.typed_confirmation.set(String::new());
+                        state.confirm_pending.set(true);
+                    } else {
+                        state.execute(None);
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    if state.preview_seq.get_untracked() == sequence {
+                        state.pending_sql.set(None);
+                        state.error.set(Some(error.message().to_owned()));
+                    }
+                }
+            }
+        });
+    }
+
+    /// Vuelve a pedir la vista previa cuando el token caducó o el dominio lo exige.
+    fn refresh_preview(self, connection: String) {
+        let Some(sql) = self.pending_sql.get_untracked() else {
             return;
-        }
+        };
+        let sequence = self.preview_seq.get_untracked().wrapping_add(1);
+        self.preview_seq.set(sequence);
+        self.preview.set(None);
+        self.confirm_pending.set(false);
+        self.typed_confirmation.set(String::new());
+
+        spawn_local(async move {
+            match ipc::preview_query(connection, sql).await {
+                Ok(preview) if self.preview_seq.get_untracked() == sequence => {
+                    if preview.requires_confirmation {
+                        self.preview.set(Some(preview));
+                        self.confirm_pending.set(true);
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    if self.preview_seq.get_untracked() == sequence {
+                        self.error.set(Some(error.message().to_owned()));
+                    }
+                }
+            }
+        });
+    }
+
+    /// Ejecuta el SQL pendiente con la confirmación firmada (o sin ella si no es destructivo).
+    fn execute(self, confirmation: Option<QueryConfirmationDto>) {
+        let Some(sql) = self.pending_sql.get_untracked() else {
+            return;
+        };
+        let Some(connection) = self.pending_connection.get_untracked() else {
+            return;
+        };
+        let scope = self
+            .pending_scope
+            .get_untracked()
+            .unwrap_or("Consulta completa");
+        let offset = self.pending_offset_utf16.get_untracked();
 
         self.reset_results();
         self.scope.set(Some(scope));
+        self.run_sql.set(Some(sql.clone()));
+        self.run_offset_utf16.set(offset);
         self.running.set(true);
         self.cancelling.set(false);
         self.timeline_open.set(true);
 
         let request_id = format!("q-{}", js_sys::Date::now() as u64);
         self.request_id.set(Some(request_id.clone()));
+        let continue_on_error = self.continue_on_error.get_untracked();
 
         let state = self;
-        let connection = db.connection;
         let event_connection = connection.clone();
         spawn_local(async move {
             let result = ipc::execute_query_stream(
@@ -132,7 +263,8 @@ impl QueryState {
                 connection,
                 sql,
                 None,
-                confirm,
+                continue_on_error,
+                confirmation,
                 move |event| state.on_event(event_connection.clone(), event),
             )
             .await;
@@ -173,11 +305,24 @@ impl QueryState {
                     });
                 }
             }
+            QUERY_STATEMENT => {
+                if let Ok(statement) = serde_json::from_value::<QueryStatementDto>(event.payload) {
+                    self.statements.update(|statements| {
+                        upsert_statement(statements, statement);
+                    });
+                }
+            }
             QUERY_FINISHED => {
                 if let Ok(summary) = serde_json::from_value::<QuerySummaryDto>(event.payload) {
-                    // El resumen consolida las fases (F-07.7); las que falten quedan omitidas.
+                    // El resumen consolida las fases (F-07.7) y las sentencias (F-07.8).
                     self.phases.update(|phases| {
                         *phases = finalize(phases, &summary);
+                    });
+                    self.statements.update(|statements| {
+                        consolidate_statements(statements, &summary.statements);
+                        if summary.cancelled && summary.statements.is_empty() {
+                            settle_cancelled_statements(statements);
+                        }
                     });
                     if self.columns.with(Vec::is_empty) {
                         self.columns.set(summary.columns.clone());
@@ -194,14 +339,18 @@ impl QueryState {
             }
             QUERY_FAILED => {
                 let message = match serde_json::from_value::<ErrorDto>(event.payload) {
-                    // El dominio tiene la última palabra: si detectó destructivo, se confirma aquí.
+                    // El token caducó o el dominio exige confirmación: nunca se reintenta a ciegas.
                     Ok(error) if error.code == "query.confirmation-required" => {
-                        self.confirm_pending.set(true);
+                        self.refresh_preview(connection);
                         None
                     }
                     Ok(error) => {
-                        self.error.set(Some(error.message.clone()));
-                        Some(error.message)
+                        let message = error.message.clone();
+                        self.error.set(Some(message.clone()));
+                        self.statements.update(|statements| {
+                            fail_current_statement(statements, error);
+                        });
+                        Some(message)
                     }
                     Err(_) => {
                         let message = "La consulta falló".to_owned();
@@ -249,6 +398,31 @@ impl QueryState {
         });
     }
 
+    /// Confirma el script destructivo con el token del preview y, si aplica, el nombre tipado.
+    fn confirm(self, connection_name: &str) {
+        let Some(preview) = self.preview.get_untracked() else {
+            return;
+        };
+        let typed = self.typed_confirmation.get_untracked();
+        match confirmation_for(&preview, connection_name, &typed) {
+            Ok(confirmation) => {
+                self.confirm_pending.set(false);
+                self.preview.set(None);
+                self.typed_confirmation.set(String::new());
+                self.execute(Some(confirmation));
+            }
+            Err(message) => self.error.set(Some(message.to_owned())),
+        }
+    }
+
+    fn cancel_confirmation(self) {
+        self.confirm_pending.set(false);
+        self.preview.set(None);
+        self.typed_confirmation.set(String::new());
+        self.preview_seq
+            .update(|sequence| *sequence = sequence.wrapping_add(1));
+    }
+
     fn clear(self) {
         if self.running.get_untracked() {
             return;
@@ -256,14 +430,35 @@ impl QueryState {
         self.reset_results();
         self.scope.set(None);
         self.request_id.set(None);
+        self.pending_sql.set(None);
+        self.pending_scope.set(None);
+        self.pending_offset_utf16.set(0);
+        self.pending_connection.set(None);
+        self.preview_seq
+            .update(|sequence| *sequence = sequence.wrapping_add(1));
     }
 }
 
-fn start_query(workspace: Workspace, state: QueryState, confirm: bool, all: bool) {
+fn start_query(workspace: Workspace, state: QueryState, all: bool) {
     let Some(db) = workspace.open.get_untracked() else {
         return;
     };
-    state.start(db, confirm, all);
+    state.start(db.connection, all);
+}
+
+fn confirm_query(workspace: Workspace, state: QueryState) {
+    let Some(db) = workspace.open.get_untracked() else {
+        return;
+    };
+    let connection_name = workspace
+        .targets
+        .with_untracked(|targets| {
+            targets
+                .get(&db.connection)
+                .map(|target| target.name.clone())
+        })
+        .unwrap_or_else(|| db.connection.clone());
+    state.confirm(&connection_name);
 }
 
 fn status_text(state: QueryState) -> String {
@@ -273,6 +468,7 @@ fn status_text(state: QueryState) -> String {
         .get()
         .map(|scope| format!("{scope} · "))
         .unwrap_or_default();
+    let statement = statement_status(&state.statements.get());
 
     if state.running.get() {
         let label = if state.cancelling.get() {
@@ -280,11 +476,18 @@ fn status_text(state: QueryState) -> String {
         } else {
             "Ejecutando"
         };
-        return format!("{scope}{label}… · {received} filas recibidas");
+        let prefix = statement
+            .map(|statement| format!("{statement} · "))
+            .unwrap_or_default();
+        return format!("{prefix}{scope}{label}… · {received} filas recibidas");
     }
 
     if let Some(summary) = state.summary.get() {
-        let mut parts = vec![format!("{} filas", summary.rows)];
+        let mut parts = Vec::new();
+        if let Some(statement) = statement {
+            parts.push(statement);
+        }
+        parts.push(format!("{} filas", summary.rows));
         if let Some(affected) = summary.affected_rows {
             parts.push(format!("{affected} afectadas"));
         }
@@ -293,6 +496,10 @@ fn status_text(state: QueryState) -> String {
             parts.push("Cancelada por el usuario".to_owned());
         }
         return format!("{scope}{}", parts.join(" · "));
+    }
+
+    if let Some(statement) = statement {
+        return format!("{scope}{statement}");
     }
 
     if state.error.get().is_some() {
@@ -356,13 +563,41 @@ pub fn QueryPanel() -> impl IntoView {
         })
     });
 
-    let editor_state = EditorState::new(state.sql, state.selection, state.has_selection, dialect);
+    let editor_state = EditorState::new(
+        state.sql,
+        state.selection,
+        state.has_selection,
+        state.selection_start,
+        dialect,
+    );
     let can_run_selection = move || {
         state.has_selection.get()
             && !state
                 .selection
                 .with(|selection| selection.trim().is_empty())
     };
+
+    // F-07.8: al editar desaparecen los estados de la ejecución anterior. Se conservan al
+    // terminar y hasta que la persona toque el texto o pulse «Limpiar».
+    Effect::new(move |_| {
+        let _ = state.sql.get();
+        if state.running.get_untracked() {
+            return;
+        }
+        // Un preview abierto deja de valer si el texto cambia: se ejecutaría otro SQL.
+        if state.confirm_pending.get_untracked() {
+            state.cancel_confirmation();
+        }
+        if state.statements.with(|statements| !statements.is_empty())
+            || state.run_sql.get_untracked().is_some()
+        {
+            state.statements.set(Vec::new());
+            state.run_sql.set(None);
+            state.run_offset_utf16.set(0);
+        }
+    });
+
+    let marks = Signal::derive(move || state.marks());
 
     // Tras un DDL, el catálogo cacheado ya no sirve: se invalida y se vuelve a introspeccionar.
     Effect::new(move |_| {
@@ -468,6 +703,17 @@ pub fn QueryPanel() -> impl IntoView {
         Some((db.database, connection))
     });
 
+    // El botón de confirmación solo se habilita con token vigente y, en producción, nombre exacto.
+    let preview_ready = move || {
+        let Some(preview) = state.preview.get() else {
+            return false;
+        };
+        let Some(name) = connection_name.get() else {
+            return false;
+        };
+        confirmation_for(&preview, &name, &state.typed_confirmation.get()).is_ok()
+    };
+
     view! {
         <aside class="query-panel" aria-label="Editor SQL y resultados">
             <header class="query-panel__header">
@@ -556,12 +802,13 @@ pub fn QueryPanel() -> impl IntoView {
                     database=database
                     running=Signal::derive(move || state.running.get())
                     confirm_pending=Signal::derive(move || state.confirm_pending.get())
+                    marks=marks
                     on_run=Callback::new(move |all: bool| {
-                        start_query(workspace, state, false, all)
+                        start_query(workspace, state, all)
                     })
                     on_cancel=Callback::new(move |_: ()| state.cancel())
                     on_clear_confirmation=Callback::new(move |_: ()| {
-                        state.confirm_pending.set(false)
+                        state.cancel_confirmation()
                     })
                 />
             </div>
@@ -571,7 +818,7 @@ pub fn QueryPanel() -> impl IntoView {
                     type="button"
                     class="button button--primary"
                     disabled=move || state.running.get()
-                    on:click=move |_| start_query(workspace, state, false, false)
+                    on:click=move |_| start_query(workspace, state, false)
                 >
                     {move || {
                         if can_run_selection() {
@@ -598,6 +845,16 @@ pub fn QueryPanel() -> impl IntoView {
                 >
                     "Limpiar"
                 </button>
+                <label class="query-panel__toggle">
+                    <input
+                        type="checkbox"
+                        prop:checked=move || state.continue_on_error.get()
+                        on:change=move |event| {
+                            state.continue_on_error.set(event_target_checked(&event))
+                        }
+                    />
+                    <span>"Continuar en error"</span>
+                </label>
                 <span class="query-panel__hint">
                     "Ctrl/Cmd + Intro ejecuta · Ctrl/Cmd + Mayús + Intro todo · Esc cancela"
                 </span>
@@ -611,29 +868,116 @@ pub fn QueryPanel() -> impl IntoView {
                 open=state.timeline_open
             />
 
-            <Show when=move || state.confirm_pending.get()>
-                <div class="query-warning" role="alert">
-                    <p>"Esta sentencia puede destruir datos. Revisa el SQL exacto antes de continuar."</p>
-                    <div class="query-warning__actions">
-                        <button
-                            type="button"
-                            class="button button--danger"
-                            on:click=move |_| {
-                                let all = state.pending_all.get_untracked();
-                                start_query(workspace, state, true, all);
+            <Show when=move || state.confirm_pending.get() && state.preview.get().is_some()>
+                {move || state.preview.get().map(|preview| {
+                    let total = preview.statements.len();
+                    let expires = preview.expires_in_ms / 1_000;
+                    let requires_typed = preview.requires_typed_confirmation;
+                    let destructive = preview.destructive;
+                    let pending_sql = state.pending_sql.get_untracked().unwrap_or_default();
+                    let rows = preview
+                        .statements
+                        .iter()
+                        .map(|statement| {
+                            let label = format!(
+                                "Sentencia {} · {}",
+                                statement.index.saturating_add(1),
+                                statement_kind_label(statement.kind),
+                            );
+                            let range = format!("bytes {}–{}", statement.start, statement.end);
+                            let sql = pending_sql
+                                .get(statement.start..statement.end)
+                                .map(str::trim)
+                                .unwrap_or_default();
+                            let sql = if sql.chars().count() > 280 {
+                                format!("{}…", sql.chars().take(280).collect::<String>())
+                            } else {
+                                sql.to_owned()
+                            };
+                            view! {
+                                <li
+                                    class=if statement.destructive {
+                                        "query-warning__statement query-warning__statement--danger"
+                                    } else {
+                                        "query-warning__statement"
+                                    }
+                                >
+                                    <span class="query-warning__icon" aria-hidden="true">
+                                        {if statement.destructive { "⚠" } else { "•" }}
+                                    </span>
+                                    <span>{label}</span>
+                                    <span class="query-warning__range">{range}</span>
+                                    {statement
+                                        .destructive
+                                        .then(|| view! {
+                                            <span class="query-warning__badge">"destructiva"</span>
+                                        })}
+                                    <code class="query-warning__sql">{sql}</code>
+                                </li>
                             }
+                        })
+                        .collect_view();
+
+                    view! {
+                        <div
+                            class="query-warning"
+                            role="alertdialog"
+                            aria-labelledby="query-confirm-title"
                         >
-                            "Ejecutar de todos modos"
-                        </button>
-                        <button
-                            type="button"
-                            class="button"
-                            on:click=move |_| state.confirm_pending.set(false)
-                        >
-                            "Cancelar"
-                        </button>
-                    </div>
-                </div>
+                            <p id="query-confirm-title" class="query-warning__title">
+                                {if destructive {
+                                    "Esta ejecución puede destruir datos. Revisa el SQL exacto."
+                                } else {
+                                    "Esta ejecución requiere confirmación."
+                                }}
+                            </p>
+                            <p class="query-warning__meta">
+                                {format!(
+                                    "{total} sentencia(s) · el token caduca en {expires} s",
+                                )}
+                            </p>
+                            <ul class="query-warning__statements">{rows}</ul>
+
+                            <Show when=move || requires_typed>
+                                <label class="query-warning__typed" for="query-confirm-typed">
+                                    {move || format!(
+                                        "Escribe el nombre exacto de «{}» para confirmar.",
+                                        connection_name.get().unwrap_or_default(),
+                                    )}
+                                </label>
+                                <input
+                                    id="query-confirm-typed"
+                                    class="field"
+                                    type="text"
+                                    autocomplete="off"
+                                    spellcheck="false"
+                                    prop:value=move || state.typed_confirmation.get()
+                                    on:input=move |event| {
+                                        state.typed_confirmation.set(event_target_value(&event))
+                                    }
+                                />
+                            </Show>
+
+                            <div class="query-warning__actions">
+                                <button
+                                    type="button"
+                                    class="button button--danger"
+                                    disabled=move || !preview_ready()
+                                    on:click=move |_| confirm_query(workspace, state)
+                                >
+                                    "Ejecutar"
+                                </button>
+                                <button
+                                    type="button"
+                                    class="button"
+                                    on:click=move |_| state.cancel_confirmation()
+                                >
+                                    "Cancelar"
+                                </button>
+                            </div>
+                        </div>
+                    }
+                })}
             </Show>
 
             {move || state.error.get().map(|message| view! {

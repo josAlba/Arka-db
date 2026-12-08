@@ -9,10 +9,12 @@
 
 use std::ops::Range;
 
+use arka_db_contract::query::QueryStatementStateDto;
 use sqlparser::dialect::{Dialect, GenericDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect};
 use sqlparser::tokenizer::{Location, Token, TokenWithSpan, Tokenizer, Whitespace};
 
 use super::dialect::{contains, SqlDialect};
+use crate::features::query::model::{statement_mark_class, utf16_to_byte, StatementMark};
 
 /// Clase visual de un fragmento de SQL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,11 +49,27 @@ impl TokenClass {
     }
 }
 
-/// Fragmento de SQL con su clase. La concatenación de todos los `text` es el SQL original.
+/// Fragmento de SQL con su clase y su rango de bytes dentro del texto original.
+///
+/// La concatenación de todos los `text` es el SQL original. `statement` solo se rellena cuando
+/// el panel aporta el estado de las sentencias (F-07.8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Segment {
     pub text: String,
     pub class: TokenClass,
+    pub start: usize,
+    pub end: usize,
+    pub statement: Option<QueryStatementStateDto>,
+}
+
+impl Segment {
+    /// Clases CSS del overlay: la del token y, si aplica, la del estado de su sentencia.
+    pub fn css_class(&self) -> String {
+        match self.statement {
+            Some(state) => format!("{} {}", self.class.css_class(), statement_mark_class(state)),
+            None => self.class.css_class().to_owned(),
+        }
+    }
 }
 
 /// Resalta `sql` para el dialecto indicado. Nunca falla ni pierde caracteres.
@@ -280,32 +298,125 @@ fn assemble(sql: &str, ranges: Vec<(Range<usize>, TokenClass)>) -> Vec<Segment> 
             continue;
         }
         if range.start > cursor {
-            push_segment(&mut segments, &sql[cursor..range.start], TokenClass::Plain);
+            push_segment(
+                &mut segments,
+                &sql[cursor..range.start],
+                cursor,
+                TokenClass::Plain,
+            );
         }
-        push_segment(&mut segments, &sql[range.start..range.end], class);
+        push_segment(
+            &mut segments,
+            &sql[range.start..range.end],
+            range.start,
+            class,
+        );
         cursor = range.end;
     }
 
     if cursor < sql.len() {
-        push_segment(&mut segments, &sql[cursor..], TokenClass::Plain);
+        push_segment(&mut segments, &sql[cursor..], cursor, TokenClass::Plain);
     }
     segments
 }
 
-fn push_segment(segments: &mut Vec<Segment>, text: &str, class: TokenClass) {
+fn push_segment(segments: &mut Vec<Segment>, text: &str, start: usize, class: TokenClass) {
+    push_marked(segments, text, start, class, None);
+}
+
+fn push_marked(
+    segments: &mut Vec<Segment>,
+    text: &str,
+    start: usize,
+    class: TokenClass,
+    statement: Option<QueryStatementStateDto>,
+) {
     if text.is_empty() {
         return;
     }
+    let end = start + text.len();
     if let Some(last) = segments.last_mut() {
-        if last.class == class {
+        if last.class == class && last.statement == statement && last.end == start {
             last.text.push_str(text);
+            last.end = end;
             return;
         }
     }
     segments.push(Segment {
         text: text.to_owned(),
         class,
+        start,
+        end,
+        statement,
     });
+}
+
+/// Colorea cada segmento con el estado de la sentencia a la que pertenece.
+///
+/// Los rangos de [`StatementMark`] están en unidades UTF-16 del editor; aquí se convierten a
+/// bytes. Si un token cruza el límite de una sentencia se parte en varios segmentos para que
+/// el color sea exacto y nunca se pierda ni se duplique texto.
+pub fn apply_statement_marks(
+    sql: &str,
+    segments: Vec<Segment>,
+    marks: &[StatementMark],
+) -> Vec<Segment> {
+    if marks.is_empty() {
+        return segments;
+    }
+
+    let spans: Vec<(Range<usize>, QueryStatementStateDto)> = marks
+        .iter()
+        .filter_map(|mark| {
+            let start = utf16_to_byte(sql, mark.start);
+            let end = utf16_to_byte(sql, mark.end);
+            (end > start).then_some((start..end, mark.state))
+        })
+        .collect();
+    if spans.is_empty() {
+        return segments;
+    }
+
+    let mut marked = Vec::with_capacity(segments.len() + spans.len());
+    for segment in segments {
+        // El centinela de última línea no corresponde a ningún byte del SQL.
+        if segment.start >= segment.end || segment.start >= sql.len() {
+            marked.push(segment);
+            continue;
+        }
+
+        let mut boundaries = vec![segment.start, segment.end];
+        for (span, _) in &spans {
+            for boundary in [span.start, span.end] {
+                if boundary > segment.start && boundary < segment.end {
+                    boundaries.push(boundary);
+                }
+            }
+        }
+        boundaries.sort_unstable();
+        boundaries.dedup();
+
+        for window in boundaries.windows(2) {
+            let (start, end) = (window[0], window[1]);
+            if end <= start || end > segment.end {
+                continue;
+            }
+            let state = spans
+                .iter()
+                .find(|(span, _)| span.start <= start && start < span.end)
+                .map(|(_, state)| *state);
+            let relative_start = start - segment.start;
+            let relative_end = end - segment.start;
+            if relative_end > segment.text.len() {
+                continue;
+            }
+            let Some(text) = segment.text.get(relative_start..relative_end) else {
+                continue;
+            };
+            push_marked(&mut marked, text, start, segment.class, state);
+        }
+    }
+    marked
 }
 
 fn redis_ranges(sql: &str, dialect: SqlDialect) -> Vec<(Range<usize>, TokenClass)> {
@@ -498,5 +609,85 @@ mod tests {
         let segments = highlight(sql, SqlDialect::Redis);
         assert_eq!(class_of(&segments, "SET"), Some(TokenClass::Keyword));
         assert_eq!(class_of(&segments, "GET"), Some(TokenClass::Identifier));
+    }
+
+    #[test]
+    fn f_07_8_segments_carry_contiguous_byte_ranges() {
+        let sql = "SELECT * FROM orders WHERE note = 'café'";
+        let segments = highlight(sql, SqlDialect::Generic);
+
+        assert_eq!(joined(&segments), sql);
+        assert_eq!(segments.first().map(|segment| segment.start), Some(0));
+        assert_eq!(segments.last().map(|segment| segment.end), Some(sql.len()));
+        for window in segments.windows(2) {
+            assert_eq!(window[0].end, window[1].start);
+        }
+        for segment in &segments {
+            assert_eq!(&sql[segment.start..segment.end], segment.text);
+            assert_eq!(segment.statement, None);
+        }
+    }
+
+    #[test]
+    fn f_07_8_statement_marks_split_tokens_without_losing_text() {
+        use crate::features::query::model::{byte_to_utf16, utf16_len};
+
+        let sql = "SELECT 'café'; SELECT '👋'";
+        let second = sql.find("SELECT '👋'").expect("segunda sentencia");
+        let marks = vec![
+            StatementMark {
+                start: 0,
+                end: byte_to_utf16(sql, second),
+                state: QueryStatementStateDto::Ok,
+            },
+            StatementMark {
+                start: byte_to_utf16(sql, second),
+                end: utf16_len(sql),
+                state: QueryStatementStateDto::Error,
+            },
+        ];
+
+        let segments = apply_statement_marks(sql, highlight(sql, SqlDialect::Generic), &marks);
+
+        assert_eq!(joined(&segments), sql);
+        assert_eq!(segments[0].statement, Some(QueryStatementStateDto::Ok));
+        assert_eq!(
+            segments.last().map(|segment| segment.statement),
+            Some(Some(QueryStatementStateDto::Error)),
+        );
+        for segment in &segments {
+            assert_eq!(&sql[segment.start..segment.end], segment.text);
+        }
+        assert!(segments
+            .iter()
+            .any(|segment| segment.css_class().contains("sql-stmt--ok")));
+        assert!(segments
+            .iter()
+            .any(|segment| segment.css_class().contains("sql-stmt--error")));
+    }
+
+    #[test]
+    fn f_07_8_marks_split_a_token_that_crosses_a_boundary() {
+        let sql = "SELECT count(*) FROM orders";
+        let marks = vec![
+            StatementMark {
+                start: 0,
+                end: 3,
+                state: QueryStatementStateDto::Ok,
+            },
+            StatementMark {
+                start: 3,
+                end: sql.encode_utf16().count(),
+                state: QueryStatementStateDto::Error,
+            },
+        ];
+
+        let segments = apply_statement_marks(sql, highlight(sql, SqlDialect::Generic), &marks);
+
+        assert_eq!(joined(&segments), sql);
+        assert!(segments.iter().any(|segment| segment.text == "SEL"
+            && segment.statement == Some(QueryStatementStateDto::Ok)));
+        assert!(segments.iter().any(|segment| segment.text == "ECT"
+            && segment.statement == Some(QueryStatementStateDto::Error)));
     }
 }

@@ -2433,6 +2433,45 @@ kbd {
   color: var(--brand-700);
 }
 
+/* Estado por sentencia en el editor (F-07.8). Nunca depende solo del color. */
+
+.sql-stmt--pending {
+  border-radius: 2px;
+}
+
+.sql-stmt--running {
+  border-radius: 2px;
+  background: color-mix(in oklab, var(--running) 24%, transparent);
+  box-shadow: inset 0 -2px 0 var(--running);
+}
+
+.sql-stmt--ok {
+  border-radius: 2px;
+  background: color-mix(in oklab, var(--ok) 18%, transparent);
+  box-shadow: inset 0 -1px 0 color-mix(in oklab, var(--ok) 70%, transparent);
+}
+
+.sql-stmt--error {
+  border-radius: 2px;
+  background: color-mix(in oklab, var(--danger) 20%, transparent);
+  text-decoration: underline wavy var(--danger);
+  text-underline-offset: 2px;
+}
+
+.sql-stmt--skipped {
+  border-radius: 2px;
+  background: color-mix(in oklab, var(--fg-2) 10%, transparent);
+  opacity: 0.55;
+}
+
+.sql-stmt--cancelled {
+  border-radius: 2px;
+  background: color-mix(in oklab, var(--warn) 16%, transparent);
+  text-decoration: underline dotted var(--warn);
+  text-underline-offset: 2px;
+  opacity: 0.8;
+}
+
 .sql-editor__completion {
   position: absolute;
   top: calc(100% + var(--space-1));
@@ -2525,6 +2564,21 @@ kbd {
   align-items: center;
   gap: var(--space-2);
   padding: 0 var(--space-4) var(--space-3);
+}
+
+.query-panel__toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--fg-2);
+  font-size: var(--text-12);
+  cursor: pointer;
+  user-select: none;
+}
+
+.query-panel__toggle input {
+  accent-color: var(--accent);
+  cursor: pointer;
 }
 
 .query-panel__hint {
@@ -2737,6 +2791,75 @@ kbd {
   background: var(--warn-soft);
   color: var(--fg-1);
   font-size: var(--text-12);
+}
+
+.query-warning__title {
+  margin: 0;
+  font-weight: 650;
+}
+
+.query-warning__meta {
+  margin: 0;
+  color: var(--fg-2);
+}
+
+.query-warning__statements {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 9rem;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+  font-family: var(--font-mono);
+  font-size: var(--text-12);
+}
+
+.query-warning__statement {
+  display: grid;
+  grid-template-columns: 1.4em minmax(0, 1fr) auto auto;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.query-warning__statement--danger {
+  background: color-mix(in oklab, var(--danger) 14%, transparent);
+}
+
+.query-warning__icon {
+  color: var(--warn);
+}
+
+.query-warning__range {
+  color: var(--fg-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.query-warning__badge {
+  padding: 0 6px;
+  border: 1px solid var(--danger);
+  border-radius: 999px;
+  color: var(--danger);
+  font-size: var(--text-11, 0.6875rem);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.query-warning__sql {
+  grid-column: 1 / -1;
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: color-mix(in oklab, var(--bg-0) 45%, transparent);
+  color: var(--fg-1);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.query-warning__typed {
+  color: var(--fg-1);
 }
 
 .query-warning__actions {

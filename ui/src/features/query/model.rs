@@ -3,7 +3,11 @@
 //! Lógica pura del editor y del grid: detección conservadora de SQL destructivo y formato de
 //! celdas. No conoce Tauri, la red ni el motor.
 
-use arka_db_contract::query::CellValueDto;
+use arka_db_contract::query::{
+    CellValueDto, QueryConfirmationDto, QueryPreviewDto, QueryStatementDto, QueryStatementStateDto,
+    StatementKindDto,
+};
+use arka_db_contract::ErrorDto;
 
 /// Filas que se pintan como máximo en el grid; el resto solo vive en memoria.
 pub const MAX_RENDERED_ROWS: usize = 500;
@@ -165,6 +169,245 @@ pub fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
+/// Inverso de [`utf16_to_byte`]: unidades UTF-16 del DOM a un índice de byte UTF-8.
+///
+/// Los índices fuera de rango se recortan al final del texto y un byte que cae dentro de un
+/// carácter multibyte se redondea hacia atrás, a la frontera válida anterior.
+pub fn byte_to_utf16(text: &str, byte_index: usize) -> usize {
+    let mut byte = byte_index.min(text.len());
+    while byte > 0 && !text.is_char_boundary(byte) {
+        byte -= 1;
+    }
+    text[..byte].encode_utf16().count()
+}
+
+/// Convierte un rango de bytes UTF-8 en un rango de unidades UTF-16 del DOM.
+///
+/// Si el fin queda antes que el inicio (rangos corruptos) se devuelve un rango vacío en el
+/// inicio, para no producir nunca un rango invertido.
+pub fn byte_range_to_utf16(text: &str, start: usize, end: usize) -> (usize, usize) {
+    let start = byte_to_utf16(text, start);
+    let end = byte_to_utf16(text, end).max(start);
+    (start, end)
+}
+
+/// Rango UTF-16 de una sentencia sobre el texto completo del editor y su estado (F-07.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatementMark {
+    pub start: usize,
+    pub end: usize,
+    pub state: QueryStatementStateDto,
+}
+
+/// Convierte los rangos en bytes del SQL ejecutado a marcas UTF-16 del texto del editor.
+///
+/// `offset` es el inicio de la ejecución en el texto completo: 0 si se ejecutó todo y
+/// `selectionStart` si fue una selección. Los rangos vacíos se descartan.
+pub fn statement_marks(
+    executed_sql: &str,
+    offset: usize,
+    statements: &[QueryStatementDto],
+) -> Vec<StatementMark> {
+    statements
+        .iter()
+        .filter_map(|statement| {
+            let (start, end) = byte_range_to_utf16(executed_sql, statement.start, statement.end);
+            (end > start).then_some(StatementMark {
+                start: offset + start,
+                end: offset + end,
+                state: statement.state,
+            })
+        })
+        .collect()
+}
+
+/// Clase CSS de estado de una sentencia. El color nunca es la única señal.
+pub fn statement_mark_class(state: QueryStatementStateDto) -> &'static str {
+    match state {
+        QueryStatementStateDto::Pending => "sql-stmt--pending",
+        QueryStatementStateDto::Running => "sql-stmt--running",
+        QueryStatementStateDto::Ok => "sql-stmt--ok",
+        QueryStatementStateDto::Error => "sql-stmt--error",
+        QueryStatementStateDto::Skipped => "sql-stmt--skipped",
+        QueryStatementStateDto::Cancelled => "sql-stmt--cancelled",
+    }
+}
+
+/// Icono textual de la sentencia para la barra de estado y el panel de confirmación.
+pub fn statement_state_symbol(state: QueryStatementStateDto) -> &'static str {
+    match state {
+        QueryStatementStateDto::Pending => "○",
+        QueryStatementStateDto::Running => "◐",
+        QueryStatementStateDto::Ok => "✓",
+        QueryStatementStateDto::Error => "✕",
+        QueryStatementStateDto::Skipped => "—",
+        QueryStatementStateDto::Cancelled => "⊘",
+    }
+}
+
+/// Nombre del estado de la sentencia; se muestra junto al icono, nunca solo con color.
+pub fn statement_state_label(state: QueryStatementStateDto) -> &'static str {
+    match state {
+        QueryStatementStateDto::Pending => "pendiente",
+        QueryStatementStateDto::Running => "ejecutando",
+        QueryStatementStateDto::Ok => "correcta",
+        QueryStatementStateDto::Error => "error",
+        QueryStatementStateDto::Skipped => "omitida",
+        QueryStatementStateDto::Cancelled => "cancelada",
+    }
+}
+
+/// Nombre legible de la clase de sentencia para el panel de confirmación.
+pub fn statement_kind_label(kind: StatementKindDto) -> &'static str {
+    match kind {
+        StatementKindDto::Select => "consulta",
+        StatementKindDto::Insert => "inserción",
+        StatementKindDto::Update => "actualización",
+        StatementKindDto::Delete => "borrado",
+        StatementKindDto::Ddl => "DDL",
+        StatementKindDto::Other => "otra",
+    }
+}
+
+/// Actualiza o inserta una sentencia por índice, conservando el orden del script.
+pub fn upsert_statement(statements: &mut Vec<QueryStatementDto>, incoming: QueryStatementDto) {
+    if let Some(existing) = statements
+        .iter_mut()
+        .find(|statement| statement.index == incoming.index)
+    {
+        *existing = incoming;
+        return;
+    }
+
+    let position = statements
+        .iter()
+        .position(|statement| statement.index > incoming.index)
+        .unwrap_or(statements.len());
+    statements.insert(position, incoming);
+}
+
+/// Consolida el estado final del resumen. Un resumen vacío no borra lo que llegó en vivo.
+pub fn consolidate_statements(
+    statements: &mut Vec<QueryStatementDto>,
+    summary: &[QueryStatementDto],
+) {
+    if summary.is_empty() {
+        return;
+    }
+    *statements = summary.to_vec();
+    statements.sort_by_key(|statement| statement.index);
+}
+
+/// Cierra las sentencias tras una cancelación si el motor no envió su estado final.
+pub fn settle_cancelled_statements(statements: &mut [QueryStatementDto]) {
+    for statement in statements {
+        match statement.state {
+            QueryStatementStateDto::Running => {
+                statement.state = QueryStatementStateDto::Cancelled;
+            }
+            QueryStatementStateDto::Pending => {
+                statement.state = QueryStatementStateDto::Skipped;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Marca como error la sentencia que estaba en curso cuando falló el script.
+pub fn fail_current_statement(statements: &mut [QueryStatementDto], error: ErrorDto) {
+    if let Some(current) = statements
+        .iter_mut()
+        .find(|statement| statement.state == QueryStatementStateDto::Running)
+    {
+        current.state = QueryStatementStateDto::Error;
+        current.error = Some(error);
+    }
+}
+
+/// Texto de la barra para scripts con varias sentencias: cuál se ejecuta o cuál falló y dónde.
+///
+/// Devuelve `None` con una sola sentencia o sin sentencias: en ese caso la barra ya muestra el
+/// resultado general y no hace falta numerar nada.
+pub fn statement_status(statements: &[QueryStatementDto]) -> Option<String> {
+    if statements.len() < 2 {
+        return None;
+    }
+    let total = statements.len();
+
+    if let Some(failed) = statements
+        .iter()
+        .find(|statement| statement.state == QueryStatementStateDto::Error)
+    {
+        let detail = failed
+            .error
+            .as_ref()
+            .map(|error| error.message.clone())
+            .unwrap_or_else(|| "la sentencia falló".to_owned());
+        return Some(format!(
+            "Sentencia {} de {}: {} · bytes {}–{}",
+            failed.index.saturating_add(1),
+            total,
+            detail,
+            failed.start,
+            failed.end,
+        ));
+    }
+
+    if let Some(running) = statements
+        .iter()
+        .find(|statement| statement.state == QueryStatementStateDto::Running)
+    {
+        return Some(format!(
+            "Sentencia {} de {}",
+            running.index.saturating_add(1),
+            total,
+        ));
+    }
+
+    if let Some(cancelled) = statements
+        .iter()
+        .find(|statement| statement.state == QueryStatementStateDto::Cancelled)
+    {
+        return Some(format!(
+            "Sentencia {} de {} cancelada",
+            cancelled.index.saturating_add(1),
+            total,
+        ));
+    }
+
+    Some(format!("{total} sentencias"))
+}
+
+/// Construye la confirmación firmada que viaja en `ExecuteQuery` (F-07.8).
+///
+/// El token lo emite el dominio y es obligatorio: sin él la UI no puede ejecutar un script
+/// destructivo. En producción se exige además el nombre exacto de la conexión. Un `preview`
+/// que no pida confirmación se rechaza, para que nunca se ejecute «por si acaso».
+pub fn confirmation_for(
+    preview: &QueryPreviewDto,
+    connection_name: &str,
+    typed: &str,
+) -> Result<QueryConfirmationDto, &'static str> {
+    if !preview.requires_confirmation {
+        return Err("La consulta no requiere confirmación");
+    }
+
+    let token = preview
+        .token
+        .clone()
+        .filter(|token| !token.is_empty())
+        .ok_or("El token de confirmación caducó; analiza el SQL otra vez")?;
+
+    let typed = if preview.requires_typed_confirmation {
+        unlock_confirmation(connection_name, typed)?;
+        Some(typed.trim().to_owned())
+    } else {
+        None
+    };
+
+    Ok(QueryConfirmationDto { token, typed })
+}
+
 /// SQL que se ejecuta y ámbito que se anuncia en la barra de estado.
 ///
 /// `all` gana siempre; sin él, una selección con contenido real sustituye a la consulta
@@ -194,6 +437,7 @@ pub fn unlock_confirmation(connection_name: &str, input: &str) -> Result<(), &'s
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arka_db_contract::query::StatementPreviewDto;
 
     #[test]
     fn f_06_4_detects_destructive_sql_conservatively() {
@@ -307,5 +551,239 @@ mod tests {
         assert!(unlock_confirmation("Tienda", "tienda").is_err());
         assert!(unlock_confirmation("Tienda", "Tiend").is_err());
         assert!(unlock_confirmation("Tienda", "   ").is_err());
+    }
+
+    fn statement(
+        index: u32,
+        start: usize,
+        end: usize,
+        state: QueryStatementStateDto,
+    ) -> QueryStatementDto {
+        QueryStatementDto {
+            index,
+            start,
+            end,
+            state,
+            duration_ms: None,
+            rows: None,
+            affected_rows: None,
+            error: None,
+        }
+    }
+
+    fn preview(
+        requires_confirmation: bool,
+        requires_typed_confirmation: bool,
+        token: Option<&str>,
+    ) -> QueryPreviewDto {
+        QueryPreviewDto {
+            statements: vec![StatementPreviewDto {
+                index: 0,
+                start: 0,
+                end: 18,
+                kind: StatementKindDto::Delete,
+                write: true,
+                destructive: requires_confirmation,
+            }],
+            destructive: requires_confirmation,
+            requires_confirmation,
+            requires_typed_confirmation,
+            token: token.map(str::to_owned),
+            expires_in_ms: if token.is_some() { 300_000 } else { 0 },
+        }
+    }
+
+    #[test]
+    fn f_07_8_byte_offsets_roundtrip_with_accents_and_emoji() {
+        let text = "select café 👋 from pedidos";
+        let emoji = text.find('👋').expect("emoji");
+        let cafe = text.find('é').expect("acento");
+
+        assert_eq!(byte_to_utf16(text, 0), 0);
+        assert_eq!(byte_to_utf16(text, emoji), utf16_len("select café "));
+        assert_eq!(byte_to_utf16(text, emoji + 4), utf16_len("select café 👋"));
+        assert_eq!(
+            byte_range_to_utf16(text, emoji, emoji + 4),
+            (utf16_len("select café "), utf16_len("select café 👋")),
+        );
+        assert_eq!(byte_to_utf16(text, text.len() + 99), utf16_len(text));
+
+        // Un byte dentro de un carácter multibyte se redondea a su frontera anterior.
+        assert_eq!(byte_to_utf16(text, cafe + 1), utf16_len("select caf"));
+        assert_eq!(byte_to_utf16(text, emoji + 2), utf16_len("select café "));
+
+        // Ida y vuelta: cada frontera UTF-16 vuelve al mismo byte.
+        for (byte, _) in text.char_indices() {
+            let utf16 = byte_to_utf16(text, byte);
+            assert_eq!(utf16_to_byte(text, utf16), byte);
+        }
+    }
+
+    #[test]
+    fn f_07_8_statement_marks_add_the_selection_offset() {
+        let sql = "select 'café'; select '👋'";
+        let second = sql.find("select '👋'").expect("segunda sentencia");
+        let statements = vec![
+            statement(0, 0, second, QueryStatementStateDto::Ok),
+            statement(1, second, sql.len(), QueryStatementStateDto::Error),
+        ];
+
+        let marks = statement_marks(sql, 7, &statements);
+
+        assert_eq!(marks.len(), 2);
+        assert_eq!(marks[0].start, 7);
+        assert_eq!(marks[0].end, 7 + byte_to_utf16(sql, second));
+        assert_eq!(marks[1].start, 7 + byte_to_utf16(sql, second));
+        assert_eq!(marks[1].end, 7 + utf16_len(sql));
+        assert_eq!(marks[1].state, QueryStatementStateDto::Error);
+
+        // Sin selección el offset es cero y los rangos vacíos no generan marcas.
+        assert_eq!(
+            statement_marks(
+                sql,
+                0,
+                &[statement(0, 5, 5, QueryStatementStateDto::Pending)]
+            )
+            .len(),
+            0,
+        );
+    }
+
+    #[test]
+    fn f_07_8_statement_states_update_by_index_and_summary_wins() {
+        let mut statements = Vec::new();
+        upsert_statement(
+            &mut statements,
+            statement(1, 10, 20, QueryStatementStateDto::Pending),
+        );
+        upsert_statement(
+            &mut statements,
+            statement(0, 0, 9, QueryStatementStateDto::Running),
+        );
+        assert_eq!(
+            statements.iter().map(|s| s.index).collect::<Vec<_>>(),
+            vec![0, 1],
+            "se ordenan por índice aunque lleguen desordenadas",
+        );
+
+        upsert_statement(
+            &mut statements,
+            statement(0, 0, 9, QueryStatementStateDto::Ok),
+        );
+        assert_eq!(statements.len(), 2, "actualizar no duplica");
+        assert_eq!(statements[0].state, QueryStatementStateDto::Ok);
+
+        upsert_statement(
+            &mut statements,
+            statement(1, 10, 20, QueryStatementStateDto::Running),
+        );
+        fail_current_statement(
+            &mut statements,
+            ErrorDto::new("db.syntax", "syntax error at or near FROM"),
+        );
+        assert_eq!(statements[1].state, QueryStatementStateDto::Error);
+        assert_eq!(
+            statements[1]
+                .error
+                .as_ref()
+                .map(|error| error.message.as_str()),
+            Some("syntax error at or near FROM"),
+        );
+
+        let summary = vec![
+            statement(0, 0, 9, QueryStatementStateDto::Ok),
+            statement(1, 10, 20, QueryStatementStateDto::Error),
+            statement(2, 21, 30, QueryStatementStateDto::Skipped),
+        ];
+        consolidate_statements(&mut statements, &summary);
+        assert_eq!(statements.len(), 3);
+        assert_eq!(statements[2].state, QueryStatementStateDto::Skipped);
+
+        // Un resumen sin sentencias no borra lo que llegó en vivo.
+        consolidate_statements(&mut statements, &[]);
+        assert_eq!(statements.len(), 3);
+
+        // Si la cancelación no trae estados finales, la UI cierra las sentencias por su cuenta.
+        let mut cancelled = vec![
+            statement(0, 0, 9, QueryStatementStateDto::Ok),
+            statement(1, 10, 20, QueryStatementStateDto::Running),
+            statement(2, 21, 30, QueryStatementStateDto::Pending),
+        ];
+        settle_cancelled_statements(&mut cancelled);
+        assert_eq!(cancelled[0].state, QueryStatementStateDto::Ok);
+        assert_eq!(cancelled[1].state, QueryStatementStateDto::Cancelled);
+        assert_eq!(cancelled[2].state, QueryStatementStateDto::Skipped);
+    }
+
+    #[test]
+    fn f_07_8_status_bar_names_the_failing_statement_and_its_range() {
+        let running = [
+            statement(0, 0, 9, QueryStatementStateDto::Ok),
+            statement(1, 10, 20, QueryStatementStateDto::Running),
+            statement(2, 21, 30, QueryStatementStateDto::Pending),
+        ];
+        assert_eq!(
+            statement_status(&running).as_deref(),
+            Some("Sentencia 2 de 3")
+        );
+
+        let failed = [
+            statement(0, 0, 9, QueryStatementStateDto::Ok),
+            QueryStatementDto {
+                error: Some(ErrorDto::new("db.syntax", "syntax error at or near FROM")),
+                ..statement(1, 10, 20, QueryStatementStateDto::Error)
+            },
+            statement(2, 21, 30, QueryStatementStateDto::Skipped),
+        ];
+        assert_eq!(
+            statement_status(&failed).as_deref(),
+            Some("Sentencia 2 de 3: syntax error at or near FROM · bytes 10–20"),
+        );
+
+        let cancelled = [
+            statement(0, 0, 9, QueryStatementStateDto::Ok),
+            statement(1, 10, 20, QueryStatementStateDto::Cancelled),
+        ];
+        assert_eq!(
+            statement_status(&cancelled).as_deref(),
+            Some("Sentencia 2 de 2 cancelada"),
+        );
+
+        assert_eq!(statement_status(&[]), None);
+        assert_eq!(
+            statement_status(&[statement(0, 0, 9, QueryStatementStateDto::Ok)]),
+            None,
+        );
+    }
+
+    #[test]
+    fn f_07_8_confirmation_requires_token_and_typed_name() {
+        // Sin token no hay forma de ejecutar: el dominio no lo emitió.
+        let no_token = preview(true, true, None);
+        assert!(confirmation_for(&no_token, "Tienda", "Tienda").is_err());
+
+        let typed_required = preview(true, true, Some("v1.1.abc"));
+        assert!(confirmation_for(&typed_required, "Tienda", "").is_err());
+        assert!(confirmation_for(&typed_required, "Tienda", "tienda").is_err());
+        let wrong_token = QueryPreviewDto {
+            token: None,
+            ..typed_required.clone()
+        };
+        assert!(confirmation_for(&wrong_token, "Tienda", "Tienda").is_err());
+
+        let confirmation =
+            confirmation_for(&typed_required, "Tienda", "  Tienda ").expect("confirmación firmada");
+        assert_eq!(confirmation.token, "v1.1.abc");
+        assert_eq!(confirmation.typed.as_deref(), Some("Tienda"));
+
+        // En un entorno que no exige nombre tipado el token sigue siendo obligatorio.
+        let token_only = preview(true, false, Some("v1.1.abc"));
+        let confirmation = confirmation_for(&token_only, "Tienda", "").expect("token");
+        assert_eq!(confirmation.token, "v1.1.abc");
+        assert_eq!(confirmation.typed, None);
+
+        // Un preview no destructivo nunca produce confirmación ni permite ejecutar por esta vía.
+        let nothing_to_confirm = preview(false, false, None);
+        assert!(confirmation_for(&nothing_to_confirm, "Tienda", "").is_err());
     }
 }
