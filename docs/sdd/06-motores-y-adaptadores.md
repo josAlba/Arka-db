@@ -65,6 +65,16 @@ pub trait SchemaWriter: Send + Sync {
 pub trait KeyValueReader: Send + Sync {
     async fn scan(&self, session: &Session, query: &KeyScan) -> Result<KeyPage>;
 }
+
+#[async_trait]
+pub trait BackupRunner: Send + Sync {
+    async fn dump(&self, job: &BackupJob, ctx: &Ctx) -> Result<BackupArtifact>;
+}
+
+#[async_trait]
+pub trait RestoreRunner: Send + Sync {
+    async fn restore(&self, plan: &RestorePlan, ctx: &Ctx) -> Result<RestoreOutcome>;
+}
 ```
 
 - `RowSink` recibe `RowBatch` y respeta backpressure; si la UI no consume, el driver pausa.
@@ -121,6 +131,22 @@ pub trait KeyValueReader: Send + Sync {
 
 - Cancelar deja la sesión en `Idle` (o `Failed` si la transacción quedó rota) y la conexión sigue usable.
 - Si el driver no puede cancelar, se avisa y se ofrece cerrar la sesión.
+
+## Copias de seguridad y restauración
+
+| Motor | Dump | Restauración | Notas |
+|---|---|---|---|
+| PostgreSQL | `pg_dump --format=plain\|custom` | `psql` / `pg_restore` | Credenciales por `PGPASSFILE` temporal `0600`; nunca en argv |
+| MySQL/MariaDB | `mysqldump` / `mariadb-dump` | `mysql` / `mariadb` | Credenciales por `--defaults-extra-file` temporal `0600` |
+| SQLite | API de backup de `rusqlite`; SQL `.dump` si se pide | Copia atómica o SQL | Sin binario externo obligatorio |
+| Redis | `SCAN` + serialización de claves (P2) | `RESTORE`/comandos (P2) | Respetar TTL y tipos; nunca `KEYS *` |
+
+- Los binarios externos son **opcionales**: se detectan en el equipo del usuario y se puede configurar la ruta. No se
+  empaquetan ni se redistribuyen con Arka DB (evita licencias y tamaño).
+- Sin shell: `tokio::process::Command` con argumentos en array.
+- Escritura atómica: archivo temporal en el mismo directorio + `rename`; checksum SHA-256 al terminar.
+- Cancelación: matar el proceso hijo o interrumpir la copia, borrar el temporal y dejar la conexión usable.
+- La restauración se planifica antes de ejecutar (`RestorePlan`) y se audita con archivo, hash y resultado.
 
 ## Planes de ejecución
 

@@ -225,6 +225,36 @@
 - Acciones destructivas: botón rojo, resumen y escribir el nombre para confirmar cuando la pérdida es irreversible.
 - Con movimiento reducido, los pasos cambian con un fade de 120 ms.
 
+## Catálogo de motores (estilo DBeaver)
+
+```
+┌ Nueva conexión ───────────────────────────────────────────────────────────────────────────────┐
+│  [Buscar motor…]   (Todas) (Relacional) (Documental) (Clave-valor) (Analítica) (Archivo)     │
+│                                                                                               │
+│  ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐              │
+│  │PostgreSQL│ │  MySQL   │ │ MariaDB  │ │  SQLite  │ │  Redis   │ │Cockroach │              │
+│  │● disponible│ │● disponible│ │● disponible│ │● disponible│ │● disponible│ │◐ beta     │              │
+│  └──────────┘ └──────────┘ └──────────┘ └──────────┘ └──────────┘ └──────────┘              │
+│  ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐              │
+│  │ ClickHouse│ │ MongoDB  │ │ DuckDB   │ │ TiDB     │ │ Cassandra│ │  + 20 más │              │
+│  │○ previsto │ │○ previsto │ │○ previsto │ │○ previsto │ │○ previsto │ │  ver todos│              │
+│  └──────────┘ └──────────┘ └──────────┘ └──────────┘ └──────────┘ └──────────┘              │
+│                                                                                               │
+│  PostgreSQL · relacional · PostgreSQL wire · TCP/TLS/SSH · mínimo 13                          │
+│  Capacidades: esquemas · múltiples bases · rutinas · triggers · EXPLAIN · cancelación · DDL    │
+│                                                                         [Cancelar] [Siguiente]│
+└───────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **Todas las tarjetas se ven**, pero solo las disponibles/beta son seleccionables; las previstas muestran su estado
+  y un enlace al roadmap. Nunca se anuncia como disponible un motor sin adaptador probado.
+- Cada tarjeta: icono propio o iniciales, nombre, familia, estado, transporte y versión mínima. La ficha inferior
+  muestra protocolo y matriz de capacidades.
+- Búsqueda difusa por nombre/protocolo; filtros por familia y estado; `↑/↓/←/→` recorren la rejilla y `Enter` elige.
+- El icono y el color de identidad del motor se usan en el mapa y el árbol; el estado se muestra con insignia, no
+  cambiando el color de identidad.
+- No se copian logos, iconos ni capturas de DBeaver. Los logos de terceros requieren licencia o permiso expreso.
+
 ## Catálogo de animaciones
 | Preset | Valores | Uso |
 |---|---|---|

@@ -86,6 +86,8 @@ flowchart TB
 | `query` | Editor, ejecución, resultados, planes, historial | `QuerySession`, `SqlStatement`, `QueryResult`, `ExecutionPlan` |
 | `data` | Navegación y edición de filas | `DataPage`, `RowDraft`, `CellChange`, `OptimisticLock` |
 | `keyvalue` | Redis: keyspace, claves, TTL, consola | `RedisKey`, `KeyValue`, `Namespace`, `KeyTtl` |
+| `backup` | Dumps, restauración, copias programadas y retención | `BackupJob`, `DumpRequest`, `BackupArtifact`, `RestorePlan` |
+| `drivers` | Catálogo de motores, protocolos y capacidades | `DriverDescriptor`, `EngineFamily`, `EngineCapabilities`, `DriverStatus` |
 | `workspace` | Pestañas, disposición, favoritos, consultas guardadas | `WorkspaceLayout`, `Tab`, `SavedQuery`, `RecentObject` |
 | `assistant` | IA opcional multi-proveedor | `AiProviderConfig`, `PromptContext`, `Suggestion` |
 | `audit` | Registro de acciones y consultas | `AuditEntry`, `AuditFilter` |
@@ -150,6 +152,8 @@ UI ─▶ invoke("dispatch", {type:"schema.apply_migration", payload}) ─▶ Bu
 | `SchemaWriter` | schema | DDL por dialecto + transacciones |
 | `DataWriter` | data | `INSERT`/`UPDATE`/`DELETE` parametrizados |
 | `KeyValueReader/Writer` | keyvalue | `RedisKeyspace` |
+| `BackupRunner` / `RestoreRunner` | backup | `PgDumpRunner`, `MySqlDumpRunner`, `SqliteBackupRunner` (nativos o binarios externos) |
+| `DriverRegistry` | drivers | Registro estático en `arka-db-engines`; descriptores por motor y protocolo |
 | `MapReader` | map | Proyección SQLite + salud en vivo |
 | `WorkspaceStore<T>` | workspace | `JsonDocumentStore` / SQLite con escritura atómica |
 | `AiCompletionPort` | assistant | `OpenRouterProvider`, `AnthropicProvider`, `OpenAIProvider`, `OllamaProvider` |

@@ -308,6 +308,27 @@ pub struct QuerySession {
 - `SCAN` por cursor; nunca `KEYS *` en producción.
 - Las mutaciones respetan `ReadOnlyPolicy`; `FLUSHALL`/`FLUSHDB` exigen confirmación tipada.
 
+## backup
+
+### `DumpRequest` (VO)
+- `connection`, `scope: Database | Schema | Tables(Vec<QualifiedName>)`, `content: SchemaOnly | DataOnly | SchemaAndData`,
+  `format: Sql | PostgresCustom | SqliteFile`, `destination: PathBuf`.
+- Invariantes: destino escribible, extensión coherente con el formato, nunca sobrescribir sin confirmación.
+
+### `BackupJob` (agregado)
+- `id`, `request`, `state: Queued | Running | Cancelling | Done | Failed`, `artifact?`, `started_at`, `duration_ms`,
+  `bytes`, `checksum`, `error?`.
+- Invariantes: un job cancelado elimina el archivo temporal; `Done` exige checksum; nunca guarda credenciales.
+
+### `BackupArtifact`
+- `path`, `format`, `bytes`, `sha256`, `created_at`, `engine`, `database`, `schema_only`.
+
+### `RestorePlan`
+- `source`, `target`, `objects: Vec<RestoreObject>`, `risk: RiskLevel`, `destructive: bool`, `pre_backup?`.
+- `RestoreObject { qualified_name, kind, action: Create | Replace | Drop }`.
+- Invariantes: en producción exige confirmación tipada y copia previa por defecto; si el motor no permite transacción,
+  el plan lo declara y muestra los pasos.
+
 ## workspace
 
 ### `Workspace` (agregado)

@@ -10,6 +10,13 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
 
 ### Added
 - El CI y la release abren la ventana de la app (`--smoke-ui`) y fallan si la interfaz no carga.
+- Ejecución SQL real con streaming de filas y cancelación en PostgreSQL, MySQL/MariaDB y SQLite
+  (`query.execute`, `query.started`, `query.rows`, `query.finished`, `query.failed`).
+- Editor SQL y grid de resultados en la UI con `Ctrl/⌘ + Intro`, botón Cancelar, barra de estado y
+  confirmación explícita de SQL destructivo.
+- Guardia de solo lectura en el handler y en cada adaptador: producción bloquea escrituras incluso si la UI
+  se equivoca.
+- Specs y ADRs para dumps/restauración (F-18, ADR-0012) y catálogo de motores (F-19, ADR-0013).
 
 ## [0.2.2] - 2026-12-08
 

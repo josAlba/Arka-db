@@ -609,6 +609,122 @@ datos con red de seguridad.
 
 ---
 
+## F-18 · Copias de seguridad, dump y restauración — P1
+
+**Historia**: Como usuario quiero guardar una copia de mi base y poder restaurarla después, para proteger los datos
+antes de un cambio o recuperarme de un error sin salir de Arka DB.
+
+### F-18.1 Dump
+- Base completa, solo esquema, solo datos o tablas seleccionadas.
+- Formatos por motor: SQL plano (PostgreSQL/MySQL/MariaDB), `custom` de PostgreSQL, archivo SQLite y SQL portable.
+- Salida a la ruta que elija el usuario, con escritura atómica (temporal + rename) y sin sobrescribir sin confirmar.
+- Progreso por fases, tamaño, duración y tablas/objetos; cancelable sin dejar el archivo a medias.
+- Aviso explícito si el dump incluye datos sensibles; nunca incluye credenciales.
+
+### F-18.2 Restauración
+- Leer un dump SQL/custom y mostrar qué objetos crea, modifica o elimina antes de aplicarlo.
+- Destino: la misma conexión u otra compatible; se comprueba motor y versión.
+- En producción, confirmación tipada del nombre de la base y copia de seguridad previa obligatoria por defecto.
+- Ejecutar en transacción cuando el motor lo permita; si no, mostrar pasos y advertir del riesgo.
+- Auditoría con archivo, hash, tamaño, duración, objetos/filas y resultado; errores con el paso exacto.
+- Si falla, ofrecer reintentar desde el paso fallido o restaurar la copia previa.
+
+### F-18.3 Copias automáticas y retención (P2)
+- Programar un dump antes de una migración o cada intervalo configurable.
+- Retención por número o días en una carpeta local; nunca en la nube.
+- Verificación de integridad por hash y prueba de restauración opcional.
+
+### F-18.4 Herramientas y diagnóstico
+- Detectar `pg_dump`/`pg_restore`, `mysqldump`/`mariadb-dump` y `sqlite3`; si faltan, explicar cómo instalarlos y
+  permitir una ruta manual.
+- Sin shell: argumentos en array. Las credenciales viajan por archivo temporal con permisos `0600` (`PGPASSFILE`,
+  `--defaults-extra-file`) y se borran al terminar; nunca aparecen en la línea de comandos, logs ni auditoría.
+- SQLite usa la API de backup nativa de Rust cuando no haga falta un binario externo.
+- Un dump o restore es un trabajo en segundo plano: la UI sigue usable y se puede cancelar.
+
+```gherkin
+Escenario: Guardar una copia antes de una migración
+  Dado que voy a aplicar una migración destructiva en producción
+  Cuando acepto crear una copia de seguridad
+  Entonces se escribe un dump con checksum en la carpeta elegida
+  Y la migración no empieza hasta que el dump termina correctamente
+
+Escenario: Restaurar en producción
+  Dado un dump SQL de la base "shop"
+  Cuando lo abro en producción
+  Entonces veo el resumen de objetos y el riesgo
+  Y debo escribir "shop" para confirmar
+  Y se crea una copia previa antes de restaurar
+
+Escenario: Cancelar un dump
+  Dado un dump de una base grande en curso
+  Cuando pulso "Cancelar"
+  Entonces el archivo temporal se elimina
+  Y la conexión sigue usable
+```
+
+## F-19 · Catálogo de motores y drivers — P1/P2
+
+**Historia**: Como usuario quiero ver todos los motores a los que Arka DB puede conectarse, con su estado y
+capacidades, para elegir el mío sin adivinar ni leer documentación.
+
+### F-19.1 Catálogo visual
+- Rejilla de motores con icono, nombre, familia (relacional, documental, clave-valor, analítica, series temporales,
+  archivo), estado (`disponible`, `beta`, `previsto`, `comunidad`), versión mínima y transporte.
+- Búsqueda instantánea, filtros por familia/estado y orden alfabético; teclado completo y `aria-label` por tarjeta.
+- Solo los motores `disponible`/`beta` se pueden elegir; el resto muestra qué falta y enlaza al issue/roadmap.
+- Los iconos de terceros solo se usan si su licencia/marca lo permite; por defecto, icono propio o iniciales. Nunca se
+  copian logos ni recursos de DBeaver.
+
+### F-19.2 Alta guiada por motor
+- Al elegir un motor, el wizard muestra solo los campos que aplican (archivo, host/puerto, usuario/contraseña, token,
+  TLS, SSH, base/catálogo, opciones de dialecto).
+- Puerto y transporte por defecto por motor; validación con el mismo VO que usa el backend.
+- Prueba de conexión por fases y guardado con las mismas reglas de seguridad que F-01.
+
+### F-19.3 Matriz de capacidades
+- Cada motor declara: esquemas, múltiples bases por conexión, vistas materializadas, rutinas, triggers, secuencias,
+  tipos definidos por el usuario, `EXPLAIN`, cancelación, transacciones, `RETURNING`, DDL, dump/restore y keyspace.
+- La UI oculta o deshabilita lo no soportado con el motivo en el tooltip; el backend no finge capacidades.
+- La matriz se prueba con contract tests por motor y se muestra en el catálogo.
+
+### F-19.4 Registro de adaptadores
+- Un motor = un adaptador que implementa los puertos del núcleo; el registro es estático y tipado.
+- Motores con el mismo protocolo comparten adaptador y declaran diferencias de dialecto/capacidades:
+  - PostgreSQL wire: PostgreSQL, CockroachDB, TimescaleDB, YugabyteDB, Amazon Redshift, Greenplum, QuestDB…
+  - MySQL wire: MySQL, MariaDB, TiDB, OceanBase, SingleStore, PlanetScale…
+  - Familia SQLite: SQLite, libSQL/Turso local, DuckDB (adaptador propio)…
+  - HTTP/nativo: ClickHouse, InfluxDB, Couchbase, Cassandra/Scylla, MongoDB, Elasticsearch, Neo4j…
+- Sin `if engine == ...` en la aplicación; la UI pide el descriptor y el adaptador.
+- No hay plugins arbitrarios de terceros en v1: un adaptador nuevo entra en el repositorio con tests y licencia.
+
+### F-19.5 Objetivo y límites
+- Objetivo de 1.x: **20–30 motores nativos** con calidad, no 350. DBeaver cubre 350+ mediante JDBC; Arka DB no usa
+  JVM/JDBC ([ADR-0002](../adr/0002-motores-nativos-rust.md)).
+- Si en el futuro se quiere un puente JDBC/ODBC, exige un ADR nuevo que sustituya ADR-0002, con análisis de seguridad,
+  empaquetado y licencias. No se decide aquí.
+- El catálogo puede listar motores `previsto` para transparencia, pero nunca anunciar como disponible lo que no tiene
+  adaptador probado.
+
+```gherkin
+Escenario: Elegir un motor del catálogo
+  Dado que abro el wizard de nueva conexión
+  Entonces veo una rejilla de motores con su estado y familia
+  Y puedo buscar "postgres" y filtrar por "relacional"
+  Y solo puedo elegir los que están disponibles o en beta
+
+Escenario: Un motor previsto no se puede usar
+  Dado un motor marcado como "previsto"
+  Cuando lo selecciono
+  Entonces veo qué falta y un enlace al roadmap
+  Y no se intenta abrir una conexión
+
+Escenario: Un motor compatible comparte adaptador
+  Dado CockroachDB (protocolo PostgreSQL)
+  Cuando creo la conexión
+  Entonces se usa el adaptador PostgreSQL con el dialecto y capacidades declarados
+```
+
 ## Reglas transversales de arquitectura (obligatorias)
 
 Estas reglas aplican a **todas** las features anteriores y son bloqueantes:

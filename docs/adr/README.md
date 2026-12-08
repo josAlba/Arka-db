@@ -16,6 +16,9 @@ Si una decisión cambia, se crea una enmienda o un ADR nuevo; no se reescribe la
 | [0008](0008-asistente-ia-opcional.md) | Asistente IA opcional multi-proveedor | Aceptada |
 | [0009](0009-marca-y-tema-calido.md) | Marca y tema cálido derivados del logo | Aceptada |
 | [0010](0010-ui-en-rust.md) | UI en Rust con Tauri 2 + Leptos | Aceptada |
+| [0011](0011-tunel-ssh-con-openssh.md) | Túnel SSH con OpenSSH del sistema | Aceptada |
+| [0012](0012-dumps-y-restauracion.md) | Dumps, restauración y copias de seguridad | Aceptada |
+| [0013](0013-catalogo-de-motores.md) | Catálogo de motores y adaptadores nativos | Aceptada |
 
 ## Convención
 

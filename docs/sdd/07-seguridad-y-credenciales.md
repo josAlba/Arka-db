@@ -62,6 +62,18 @@ pub enum ReadOnlyPolicy {
 - Si el motor no soporta transacciones DDL, se avisa y se ofrece backup/instantánea previa.
 - La auditoría registra la sentencia, el usuario, la hora, la duración y el resultado.
 
+## Dumps y restauración
+
+- Las credenciales **nunca** van en la línea de comandos, en el nombre del archivo ni en logs.
+- Se pasan por un archivo temporal con permisos `0600` (`PGPASSFILE`, `--defaults-extra-file`), se borra al terminar y
+  se redacta cualquier error que lo mencione.
+- El destino se escribe en un temporal del mismo directorio y se renombra al completar; un dump cancelado no deja un
+  archivo válido a medias.
+- Restaurar es una operación destructiva: en producción exige confirmación tipada del nombre de la base y una copia
+  de seguridad previa por defecto.
+- El dump avisa si contiene datos sensibles; nunca incluye credenciales ni el contenido del llavero.
+- Cada dump/restore se audita con conexión, archivo, hash, tamaño, duración y resultado, sin secretos.
+
 ## SQL generado
 
 - Identificadores: `"..."` en PostgreSQL/SQLite, `` `...` `` en MySQL/MariaDB, `[...]` en SQL Server; escape interno

@@ -3,9 +3,10 @@
 Guía operativa para **agentes de IA y personas** que trabajen en este repositorio. Es de lectura obligatoria antes de
 cambiar nada.
 
-> **Fase actual: fundaciones (oleada 0) y MVP 0.1.0 en construcción.** El workspace Cargo, el contrato IPC, el shared
-> kernel, los tests de arquitectura/CQRS, la CI y el shell Tauri + Leptos ya existen. A partir de aquí se implementa por
-> feature: toda pieza nueva necesita su spec `F-XX`, su ADR si hay decisión y su test rojo antes del código.
+> **Fase actual: oleada 1 (consultar) en construcción.** El workspace Cargo, el contrato IPC, el shared kernel, los
+> tests de arquitectura/CQRS, la CI, el shell Tauri + Leptos y la ejecución SQL con streaming/cancelación ya existen.
+> A partir de aquí se implementa por feature: toda pieza nueva necesita su spec `F-XX`, su ADR si hay decisión y su
+> test rojo antes del código.
 
 > **Fuente de verdad del diseño:** [`docs/sdd/`](docs/sdd/README.md).
 > Si un cambio contradice el SDD, primero se actualiza el SDD (o se crea un ADR en `docs/adr/`) y después se programa.

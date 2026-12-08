@@ -25,8 +25,8 @@ Una app de escritorio local, escrita en Rust.
 </div>
 
 > [!NOTE]
-> Arka DB está **en desarrollo**. Hoy sirve para conectarse y explorar la estructura de las bases; el editor SQL y
-> la edición de datos todavía no existen. Los instaladores de la
+> Arka DB está **en desarrollo**. Hoy sirve para conectarse, explorar la estructura y ejecutar consultas SQL con
+> resultados en streaming. La edición de datos, DDL y migraciones todavía no existen. Los instaladores de la
 > [página de releases](https://github.com/josAlba/Arka-db/releases) no están firmados.
 >
 > Las capturas son de la interfaz real con datos de ejemplo.
@@ -46,6 +46,11 @@ Pulsa una base y entra en ella: tablas y relaciones con cardinalidad `1:1`, `1:N
 en naranja intenso, sus relacionadas en naranja suave y el resto en gris. La columna izquierda la despliega a la vez.
 
 <img src="docs/screenshots/schema-graph.png" alt="Grafo de tablas con la tabla orders seleccionada y sus relaciones resaltadas" />
+
+### Consultas con streaming
+
+Escribe SQL sobre la base abierta y ejecútalo con `Ctrl/⌘ + Intro`. Las filas llegan por lotes sin esperar al final,
+puedes cancelar una consulta larga y la conexión sigue usable. Las sentencias destructivas piden confirmación.
 
 ### Conexiones en cuatro pasos
 
@@ -67,7 +72,7 @@ color e icono propios para reconocer cada conexión.
 |---|---|
 | `Ctrl/⌘ K` | Buscar |
 | `Ctrl/⌘ I` | Abrir o cerrar el asistente |
-| `Ctrl/⌘ Intro` | Enviar al asistente |
+| `Ctrl/⌘ Intro` | Ejecutar la consulta (en el editor) o enviar al asistente |
 | `Esc` | Quitar la selección o volver al mapa |
 
 ## Motores
@@ -178,8 +183,10 @@ flowchart LR
 | Grafo de tablas | 🟡 Faltan filtros, layouts y exportación |
 | Conexiones | 🟡 Faltan editar, borrar, grupos y favoritos |
 | Asistente IA | 🟡 Faltan streaming y otros proveedores |
-| Editor SQL y resultados | ⏳ Previsto |
+| Editor SQL y resultados | 🟡 Editor y grid con streaming/cancelación; faltan historial, planes y exportación |
 | Edición de datos, DDL y migraciones | ⏳ Previsto |
+| Dumps y restauración | ⏳ Previsto (F-18) |
+| Catálogo ampliado de motores | ⏳ Previsto (F-19) |
 
 El plan por versiones está en el [roadmap](docs/sdd/10-roadmap.md).
 
@@ -214,7 +221,8 @@ cd ui && cargo fmt --check && cargo clippy --target wasm32-unknown-unknown -- -D
 **Arka DB** is a local, visual database manager written in Rust. The home screen shows every server and its
 databases; opening one reveals an ER graph of its tables. It connects to PostgreSQL, MySQL, MariaDB, SQLite, Redis
 and InfluxDB, with TLS and SSH tunnels, and offers an opt-in AI assistant that only sees your schema. Work in
-progress: there is no SQL editor yet and installers are unsigned.
+progress: it has a SQL editor with streaming results and cancellation, while data editing, DDL and migrations are
+still pending; installers are unsigned.
 
 ## Licencia
 
