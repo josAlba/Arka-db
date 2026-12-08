@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use arka_db_contract::advisor::OptimizeDatabase;
 use arka_db_contract::assistant::{
-    AskAssistant, ForgetApiKey, GetSettings, ListModels, PreviewContext, SaveAiSettings,
-    SaveProfile,
+    AskAssistant, ForgetApiKey, GetSettings, ListModels, PreviewContext, RewriteSql,
+    SaveAiSettings, SaveProfile,
 };
 use arka_db_contract::backup::{ListBackups, ReadBackupJob, StartDump, StartRestore};
 use arka_db_contract::catalog::{ReadCatalog, RefreshCatalog};
@@ -24,8 +24,8 @@ use arka_db_contract::schema::ReadSchemaGraph;
 use arka_db_core::advisor::application::OptimizeDatabaseHandler;
 use arka_db_core::assistant::application::{
     AiProvider, ApiKeyReader, ApiKeyWriter, AskAssistantHandler, ForgetApiKeyHandler,
-    GetSettingsHandler, ListModelsHandler, PreviewContextHandler, SaveAiSettingsHandler,
-    SaveProfileHandler, SchemaSource, SettingsReader, SettingsRepository,
+    GetSettingsHandler, ListModelsHandler, PreviewContextHandler, RewriteSqlHandler,
+    SaveAiSettingsHandler, SaveProfileHandler, SchemaSource, SettingsReader, SettingsRepository,
 };
 use arka_db_core::backup::application::{
     BackupHistory, BackupJobStore, BackupRunner, ListBackupsHandler, ReadBackupJobHandler,
@@ -305,6 +305,12 @@ fn register_assistant(bus: &mut Bus, schema: SchemaSource, store: &Path) -> AppR
         schema.clone(),
     ))?;
     bus.register_query::<AskAssistant, _>(AskAssistantHandler::new(
+        Arc::clone(&settings_reader),
+        Arc::clone(&keys_reader),
+        Arc::clone(&provider),
+        schema.clone(),
+    ))?;
+    bus.register_query::<RewriteSql, _>(RewriteSqlHandler::new(
         settings_reader,
         keys_reader,
         provider,

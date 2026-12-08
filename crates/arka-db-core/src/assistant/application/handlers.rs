@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use arka_db_contract::assistant::{
     AiModelDto, AskAssistant, AssistantAnswerDto, ChatRoleDto, ContextPreviewDto, ContextTargetDto,
-    ForgetApiKey, GetSettings, ListModels, PreviewContext, SaveAiSettings, SaveProfile,
-    SettingsDto,
+    ForgetApiKey, GetSettings, ListModels, PreviewContext, RewriteSql, SaveAiSettings, SaveProfile,
+    SettingsDto, SqlRewriteSuggestionDto,
 };
 
 use super::{
@@ -13,11 +13,13 @@ use super::{
     SettingsReader, SettingsRepository,
 };
 use crate::assistant::domain::{
-    estimate_tokens, redact, schema_context, system_prompt, AiSettings, SchemaContext, UserProfile,
+    estimate_tokens, extract_proposal, redact, rewrite_system_prompt, rewrite_user_prompt,
+    schema_context, system_prompt, AiSettings, SchemaContext, UserProfile,
 };
 use crate::catalog::application::CatalogReader;
 use crate::connections::application::{ConnectionReader, SecretReader};
 use crate::connections::domain::ConnectionId;
+use crate::query::domain::SqlScript;
 use crate::shared::{AppResult, Ctx, DomainError, Handler};
 
 /// Tope del esquema enviado (~15.000 tokens), para acotar coste en modelos grandes.
@@ -292,6 +294,118 @@ impl Handler<AskAssistant> for AskAssistantHandler {
     }
 }
 
+/// Reescribe el SQL actual a partir de una instrucción. Solo propone: nunca ejecuta ni aplica.
+pub struct RewriteSqlHandler {
+    settings: Arc<dyn SettingsReader>,
+    keys: Arc<dyn ApiKeyReader>,
+    provider: Arc<dyn AiProvider>,
+    schema: SchemaSource,
+}
+
+impl RewriteSqlHandler {
+    pub fn new(
+        settings: Arc<dyn SettingsReader>,
+        keys: Arc<dyn ApiKeyReader>,
+        provider: Arc<dyn AiProvider>,
+        schema: SchemaSource,
+    ) -> Self {
+        Self {
+            settings,
+            keys,
+            provider,
+            schema,
+        }
+    }
+}
+
+fn empty_instruction() -> DomainError {
+    DomainError::new(
+        "assistant.empty-instruction",
+        "Escribe qué quieres cambiar de la consulta",
+    )
+}
+
+#[async_trait::async_trait]
+impl Handler<RewriteSql> for RewriteSqlHandler {
+    async fn handle(&self, message: RewriteSql, _ctx: &Ctx) -> AppResult<SqlRewriteSuggestionDto> {
+        let ai = self.settings.get()?.ai;
+        let (Some(model), Some(key)) = (ai.model(), self.keys.get()?) else {
+            return Err(not_configured());
+        };
+        let instruction = message.instruction.trim();
+        if instruction.is_empty() {
+            return Err(empty_instruction());
+        }
+        let context = self
+            .schema
+            .context(&message.target, ai.context_length())
+            .await?;
+        let system = rewrite_system_prompt(&message.dialect, Some(&context));
+        let user = rewrite_user_prompt(
+            &message.current_sql,
+            message.selection.as_deref(),
+            instruction,
+        );
+        let estimated = estimate_tokens(&system) + estimate_tokens(&user);
+        let request = CompletionRequest {
+            model: model.to_owned(),
+            system,
+            messages: vec![PromptMessage {
+                role: ChatRole::User,
+                content: user,
+            }],
+        };
+        // La IA solo propone: no hay ningún ejecutor en este handler.
+        let completion = self.provider.complete(request, &key).await?;
+        let proposal = extract_proposal(&completion.text).ok_or_else(|| {
+            DomainError::new(
+                "assistant.empty-sql",
+                "La respuesta no contiene una consulta SQL utilizable",
+            )
+        })?;
+
+        let mut warnings = Vec::new();
+        let destructive = match SqlScript::parse(proposal.sql.clone()) {
+            Ok(script) => {
+                let destructive = script.is_destructive();
+                if destructive {
+                    warnings.push(
+                        "La propuesta contiene operaciones destructivas: revísala y confirma antes \
+                         de aplicarla"
+                            .to_owned(),
+                    );
+                }
+                destructive
+            }
+            Err(_) => {
+                warnings.push(
+                    "No se ha podido analizar la propuesta como SQL; revísala antes de aplicarla"
+                        .to_owned(),
+                );
+                false
+            }
+        };
+        if context.tables_included < context.tables_total {
+            warnings.push(format!(
+                "El esquema se recortó por tokens: {} de {} tablas enviadas",
+                context.tables_included, context.tables_total
+            ));
+        }
+
+        Ok(SqlRewriteSuggestionDto {
+            sql: proposal.sql,
+            explanation: proposal.explanation,
+            warnings,
+            destructive,
+            estimated_prompt_tokens: Some(
+                completion
+                    .prompt_tokens
+                    .unwrap_or_else(|| u32::try_from(estimated).unwrap_or(u32::MAX)),
+            ),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -384,6 +498,44 @@ mod tests {
         }
     }
 
+    /// Proveedor con una respuesta fija; registra lo que se le envía.
+    struct FakeRewriteProvider {
+        response: Mutex<String>,
+        requests: Mutex<Vec<(CompletionRequest, String)>>,
+    }
+
+    impl FakeRewriteProvider {
+        fn new(response: &str) -> Self {
+            Self {
+                response: Mutex::new(response.to_owned()),
+                requests: Mutex::default(),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl AiProvider for FakeRewriteProvider {
+        async fn complete(
+            &self,
+            request: CompletionRequest,
+            api_key: &str,
+        ) -> AppResult<Completion> {
+            self.requests
+                .lock()
+                .expect("lock")
+                .push((request, api_key.to_owned()));
+            Ok(Completion {
+                text: self.response.lock().expect("lock").clone(),
+                prompt_tokens: None,
+                completion_tokens: Some(7),
+            })
+        }
+
+        async fn models(&self, _api_key: &str) -> AppResult<Vec<AiModel>> {
+            Ok(Vec::new())
+        }
+    }
+
     struct FakeReader;
 
     #[async_trait::async_trait]
@@ -444,11 +596,15 @@ mod tests {
 
     impl World {
         fn configure(&self) {
+            self.configure_with(Some(8_000));
+        }
+
+        fn configure_with(&self, context_length: Option<u32>) {
             run(
                 &SaveAiSettingsHandler::new(self.settings.clone(), self.keys.clone()),
                 SaveAiSettings {
                     model: Some("vendor/model".to_owned()),
-                    context_length: Some(8_000),
+                    context_length,
                     api_key: Some(Secret(" clave ".to_owned())),
                 },
             )
@@ -470,6 +626,22 @@ mod tests {
                         content: content.to_owned(),
                     }],
                 },
+            )
+        }
+
+        fn rewrite(
+            &self,
+            provider: &Arc<FakeRewriteProvider>,
+            message: RewriteSql,
+        ) -> AppResult<SqlRewriteSuggestionDto> {
+            run(
+                &RewriteSqlHandler::new(
+                    self.settings.clone(),
+                    self.keys.clone(),
+                    provider.clone(),
+                    self.schema.clone(),
+                ),
+                message,
             )
         }
     }
@@ -621,5 +793,182 @@ mod tests {
         )
         .expect_err("base inexistente");
         assert_eq!(error.code(), "assistant.database-not-found");
+    }
+
+    fn rewrite_message() -> RewriteSql {
+        RewriteSql {
+            target: target(),
+            current_sql: "SELECT id FROM customers".to_owned(),
+            selection: None,
+            instruction: "añade un filtro por fecha".to_owned(),
+            dialect: "postgresql".to_owned(),
+        }
+    }
+
+    #[test]
+    fn f_20_rewrite_sends_schema_current_sql_selection_and_a_redacted_instruction() {
+        let world = world();
+        world.configure();
+        let provider = Arc::new(FakeRewriteProvider::new(
+            "```sql\nSELECT id FROM customers WHERE created_at >= now()\n```\nAñade el filtro.",
+        ));
+
+        let suggestion = world
+            .rewrite(
+                &provider,
+                RewriteSql {
+                    current_sql: "ALTER USER app PASSWORD 'hunter2'".to_owned(),
+                    selection: Some("WHERE id = 1".to_owned()),
+                    instruction: "conecta con postgres://ana:hunter2@db/x".to_owned(),
+                    ..rewrite_message()
+                },
+            )
+            .expect("propuesta");
+
+        assert_eq!(
+            suggestion.sql,
+            "SELECT id FROM customers WHERE created_at >= now()"
+        );
+        assert!(suggestion.explanation.contains("Añade el filtro"));
+        assert!(!suggestion.destructive);
+        assert!(suggestion.warnings.is_empty(), "{:?}", suggestion.warnings);
+        assert!(suggestion
+            .estimated_prompt_tokens
+            .is_some_and(|tokens| tokens > 0));
+
+        let requests = provider.requests.lock().expect("lock");
+        assert_eq!(requests.len(), 1);
+        let (request, key) = &requests[0];
+        assert_eq!(key, "clave");
+        assert_eq!(request.model, "vendor/model");
+        assert!(request.system.contains("postgresql"));
+        assert!(request
+            .system
+            .contains("main.customers(id INTEGER PK NOT NULL)"));
+        assert!(request.system.contains("no ejecutas"));
+        let user = &request.messages[0].content;
+        assert!(user.contains("Consulta actual"));
+        assert!(user.contains("ALTER USER app PASSWORD '***'"), "{user}");
+        assert!(user.contains("Selección"));
+        assert!(user.contains("WHERE id = 1"));
+        assert!(user.contains("Instrucción: conecta con postgres://***@db/x"));
+        assert!(!user.contains("hunter2"), "{user}");
+    }
+
+    #[test]
+    fn f_20_rewrite_accepts_plain_sql_and_reports_no_explanation() {
+        let world = world();
+        world.configure();
+        let provider = Arc::new(FakeRewriteProvider::new("SELECT 1"));
+
+        let suggestion = world
+            .rewrite(&provider, rewrite_message())
+            .expect("propuesta");
+
+        assert_eq!(suggestion.sql, "SELECT 1");
+        assert_eq!(suggestion.explanation, "");
+        assert!(!suggestion.destructive);
+    }
+
+    #[test]
+    fn f_20_rewrite_flags_destructive_sql_but_returns_it() {
+        let world = world();
+        world.configure();
+        let provider = Arc::new(FakeRewriteProvider::new(
+            "```sql\nDELETE FROM customers\n```\nBorra todo.",
+        ));
+
+        let suggestion = world
+            .rewrite(&provider, rewrite_message())
+            .expect("propuesta");
+
+        assert_eq!(suggestion.sql, "DELETE FROM customers");
+        assert!(suggestion.destructive);
+        assert!(suggestion
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("destructiv")));
+    }
+
+    #[test]
+    fn f_20_rewrite_warns_when_the_proposal_cannot_be_parsed() {
+        let world = world();
+        world.configure();
+        let provider = Arc::new(FakeRewriteProvider::new(
+            "```sql\n-- solo un comentario\n```",
+        ));
+
+        let suggestion = world
+            .rewrite(&provider, rewrite_message())
+            .expect("se devuelve igualmente");
+
+        assert_eq!(suggestion.sql, "-- solo un comentario");
+        assert!(!suggestion.destructive);
+        assert!(suggestion
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("analizar")));
+    }
+
+    #[test]
+    fn f_20_rewrite_returns_an_empty_sql_error_when_the_answer_has_no_sql() {
+        let world = world();
+        world.configure();
+        let provider = Arc::new(FakeRewriteProvider::new("No sé qué cambiar"));
+
+        let error = world
+            .rewrite(&provider, rewrite_message())
+            .expect_err("sin SQL");
+
+        assert_eq!(error.code(), "assistant.empty-sql");
+    }
+
+    #[test]
+    fn f_20_rewrite_never_leaves_the_machine_without_a_key() {
+        let world = world();
+        let provider = Arc::new(FakeRewriteProvider::new("SELECT 1"));
+
+        let error = world
+            .rewrite(&provider, rewrite_message())
+            .expect_err("sin configurar");
+
+        assert_eq!(error.code(), "assistant.not-configured");
+        assert!(provider.requests.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn f_20_rewrite_warns_when_the_schema_was_trimmed() {
+        let world = world();
+        world.configure_with(Some(3));
+        let provider = Arc::new(FakeRewriteProvider::new("SELECT 1"));
+
+        let suggestion = world
+            .rewrite(&provider, rewrite_message())
+            .expect("propuesta");
+
+        assert!(suggestion
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("recort")));
+    }
+
+    /// Este handler solo recibe puertos de lectura y el proveedor: no existe ejecutor que pueda
+    /// aplicar la propuesta. El test fija que la llamada únicamente produce la sugerencia.
+    #[test]
+    fn f_20_rewrite_only_proposes_and_never_executes_or_applies() {
+        let world = world();
+        world.configure();
+        let provider = Arc::new(FakeRewriteProvider::new(
+            "```sql\nDROP TABLE customers\n```",
+        ));
+
+        let suggestion = world
+            .rewrite(&provider, rewrite_message())
+            .expect("propuesta");
+
+        assert_eq!(suggestion.sql, "DROP TABLE customers");
+        assert_eq!(provider.requests.lock().expect("lock").len(), 1);
+        // `suggestion.sql` es solo texto: no se ha enviado a ningún motor.
+        assert!(suggestion.destructive);
     }
 }
