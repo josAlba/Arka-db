@@ -82,12 +82,14 @@ flowchart TB
 | `connections` | Perfiles, credenciales, grupos, entornos, salud | `ConnectionProfile`, `ConnectionGroup`, `Endpoint`, `Environment`, `ReadOnlyPolicy` |
 | `catalog` | Introspección y metadatos normalizados | `CatalogSnapshot`, `DbObject`, `Table`, `Column`, `Index`, `Constraint`, `Routine` |
 | `map` | Read model del inicio: estado de servidores y bases | `ServerMap`, `ServerNode`, `DatabaseNode`, `ServerStatus` |
+| `health` | Salud, conexiones, tamaño, actividad, sesiones y bloqueos | `HealthSnapshot`, `ConnectionStats`, `QueryActivity`, `LockInfo`, `SizeStat` |
 | `schema` | Grafo ER, relaciones, selección/foco, DDL, diff y migraciones | `SchemaGraph`, `Relation`, `Cardinality`, `SchemaSelection`, `SchemaDiff`, `MigrationPlan` |
 | `query` | Editor, ejecución, resultados, planes, historial | `QuerySession`, `SqlStatement`, `QueryResult`, `ExecutionPlan` |
 | `data` | Navegación y edición de filas | `DataPage`, `RowDraft`, `CellChange`, `OptimisticLock` |
 | `keyvalue` | Redis: keyspace, claves, TTL, consola | `RedisKey`, `KeyValue`, `Namespace`, `KeyTtl` |
 | `backup` | Dumps, restauración, copias programadas y retención | `BackupJob`, `DumpRequest`, `BackupArtifact`, `RestorePlan` |
 | `drivers` | Catálogo de motores, protocolos y capacidades | `DriverDescriptor`, `EngineFamily`, `EngineCapabilities`, `DriverStatus` |
+| `advisor` | Optimización: reglas, evidencia y propuestas | `OptimizationReport`, `OptimizationFinding`, `IndexCandidate`, `QuerySample` |
 | `workspace` | Pestañas, disposición, favoritos, consultas guardadas | `WorkspaceLayout`, `Tab`, `SavedQuery`, `RecentObject` |
 | `assistant` | IA opcional multi-proveedor | `AiProviderConfig`, `PromptContext`, `Suggestion` |
 | `audit` | Registro de acciones y consultas | `AuditEntry`, `AuditFilter` |
@@ -154,6 +156,8 @@ UI ─▶ invoke("dispatch", {type:"schema.apply_migration", payload}) ─▶ Bu
 | `KeyValueReader/Writer` | keyvalue | `RedisKeyspace` |
 | `BackupRunner` / `RestoreRunner` | backup | `PgDumpRunner`, `MySqlDumpRunner`, `SqliteBackupRunner` (nativos o binarios externos) |
 | `DriverRegistry` | drivers | Registro estático en `arka-db-engines`; descriptores por motor y protocolo |
+| `HealthReader` | health | `PgHealth`, `MySqlHealth`, `SqliteHealth`, `RedisHealth` |
+| `AdvisorCollector` / `OptimizationRules` | advisor | Estadísticas + esquema + historial; reglas locales; `AiAdvisor` opcional |
 | `MapReader` | map | Proyección SQLite + salud en vivo |
 | `WorkspaceStore<T>` | workspace | `JsonDocumentStore` / SQLite con escritura atómica |
 | `AiCompletionPort` | assistant | `OpenRouterProvider`, `AnthropicProvider`, `OpenAIProvider`, `OllamaProvider` |

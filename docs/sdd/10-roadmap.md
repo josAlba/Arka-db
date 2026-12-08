@@ -7,11 +7,11 @@ añaden capacidad sin romper lo anterior. Cada feature debe cumplir las reglas o
 | Oleada | Versión | Objetivo | Specs |
 |---|---|---|---|
 | **0 · Fundaciones** | 0.0.x | SDD, agentes, scaffold, contrato IPC, shared kernel, test de arquitectura, CI y pipeline de release | — |
-| **1 · MVP “Ver y consultar”** | 0.1.0 | Conexiones, columna izquierda, **mapa de inicio sin aristas**, catálogo, grafo ER básico, editor SQL y resultados con streaming/cancelación, PostgreSQL + SQLite, solo lectura | F-01.1–01.5, F-02.1–02.4, F-03, F-04.1–04.4, F-06.1–06.4, F-07.1–07.4, F-11.1, F-12, F-13, F-15.1, F-17 |
-| **2 · Multi-motor** | 0.2.0 | MySQL/MariaDB, Redis, SSH/TLS, pool, planes PostgreSQL/MySQL, salud y diagnóstico | F-01.6, F-02.5, F-06.5, F-07.5–07.6, F-10.1–10.3, F-15.2–15.3 |
+| **1 · MVP “Ver y consultar”** | 0.1.0 | Conexiones, columna izquierda, **mapa de inicio sin aristas**, catálogo, grafo ER básico, editor SQL y resultados con streaming/cancelación, línea de tiempo por fases, PostgreSQL + SQLite, solo lectura | F-01.1–01.5, F-02.1–02.4, F-03, F-04.1–04.4, F-06.1–06.4, F-07.1–07.4, F-07.7, F-11.1, F-12, F-13, F-15.1, F-17 |
+| **2 · Multi-motor** | 0.2.0 | MySQL/MariaDB, Redis, SSH/TLS, pool, planes PostgreSQL/MySQL, salud y diagnóstico con conexiones, tamaño, sesiones y bloqueos | F-01.6, F-02.5, F-06.5, F-07.5–07.6, F-10.1–10.3, F-15.1–15.4 |
 | **3 · Datos y esquema** | 0.3.0 | Explorador/edición de datos, DDL, diff de esquemas, migraciones con impacto, dumps/restauración y auditoría | F-08, F-09, F-11.2–11.3, F-18 |
 | **4 · Grafo inteligente** | 0.4.0 | Impacto, linaje de vistas, mapa de uso, plan visual completo, namespace Redis, rendimiento 2k/10k | F-04.5–04.6, F-05, F-07.5, F-10.4 |
-| **5 · IA y productividad** | 0.5.0 | Asistente opcional, import/export, ERD export, doctor, i18n y accesibilidad completa | F-14, F-16, F-15.4, F-17 |
+| **5 · IA y productividad** | 0.5.0 | Asistente opcional, edición inline del SQL con diff, pestaña Optimizar con reglas e IA, import/export, ERD export, doctor, i18n y accesibilidad completa | F-14, F-20, F-21, F-16, F-15.4, F-17 |
 | **6 · Catálogo de motores** | 0.6.0 | Catálogo visual estilo DBeaver, registro de adaptadores, motores por protocolo y matriz de capacidades (20–30 nativos) | F-19 |
 | **7 · 1.0** | 1.0.0 | Firma/notarización, auto-update firmado, SQL Server/MongoDB, documentación de usuario y estabilidad | NFR-*, F-01.6, F-02.5, F-06.5, F-07.6 |
 
