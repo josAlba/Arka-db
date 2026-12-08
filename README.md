@@ -98,7 +98,7 @@ macOS). No están firmados, así que el sistema pedirá confirmación al abrirlo
 
 ### Requisitos
 
-- Rust estable 1.85 o superior.
+- Rust estable 1.89 o superior.
 - El objetivo `wasm32-unknown-unknown` y [Trunk](https://trunkrs.dev). No hace falta Node.
 - Un cliente `ssh` si vas a usar túneles.
 - En Linux, las bibliotecas de WebKitGTK:

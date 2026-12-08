@@ -219,7 +219,6 @@ fn run(
 
     let columns = statement
         .columns()
-        .iter()
         .map(|column| ColumnMeta::new(column.name(), column.decl_type().unwrap_or("text"), true))
         .collect::<AppResult<Vec<_>>>()?;
 

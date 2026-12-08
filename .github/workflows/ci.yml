@@ -63,9 +63,8 @@ jobs:
         continue-on-error: true
         run: cargo llvm-cov --workspace --fail-under-lines 80
 
-      - name: Licencias y advisories
+      - name: Licencias y advisories (bloqueante)
         uses: EmbarkStudios/cargo-deny-action@v2
-        continue-on-error: true
 
   ui:
     name: ui
