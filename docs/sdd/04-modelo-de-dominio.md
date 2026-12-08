@@ -69,9 +69,12 @@ pub enum EngineKind {
 - La huella se confirma TOFU y se guarda; si cambia, se bloquea y se avisa.
 
 ### `Environment` (VO)
-- `Dev | Staging | Prod`.
-- `Prod` implica `ReadOnlyPolicy::Locked` por defecto.
+- Valores por defecto: `Development | Test | Staging | Production`.
+- `label: Option<EnvironmentLabel>` (≤ 32, trim, sin controles) para etiquetas como «QA» o «Preproducción».
+- `Production` implica `ReadOnlyPolicy::Locked` por defecto; la etiqueta no cambia la semántica.
 - `badge_color()` semántico; nunca se usa como color de toda la tarjeta.
+- `read_only_override: Option<bool>` en el perfil permite marcar una conexión de desarrollo/test como solo lectura;
+  en producción no puede desbloquearse sin confirmación tipada y el desbloqueo de sesión.
 
 ### `ConnectionProfile` (agregado)
 ```rust
@@ -86,6 +89,7 @@ pub struct ConnectionProfile {
     group: Option<GroupId>,
     color: IdentityColor,
     read_only: ReadOnlyPolicy,
+    read_only_override: Option<bool>,
     pool: PoolSettings,
     version: u64,
 }

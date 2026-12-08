@@ -260,6 +260,8 @@
 ┌ Nueva conexión ─────────────────────────────────────────── ① Motor ─ ② Servidor ─ ③ Contexto ─ ④ Resumen ┐
 │  ¿A qué motor te vas a conectar?                                                                        │
 │  (•) PostgreSQL   ( ) MySQL   ( ) MariaDB   ( ) SQLite   ( ) Redis                                      │
+│  Entorno: (•) Development  ( ) Test  ( ) Staging  ( ) Production  ( ) Personalizado: [________]          │
+│  [x] Solo lectura   ·   Producción nace bloqueada; desbloquear requiere confirmación tipada             │
 │                                                                                                         │
 │  Puerto por defecto: 5432 · TLS: prefer · Túnel SSH: opcional                                           │
 │                                                                                                         │

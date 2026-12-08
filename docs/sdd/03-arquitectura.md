@@ -127,7 +127,7 @@ Reglas:
 
 | Contexto | Responsabilidad | Agregados / modelos clave |
 |---|---|---|
-| `connections` | Perfiles, credenciales, grupos, entornos, salud | `ConnectionProfile`, `ConnectionGroup`, `Endpoint`, `Environment`, `ReadOnlyPolicy` |
+| `connections` | Perfiles, credenciales, grupos, entornos, salud | `ConnectionProfile`, `ConnectionGroup`, `Endpoint`, `Environment` (`development`/`test`/`staging`/`production` + etiqueta), `ReadOnlyPolicy` |
 | `catalog` | Introspección y metadatos normalizados | `CatalogSnapshot`, `DbObject`, `Table`, `Column`, `Index`, `Constraint`, `Routine` |
 | `map` | Read model del inicio: estado de servidores y bases | `ServerMap`, `ServerNode`, `DatabaseNode`, `ServerStatus` |
 | `health` | Salud, conexiones, tamaño, actividad, sesiones y bloqueos | `HealthSnapshot`, `ConnectionStats`, `QueryActivity`, `LockInfo`, `SizeStat` |

@@ -18,7 +18,8 @@ trabajar sin escribir cadenas de conexión a mano.
 1. **Motor** — PostgreSQL, MySQL, MariaDB, SQLite, Redis (v1); SQL Server y MongoDB (v1.x). Muestra versión mínima,
    puerto por defecto y capacidades.
 2. **Servidor** — host, puerto, base de datos, usuario, contraseña; opciones de TLS y túnel SSH.
-3. **Contexto** — nombre, grupo, entorno (`dev`, `staging`, `prod`), color e icono; favorito; solo lectura.
+3. **Contexto** — nombre, grupo, entorno (`development`, `test`, `staging`, `production` y una etiqueta personalizada
+   opcional), color e icono; favorito; **modo solo lectura** configurable por conexión.
 4. **Resumen y prueba** — lista de lo que se va a crear, botón «Probar conexión» y «Guardar».
 
 ```gherkin
@@ -43,8 +44,12 @@ Escenario: Contraseña incorrecta
 
 ### F-01.3 Grupos, entornos, colores y favoritos
 - Grupos de servidores (p. ej. «Producción», «Local», «Cliente X») con color e icono.
-- Entorno por conexión: `dev` (verde), `staging` (ámbar), `prod` (rojo). El entorno se muestra como insignia, nunca
-  como color de toda la tarjeta.
+- Entorno por conexión con valores por defecto: **`development`**, **`test`**, **`staging`** y **`production`**.
+  Se puede añadir una **etiqueta personalizada** (máx. 32 caracteres) que se muestra como insignia y no cambia la
+  semántica de solo lectura. El entorno se muestra como insignia, nunca como color de toda la tarjeta.
+- **Solo lectura configurable**: cada conexión tiene un interruptor explícito que se persiste. Si no se toca, se
+  aplica el valor por defecto del entorno. `production` nace bloqueada; desactivar la escritura en producción exige
+  confirmación tipada y sigue sujeta al desbloqueo por sesión.
 - **Producción nace en solo lectura** y con confirmación tipada para desbloquear escritura.
 - Favoritos y recientes; búsqueda por nombre, host, motor y grupo.
 
