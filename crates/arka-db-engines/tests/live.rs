@@ -11,7 +11,10 @@ use std::time::{Duration, Instant};
 use arka_db_core::catalog::application::CatalogReader;
 use arka_db_core::connections::{
     ConnectionId, ConnectionName, ConnectionProfile, ConnectionSecrets, Environment,
-    ReadOnlyPolicy, ServerTarget, SshAuth, SshTunnel, TlsMode,
+    ReadOnlyPolicy, ServerTarget, SqlitePath, SshAuth, SshTunnel, TlsMode,
+};
+use arka_db_core::health::{
+    HealthReader, HealthStatus, QueryStatOrder, QueryStatsFilter, QueryStatsReader,
 };
 use arka_db_core::query::{
     PhaseStatus, QueryExecutor, QueryOptions, QueryOutcome, QueryPhase, SqlStatement,
@@ -19,7 +22,9 @@ use arka_db_core::query::{
 use arka_db_core::query::{StreamEvent, QUERY_PHASE, QUERY_ROWS};
 use arka_db_core::shared::{CancelToken, Clock, Ctx, EventSink, Timestamp};
 use arka_db_engines::tunnel::TunnelSettings;
-use arka_db_engines::{CatalogReaderRouter, MySqlQueryExecutor, PostgresQueryExecutor};
+use arka_db_engines::{
+    CatalogReaderRouter, HealthRouter, MySqlQueryExecutor, PostgresQueryExecutor,
+};
 
 struct FixedClock;
 impl Clock for FixedClock {
@@ -798,5 +803,237 @@ fn f_01_6_connects_through_an_ssh_tunnel_with_a_passphrase() {
             .await
             .expect_err("passphrase");
         assert_eq!(error.code(), "ssh.tunnel-failed");
+    });
+}
+
+fn health_router() -> HealthRouter {
+    HealthRouter::new(Arc::new(FixedClock))
+}
+
+fn sqlite_profile(path: &str) -> ConnectionProfile {
+    ConnectionProfile::sqlite(
+        ConnectionId::new("live-sqlite").expect("id"),
+        ConnectionName::new("live-sqlite").expect("nombre"),
+        SqlitePath::new(path).expect("ruta"),
+        Environment::Dev,
+    )
+    .expect("perfil SQLite")
+}
+
+fn assert_health_contract(label: &str, snapshot: &arka_db_core::health::HealthSnapshot) {
+    assert_eq!(snapshot.status(), HealthStatus::Online, "{label}");
+    assert!(!snapshot.server_version().is_empty(), "{label}: versión");
+    assert!(
+        snapshot.latency_ms() < 30_000,
+        "{label}: latencia {} ms",
+        snapshot.latency_ms()
+    );
+    println!(
+        "{label} health: versión {}, uptime {:?}, conexiones {}/{}, activas {}, tamaños {}, locks {}, gaps {:?}",
+        snapshot.server_version(),
+        snapshot.uptime_seconds(),
+        snapshot.connections().current(),
+        snapshot.connections().max(),
+        snapshot.activity().active(),
+        snapshot.sizes().len(),
+        snapshot.locks().len(),
+        snapshot
+            .unavailable()
+            .iter()
+            .map(|gap| gap.metric())
+            .collect::<Vec<_>>()
+    );
+}
+
+async fn check_health(label: &str, profile: ConnectionProfile, secret: &str) {
+    let snapshot = health_router()
+        .snapshot(&profile, &password(secret), &Ctx::new())
+        .await
+        .unwrap_or_else(|error| panic!("{label}: {error:?}"));
+    assert_health_contract(label, &snapshot);
+}
+
+async fn check_query_stats(label: &str, profile: ConnectionProfile, secret: &str) {
+    let filter = QueryStatsFilter::new(15, QueryStatOrder::Slowest, 10, 0);
+    match health_router()
+        .page(&profile, &password(secret), &filter, &Ctx::new())
+        .await
+    {
+        Ok(page) => {
+            assert!(
+                page.total() >= page.items().len() as u64,
+                "{label}: total incoherente"
+            );
+            for item in page.items() {
+                assert!(
+                    !item.sql_redacted().contains("arka-secret"),
+                    "{label}: el SQL filtrado contiene un secreto"
+                );
+            }
+            println!(
+                "{label} queries: {} de {} (fuente {:?})",
+                page.items().len(),
+                page.total(),
+                page.items().first().map(|item| item.source())
+            );
+        }
+        Err(error) => {
+            assert_eq!(error.code(), "health.unavailable", "{label}: {error:?}");
+            assert!(
+                error.details().contains_key("reason"),
+                "{label}: falta el motivo"
+            );
+            println!(
+                "{label} queries no disponible: {} ({:?})",
+                error.message(),
+                error.details().get("reason")
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "necesita servidores reales"]
+fn f_15_1_live_health_snapshots_for_every_engine() {
+    runtime().block_on(async {
+        if let Some(p) = port("ARKA_LIVE_POSTGRES") {
+            let base = profile(ConnectionProfile::postgres, p, Some("shop"), Some("arka"));
+            check_health("PostgreSQL", base.clone(), "arka-secret").await;
+            check_health(
+                "PostgreSQL locked",
+                base.with_read_only(ReadOnlyPolicy::Locked),
+                "arka-secret",
+            )
+            .await;
+        }
+        if let Some(p) = port("ARKA_LIVE_MYSQL") {
+            check_health(
+                "MySQL",
+                profile(ConnectionProfile::mysql, p, Some("shop"), Some("arka")),
+                "arka-secret",
+            )
+            .await;
+        }
+        if let Some(p) = port("ARKA_LIVE_MARIADB") {
+            check_health(
+                "MariaDB",
+                profile(ConnectionProfile::mariadb, p, Some("shop"), Some("arka")),
+                "arka-secret",
+            )
+            .await;
+        }
+        if let Some(p) = port("ARKA_LIVE_REDIS") {
+            check_health(
+                "Redis",
+                profile(ConnectionProfile::redis, p, None, None),
+                "arka-secret",
+            )
+            .await;
+        }
+
+        let directory = tempfile::tempdir().expect("dir SQLite");
+        let path = directory.path().join("health.db");
+        let connection = rusqlite::Connection::open(&path).expect("abrir SQLite");
+        connection
+            .execute_batch(
+                "CREATE TABLE orders (id INTEGER PRIMARY KEY, total INTEGER);
+                 INSERT INTO orders (total) VALUES (10), (20), (30);",
+            )
+            .expect("crear SQLite");
+        let snapshot = health_router()
+            .snapshot(
+                &sqlite_profile(path.to_str().expect("ruta")),
+                &ConnectionSecrets::default(),
+                &Ctx::new(),
+            )
+            .await
+            .expect("snapshot SQLite");
+        assert_health_contract("SQLite", &snapshot);
+        assert!(
+            snapshot
+                .unavailable()
+                .iter()
+                .any(|gap| gap.metric() == "locks"),
+            "SQLite debe declarar los locks como no disponibles"
+        );
+    });
+}
+
+#[test]
+#[ignore = "necesita servidores reales"]
+fn f_15_2_live_query_stats_and_sqlite_unavailable() {
+    runtime().block_on(async {
+        if let Some(p) = port("ARKA_LIVE_POSTGRES") {
+            check_query_stats(
+                "PostgreSQL",
+                profile(ConnectionProfile::postgres, p, Some("shop"), Some("arka")),
+                "arka-secret",
+            )
+            .await;
+        }
+        if let Some(p) = port("ARKA_LIVE_MYSQL") {
+            check_query_stats(
+                "MySQL",
+                profile(ConnectionProfile::mysql, p, None, Some("arka")),
+                "arka-secret",
+            )
+            .await;
+        }
+        if let Some(p) = port("ARKA_LIVE_MARIADB") {
+            check_query_stats(
+                "MariaDB",
+                profile(ConnectionProfile::mariadb, p, None, Some("arka")),
+                "arka-secret",
+            )
+            .await;
+        }
+        if let Some(p) = port("ARKA_LIVE_REDIS") {
+            check_query_stats(
+                "Redis",
+                profile(ConnectionProfile::redis, p, None, None),
+                "arka-secret",
+            )
+            .await;
+        }
+
+        let directory = tempfile::tempdir().expect("dir SQLite");
+        let path = directory.path().join("health.db");
+        let profile = sqlite_profile(path.to_str().expect("ruta"));
+        let error = health_router()
+            .page(
+                &profile,
+                &ConnectionSecrets::default(),
+                &QueryStatsFilter::new(0, QueryStatOrder::Recent, 10, 0),
+                &Ctx::new(),
+            )
+            .await
+            .expect_err("SQLite no tiene consultas de motor");
+        assert_eq!(error.code(), "health.unavailable");
+        assert_eq!(
+            error.details().get("reason").map(String::as_str),
+            Some("unsupported")
+        );
+    });
+}
+
+#[test]
+#[ignore = "necesita servidores reales"]
+fn f_15_1_live_health_cancellation_is_cooperative() {
+    let Some(p) = port("ARKA_LIVE_POSTGRES") else {
+        return;
+    };
+    runtime().block_on(async {
+        let profile = profile(ConnectionProfile::postgres, p, Some("shop"), Some("arka"));
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let error = health_router()
+            .snapshot(
+                &profile,
+                &password("arka-secret"),
+                &Ctx::with_cancel(cancel),
+            )
+            .await
+            .expect_err("la lectura ya estaba cancelada");
+        assert_eq!(error.code(), "health.cancelled");
     });
 }

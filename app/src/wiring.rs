@@ -13,8 +13,10 @@ use arka_db_contract::connection::{
     ListConnections, ReadConnection, SetConnectionGroup, SetFavorite, TestConnection,
     UnlockConnection, UpdateAppearance, UpdateConnection,
 };
+use arka_db_contract::health::{ReadHealth, ReadQueryStats};
 use arka_db_contract::map::ServerMapQuery;
 use arka_db_contract::query::{ExecuteQuery, PreviewQuery};
+use arka_db_contract::schema::ReadSchemaGraph;
 use arka_db_core::assistant::application::{
     AiProvider, ApiKeyReader, ApiKeyWriter, AskAssistantHandler, ForgetApiKeyHandler,
     GetSettingsHandler, ListModelsHandler, PreviewContextHandler, SaveAiSettingsHandler,
@@ -29,14 +31,18 @@ use arka_db_core::connections::application::{
     TestConnectionHandler, UnlockConnectionHandler, UpdateAppearanceHandler,
     UpdateConnectionHandler,
 };
+use arka_db_core::health::application::{
+    HealthReader, QueryStatsReader, ReadHealthHandler, ReadQueryStatsHandler,
+};
 use arka_db_core::map::application::ServerMapHandler;
 use arka_db_core::query::{
     ConfirmationSigner, ConnectionReader as QueryConnectionReader, ExecuteQueryHandler,
     PreviewQueryHandler, QueryExecutor,
 };
+use arka_db_core::schema::application::ReadSchemaGraphHandler;
 use arka_db_core::shared::{AppResult, Bus, Clock, IdGenerator};
 use arka_db_core::system::{PingHandler, PingQuery};
-use arka_db_engines::{CatalogReaderRouter, QueryExecutorRouter};
+use arka_db_engines::{CatalogReaderRouter, HealthRouter, QueryExecutorRouter};
 use arka_db_infra::{
     KeyringSecretStore, OpenRouterProvider, SqliteProfileRepository, SqliteSettingsRepository,
     SystemClock, UuidIdGenerator,
@@ -63,6 +69,9 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
     let catalog_reader: Arc<dyn CatalogReader> =
         Arc::new(CatalogReaderRouter::new(Arc::clone(&clock)));
     let query_executor: Arc<dyn QueryExecutor> = Arc::new(QueryExecutorRouter::new());
+    let health = Arc::new(HealthRouter::new(Arc::clone(&clock)));
+    let health_reader: Arc<dyn HealthReader> = health.clone();
+    let stats_reader: Arc<dyn QueryStatsReader> = health;
     let signer: Arc<dyn ConfirmationSigner> =
         Arc::new(HmacConfirmationSigner::new(Arc::clone(&clock))?);
     let connection_reader: Arc<dyn QueryConnectionReader> = Arc::new(
@@ -130,6 +139,21 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
         Arc::clone(&connections_reader),
         Arc::clone(&catalog_reader),
         Arc::clone(&secrets_reader),
+    ))?;
+    bus.register_query::<ReadSchemaGraph, _>(ReadSchemaGraphHandler::new(
+        Arc::clone(&connections_reader),
+        Arc::clone(&secrets_reader),
+        Arc::clone(&catalog_reader),
+    ))?;
+    bus.register_query::<ReadHealth, _>(ReadHealthHandler::new(
+        Arc::clone(&connections_reader),
+        Arc::clone(&secrets_reader),
+        health_reader,
+    ))?;
+    bus.register_query::<ReadQueryStats, _>(ReadQueryStatsHandler::new(
+        Arc::clone(&connections_reader),
+        Arc::clone(&secrets_reader),
+        stats_reader,
     ))?;
     bus.register_query::<PreviewQuery, _>(PreviewQueryHandler::new(
         Arc::clone(&connection_reader),

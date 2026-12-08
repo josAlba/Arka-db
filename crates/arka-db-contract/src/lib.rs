@@ -14,6 +14,7 @@ use serde_json::Value;
 pub mod assistant;
 pub mod catalog;
 pub mod connection;
+pub mod health;
 pub mod map;
 pub mod query;
 pub mod schema;

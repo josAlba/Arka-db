@@ -16,6 +16,8 @@ use arka_db_core::query::{
 use arka_db_core::shared::{AppResult, Ctx, DomainError};
 
 mod catalog_router;
+mod health_router;
+mod health_util;
 pub mod influxdb;
 pub mod mysql;
 pub mod postgres;
@@ -26,12 +28,13 @@ pub mod sqlite;
 pub mod tunnel;
 
 pub use catalog_router::CatalogReaderRouter;
+pub use health_router::{HealthReaderRouter, HealthRouter, QueryStatsReaderRouter};
 pub use influxdb::InfluxDbCatalogReader;
-pub use mysql::{MySqlQueryExecutor, MysqlCatalogReader};
-pub use postgres::{PostgresCatalogReader, PostgresQueryExecutor};
+pub use mysql::{MySqlHealth, MySqlQueryExecutor, MysqlCatalogReader};
+pub use postgres::{PostgresCatalogReader, PostgresHealth, PostgresQueryExecutor};
 pub use query_router::QueryExecutorRouter;
-pub use redis::RedisCatalogReader;
-pub use sqlite::{SqliteCatalogReader, SqliteQueryExecutor};
+pub use redis::{RedisCatalogReader, RedisHealth};
+pub use sqlite::{SqliteCatalogReader, SqliteHealth, SqliteQueryExecutor};
 
 /// Motores con adaptador real disponible en esta build.
 pub const IMPLEMENTED_ENGINES: &[EngineKind] = &[
