@@ -125,6 +125,58 @@ pub fn cell_class(value: &CellValueDto) -> &'static str {
     }
 }
 
+/// Índice de byte correspondiente a un desplazamiento en unidades UTF-16 del DOM.
+///
+/// Un cursor nunca cae dentro de un par sustituto; si ocurriera, se redondea al inicio del
+/// carácter. Los índices fuera de rango se recortan al final del texto.
+pub fn utf16_to_byte(text: &str, utf16_index: usize) -> usize {
+    let mut units = 0;
+    for (byte, character) in text.char_indices() {
+        if units >= utf16_index {
+            return byte;
+        }
+        let next = units + character.len_utf16();
+        if next > utf16_index {
+            return byte;
+        }
+        units = next;
+    }
+    text.len()
+}
+
+/// Fragmento de `text` entre dos offsets UTF-16, como los que da `selectionStart`.
+///
+/// El fin se recorta al inicio si llega antes, y ambos extremos se ajustan a fronteras de
+/// carácter para que acentos y emojis nunca produzcan un `&str` inválido.
+pub fn utf16_slice(text: &str, start: usize, end: usize) -> &str {
+    if end <= start {
+        return "";
+    }
+    let start = utf16_to_byte(text, start);
+    let end = utf16_to_byte(text, end);
+    if end <= start {
+        return "";
+    }
+    &text[start..end]
+}
+
+/// Número de unidades UTF-16 de un texto.
+pub fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// SQL que se ejecuta y ámbito que se anuncia en la barra de estado.
+///
+/// `all` gana siempre; sin él, una selección con contenido real sustituye a la consulta
+/// completa. Una selección de solo espacios se ignora.
+pub fn execution_sql<'a>(sql: &'a str, selection: &'a str, all: bool) -> (&'a str, &'static str) {
+    if !all && !selection.trim().is_empty() {
+        (selection, "Selección")
+    } else {
+        (sql, "Consulta completa")
+    }
+}
+
 /// Valida la confirmación del desbloqueo de escritura: debe ser el nombre exacto de la conexión.
 ///
 /// Se ignoran los espacios de los extremos, pero no mayúsculas ni el interior del nombre.
@@ -213,6 +265,37 @@ mod tests {
             cell_class(&CellValueDto::Text("x".to_owned())),
             "query-cell"
         );
+    }
+
+    #[test]
+    fn f_06_4_slices_utf16_offsets_with_accents_and_emoji() {
+        let text = "select café 👋 from pedidos";
+        let start = utf16_len("select ");
+        let end = utf16_len("select café 👋");
+        assert_eq!(utf16_slice(text, start, end), "café 👋");
+
+        assert_eq!(utf16_slice("a👋b", 1, 3), "👋");
+        assert_eq!(utf16_slice("a👋b", 0, 1), "a");
+        assert_eq!(utf16_slice("a👋b", 3, 4), "b");
+        assert_eq!(utf16_slice("a👋b", 3, 99), "b");
+        assert_eq!(utf16_slice("a👋b", 2, 2), "");
+        assert_eq!(utf16_slice("a👋b", 99, 100), "");
+    }
+
+    #[test]
+    fn f_06_4_selection_wins_over_the_whole_query_unless_it_is_blank() {
+        let sql = "select 1; select 2";
+        let (text, scope) = execution_sql(sql, "select 2", false);
+        assert_eq!(text, "select 2");
+        assert_eq!(scope, "Selección");
+
+        let (text, scope) = execution_sql(sql, "  \n\t ", false);
+        assert_eq!(text, sql);
+        assert_eq!(scope, "Consulta completa");
+
+        let (text, scope) = execution_sql(sql, "select 2", true);
+        assert_eq!(text, sql);
+        assert_eq!(scope, "Consulta completa");
     }
 
     #[test]

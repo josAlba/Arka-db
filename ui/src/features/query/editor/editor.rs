@@ -1,0 +1,448 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Editor SQL con resaltado por dialecto y autocompletado.
+//!
+//! El `<textarea>` real es transparente y queda encima de un `<pre>` con los tokens. Así se
+//! conserva el cursor, la selección nativa y el teclado, mientras el color lo pone el overlay.
+
+use arka_db_contract::catalog::DatabaseDto;
+use leptos::html::{Pre, Textarea};
+use leptos::prelude::*;
+
+use super::complete::{apply_suggestion, completion_prefix, suggest, Suggestion};
+use super::dialect::SqlDialect;
+use super::highlight::{highlight, Segment, TokenClass};
+use crate::features::query::model::utf16_to_byte;
+pub use crate::features::query::model::{utf16_len, utf16_slice};
+
+/// Estado compartido entre el editor y el panel de consulta.
+#[derive(Clone, Copy)]
+pub struct EditorState {
+    pub text: RwSignal<String>,
+    pub selection: RwSignal<String>,
+    pub has_selection: RwSignal<bool>,
+    pub dialect: RwSignal<SqlDialect>,
+}
+
+impl EditorState {
+    pub fn new(
+        text: RwSignal<String>,
+        selection: RwSignal<String>,
+        has_selection: RwSignal<bool>,
+        dialect: RwSignal<SqlDialect>,
+    ) -> Self {
+        Self {
+            text,
+            selection,
+            has_selection,
+            dialect,
+        }
+    }
+}
+
+#[component]
+pub fn SqlEditor(
+    state: EditorState,
+    database: Memo<Option<DatabaseDto>>,
+    running: Signal<bool>,
+    confirm_pending: Signal<bool>,
+    on_run: Callback<bool>,
+    on_cancel: Callback<()>,
+    on_clear_confirmation: Callback<()>,
+) -> impl IntoView {
+    let textarea_ref = NodeRef::<Textarea>::new();
+    let highlight_ref = NodeRef::<Pre>::new();
+    let gutter_ref = NodeRef::<leptos::html::Div>::new();
+
+    let popup_open = RwSignal::new(false);
+    let suggestions = RwSignal::new(Vec::<Suggestion>::new());
+    let active = RwSignal::new(0_usize);
+    let caret = RwSignal::new(0_usize);
+
+    // NFR-13: por encima de 20 000 caracteres se degrada a texto plano para no bloquear la UI.
+    const HIGHLIGHT_LIMIT: usize = 20_000;
+
+    let segments = Memo::new(move |_| {
+        let text = state.text.get();
+        let mut segments = if text.chars().count() > HIGHLIGHT_LIMIT {
+            vec![Segment {
+                text: text.clone(),
+                class: TokenClass::Plain,
+            }]
+        } else {
+            highlight(&text, state.dialect.get())
+        };
+        // Mantiene visible la última línea aunque el texto termine en salto de línea.
+        segments.push(Segment {
+            text: "\u{200b}".to_owned(),
+            class: TokenClass::Plain,
+        });
+        segments
+    });
+    let line_count = Memo::new(move |_| {
+        state
+            .text
+            .with(|text| text.bytes().filter(|byte| *byte == b'\n').count() + 1)
+    });
+
+    // El textarea es la fuente de verdad mientras se escribe. Solo se escribe en el DOM cuando
+    // el texto cambia por otra vía (por ejemplo, una inserción del autocompletado); así el
+    // caret no salta al final en cada tecla.
+    Effect::new(move |_| {
+        let text = state.text.get();
+        let Some(textarea) = textarea_ref.get_untracked() else {
+            return;
+        };
+        if textarea.value() == text {
+            return;
+        }
+        let start = textarea
+            .selection_start()
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let end = textarea.selection_end().ok().flatten().unwrap_or(start);
+        let length = text.encode_utf16().count() as u32;
+        textarea.set_value(&text);
+        let _ = textarea.set_selection_range(start.min(length), end.min(length));
+    });
+
+    let close_popup = move || {
+        popup_open.set(false);
+        suggestions.set(Vec::new());
+        active.set(0);
+    };
+
+    let sync_selection = move || {
+        let Some(textarea) = textarea_ref.get_untracked() else {
+            return;
+        };
+        let start = textarea
+            .selection_start()
+            .ok()
+            .flatten()
+            .unwrap_or_default() as usize;
+        let end = textarea
+            .selection_end()
+            .ok()
+            .flatten()
+            .unwrap_or(start as u32) as usize;
+        let text = state.text.get_untracked();
+        let selected = utf16_slice(&text, start, end);
+        state.has_selection.set(!selected.is_empty());
+        state.selection.set(selected.to_owned());
+        caret.set(end);
+    };
+
+    let open_completion = move |manual: bool| {
+        let sql = state.text.get_untracked();
+        if sql.chars().count() > HIGHLIGHT_LIMIT {
+            close_popup();
+            return;
+        }
+        let position = caret.get_untracked();
+        let prefix = completion_prefix(&sql, position);
+        if !manual && prefix.chars().count() < 2 {
+            close_popup();
+            return;
+        }
+
+        let dialect = state.dialect.get_untracked();
+        let list = database.with(|database| suggest(&sql, position, database.as_ref(), dialect));
+        if list.is_empty() {
+            close_popup();
+            return;
+        }
+
+        suggestions.set(list);
+        active.set(0);
+        popup_open.set(true);
+    };
+
+    let insert_suggestion = move |suggestion: Suggestion| {
+        let Some(textarea) = textarea_ref.get_untracked() else {
+            close_popup();
+            return;
+        };
+        let sql = state.text.get_untracked();
+        let cursor = textarea.selection_end().ok().flatten().unwrap_or_default() as usize;
+        let (next, position) = apply_suggestion(&sql, cursor, &suggestion);
+
+        textarea.set_value(&next);
+        let _ = textarea.set_selection_range(position as u32, position as u32);
+        let _ = textarea.focus();
+        state.text.set(next);
+
+        caret.set(position);
+        state.selection.set(String::new());
+        state.has_selection.set(false);
+        close_popup();
+    };
+
+    let insert_text = move |inserted: &str| {
+        let Some(textarea) = textarea_ref.get_untracked() else {
+            return;
+        };
+        let sql = state.text.get_untracked();
+        let start = textarea
+            .selection_start()
+            .ok()
+            .flatten()
+            .unwrap_or_default() as usize;
+        let end = textarea
+            .selection_end()
+            .ok()
+            .flatten()
+            .unwrap_or(start as u32) as usize;
+        let start_byte = utf16_to_byte(&sql, start);
+        let end_byte = utf16_to_byte(&sql, end.max(start));
+
+        let mut next = String::with_capacity(sql.len() + inserted.len());
+        next.push_str(&sql[..start_byte]);
+        next.push_str(inserted);
+        next.push_str(&sql[end_byte..]);
+        let position = utf16_len(&sql[..start_byte]) + utf16_len(inserted);
+
+        textarea.set_value(&next);
+        let _ = textarea.set_selection_range(position as u32, position as u32);
+        let _ = textarea.focus();
+        state.text.set(next);
+
+        caret.set(position);
+        state.selection.set(String::new());
+        state.has_selection.set(false);
+        close_popup();
+    };
+
+    let on_scroll = move |_| {
+        let Some(textarea) = textarea_ref.get_untracked() else {
+            return;
+        };
+        let top = textarea.scroll_top();
+        let left = textarea.scroll_left();
+        if let Some(highlight) = highlight_ref.get_untracked() {
+            highlight.set_scroll_top(top);
+            highlight.set_scroll_left(left);
+        }
+        if let Some(gutter) = gutter_ref.get_untracked() {
+            gutter.set_scroll_top(top);
+        }
+    };
+
+    let on_input = move |event: leptos::ev::Event| {
+        state.text.set(event_target_value(&event));
+        sync_selection();
+        open_completion(false);
+    };
+
+    let on_keydown = move |event: leptos::ev::KeyboardEvent| {
+        let modifier = event.ctrl_key() || event.meta_key();
+        let key = event.key();
+
+        if modifier && (key == " " || key == "Space" || key == "Spacebar") {
+            event.prevent_default();
+            open_completion(true);
+            return;
+        }
+
+        if modifier && key == "Enter" {
+            event.prevent_default();
+            on_run.run(event.shift_key());
+            return;
+        }
+
+        if key == "Escape" {
+            // Nunca deja que el atajo global cierre la base desde el editor.
+            event.stop_propagation();
+            if popup_open.get_untracked() {
+                event.prevent_default();
+                close_popup();
+            } else if running.get_untracked() {
+                event.prevent_default();
+                on_cancel.run(());
+            } else if confirm_pending.get_untracked() {
+                on_clear_confirmation.run(());
+            }
+            return;
+        }
+
+        if popup_open.get_untracked() {
+            match key.as_str() {
+                "ArrowDown" => {
+                    event.prevent_default();
+                    let length = suggestions.with(Vec::len);
+                    if length > 0 {
+                        active.update(|index| *index = (*index + 1) % length);
+                    }
+                }
+                "ArrowUp" => {
+                    event.prevent_default();
+                    let length = suggestions.with(Vec::len);
+                    if length > 0 {
+                        active.update(|index| *index = (*index + length - 1) % length);
+                    }
+                }
+                "Enter" | "Tab" => {
+                    event.prevent_default();
+                    let suggestion =
+                        suggestions.with(|list| list.get(active.get_untracked()).cloned());
+                    if let Some(suggestion) = suggestion {
+                        insert_suggestion(suggestion);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        if key == "Tab" && !event.shift_key() {
+            event.prevent_default();
+            insert_text("  ");
+        }
+    };
+
+    view! {
+        <div class="sql-editor">
+            <div class="sql-editor__header">
+                <label class="sql-editor__language">
+                    <span>"Lenguaje"</span>
+                    <select
+                        class="sql-editor__select"
+                        aria-label="Lenguaje del editor"
+                        prop:value=move || state.dialect.get().key()
+                        on:change=move |event| {
+                            state
+                                .dialect
+                                .set(SqlDialect::from_key(&event_target_value(&event)));
+                        }
+                    >
+                        {SqlDialect::all()
+                            .iter()
+                            .map(|dialect| {
+                                view! {
+                                    <option value=dialect.key()>{dialect.label()}</option>
+                                }
+                            })
+                            .collect_view()}
+                    </select>
+                </label>
+                <span class="sql-editor__badge" aria-live="polite">
+                    {move || state.dialect.get().label()}
+                </span>
+            </div>
+
+            <div class="sql-editor__body">
+                <div class="sql-editor__gutter" aria-hidden="true" node_ref=gutter_ref>
+                    {move || {
+                        (1..=line_count.get())
+                            .map(|line| view! { <span>{line}</span> })
+                            .collect_view()
+                    }}
+                </div>
+
+                <div class="sql-editor__surface">
+                    <pre
+                        class="sql-editor__highlight"
+                        aria-hidden="true"
+                        node_ref=highlight_ref
+                    >
+                        {move || {
+                            segments
+                                .get()
+                                .into_iter()
+                                .map(|segment| {
+                                    view! {
+                                        <span class=segment.class.css_class()>
+                                            {segment.text}
+                                        </span>
+                                    }
+                                })
+                                .collect_view()
+                        }}
+                    </pre>
+
+                    <Show when=move || state.text.with(String::is_empty)>
+                        <span class="sql-editor__empty" aria-hidden="true">
+                            "SELECT * FROM …"
+                        </span>
+                    </Show>
+
+                    <textarea
+                        class="sql-editor__input"
+                        node_ref=textarea_ref
+                        spellcheck="false"
+                        autocomplete="off"
+                        wrap="off"
+                        rows="8"
+                        aria-label="Editor de consultas SQL"
+                        aria-controls="sql-editor-suggestions"
+                        aria-autocomplete="list"
+                        aria-busy=move || running.get().to_string()
+                        readonly=move || running.get()
+                        aria-activedescendant=move || {
+                            popup_open
+                                .get()
+                                .then(|| format!("sql-editor-suggestion-{}", active.get()))
+                        }
+                        prop:value=move || state.text.get_untracked()
+                        on:input=on_input
+                        on:select=move |_| sync_selection()
+                        on:keyup=move |_| sync_selection()
+                        on:mouseup=move |_| sync_selection()
+                        on:click=move |_| sync_selection()
+                        on:scroll=on_scroll
+                        on:keydown=on_keydown
+                    ></textarea>
+                </div>
+            </div>
+
+            <Show when=move || popup_open.get()>
+                <ul
+                    id="sql-editor-suggestions"
+                    class="sql-editor__completion"
+                    role="listbox"
+                    aria-label="Sugerencias SQL"
+                >
+                    {move || {
+                        suggestions
+                            .get()
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, suggestion)| {
+                                let insert = suggestion.clone();
+                                view! {
+                                    <li
+                                        id=format!("sql-editor-suggestion-{index}")
+                                        class="sql-editor__option"
+                                        role="option"
+                                        aria-selected=move || {
+                                            (active.get() == index).to_string()
+                                        }
+                                        on:mousedown=move |event| {
+                                            event.prevent_default();
+                                            insert_suggestion(insert.clone());
+                                        }
+                                        on:mousemove=move |_| active.set(index)
+                                    >
+                                        <span
+                                            class="sql-editor__option-icon"
+                                            aria-hidden="true"
+                                        >
+                                            {suggestion.kind.icon()}
+                                        </span>
+                                        <span class="sql-editor__option-label">
+                                            {suggestion.label}
+                                        </span>
+                                        <span class="sql-editor__option-detail">
+                                            {suggestion.detail}
+                                        </span>
+                                    </li>
+                                }
+                            })
+                            .collect_view()
+                    }}
+                </ul>
+            </Show>
+        </div>
+    }
+}

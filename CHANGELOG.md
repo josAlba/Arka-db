@@ -14,6 +14,8 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
   (`query.execute`, `query.started`, `query.rows`, `query.finished`, `query.failed`).
 - Editor SQL y grid de resultados en la UI con `Ctrl/⌘ + Intro`, botón Cancelar, barra de estado y
   confirmación explícita de SQL destructivo.
+- Editor con resaltado por dialecto, selector de lenguaje según el motor de la conexión, autocompletado
+  desde el catálogo y ejecución de solo la selección (`Ctrl/⌘ + Intro`).
 - Guardia de solo lectura en el handler y en cada adaptador: producción bloquea escrituras incluso si la UI
   se equivoca.
 - Refresco manual del catálogo (`catalog.refresh`) con estado «Actualizando/Actualizado hace X» e invalidación

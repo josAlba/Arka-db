@@ -5,6 +5,7 @@
 //! Todo el estado del panel vive aquí; la ejecución real la hace el motor por `dispatch_stream`
 //! y los `RowBatch` se pintan sin esperar al resumen final.
 
+use arka_db_contract::catalog::DatabaseDto;
 use arka_db_contract::query::{
     CellValueDto, ColumnMetaDto, QueryStartedDto, QuerySummaryDto, RowBatchDto, StatementKindDto,
     QUERY_FAILED, QUERY_FINISHED, QUERY_ROWS, QUERY_STARTED,
@@ -13,7 +14,10 @@ use arka_db_contract::{ErrorDto, StreamEvent};
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
-use super::model::{cell_class, cell_text, is_destructive, unlock_confirmation, MAX_RENDERED_ROWS};
+use super::editor::{EditorState, SqlDialect, SqlEditor};
+use super::model::{
+    cell_class, cell_text, execution_sql, is_destructive, unlock_confirmation, MAX_RENDERED_ROWS,
+};
 use crate::features::map::Workspace;
 use crate::features::tree::model::DbRef;
 use crate::ipc;
@@ -22,6 +26,11 @@ use crate::ipc;
 #[derive(Clone, Copy)]
 struct QueryState {
     sql: RwSignal<String>,
+    /// Selección actual del editor, ya recortada por offsets UTF-16.
+    selection: RwSignal<String>,
+    has_selection: RwSignal<bool>,
+    /// Ámbito de la última ejecución: `Selección` o `Consulta completa`.
+    scope: RwSignal<Option<&'static str>>,
     running: RwSignal<bool>,
     cancelling: RwSignal<bool>,
     columns: RwSignal<Vec<ColumnMetaDto>>,
@@ -30,6 +39,8 @@ struct QueryState {
     error: RwSignal<Option<String>>,
     request_id: RwSignal<Option<String>>,
     confirm_pending: RwSignal<bool>,
+    /// `Ctrl/Cmd+Shift+Enter` ejecuta todo; se conserva al confirmar un SQL destructivo.
+    pending_all: RwSignal<bool>,
     /// Conexión cuyo catálogo quedó obsoleto tras un DDL; el panel la refresca y la limpia.
     catalog_dirty: RwSignal<Option<String>>,
     /// Desbloqueo de escritura de esta sesión: diálogo, texto y error.
@@ -44,6 +55,9 @@ impl QueryState {
     fn new() -> Self {
         Self {
             sql: RwSignal::new(String::new()),
+            selection: RwSignal::new(String::new()),
+            has_selection: RwSignal::new(false),
+            scope: RwSignal::new(None),
             running: RwSignal::new(false),
             cancelling: RwSignal::new(false),
             columns: RwSignal::new(Vec::new()),
@@ -52,6 +66,7 @@ impl QueryState {
             error: RwSignal::new(None),
             request_id: RwSignal::new(None),
             confirm_pending: RwSignal::new(false),
+            pending_all: RwSignal::new(false),
             catalog_dirty: RwSignal::new(None),
             unlock_open: RwSignal::new(false),
             unlock_name: RwSignal::new(String::new()),
@@ -69,8 +84,11 @@ impl QueryState {
     }
 
     /// Arranca `query.execute`. Si el SQL es destructivo y no hay confirmación, solo avisa.
-    fn start(self, db: DbRef, confirm: bool) {
-        let sql = self.sql.get_untracked();
+    fn start(self, db: DbRef, confirm: bool, all: bool) {
+        let whole = self.sql.get_untracked();
+        let selected = self.selection.get_untracked();
+        let (sql, scope) = execution_sql(&whole, &selected, all);
+        let sql = sql.to_owned();
         if sql.trim().is_empty() || self.running.get_untracked() {
             return;
         }
@@ -82,12 +100,14 @@ impl QueryState {
             return;
         }
 
+        self.pending_all.set(all);
         if is_destructive(&sql) && !confirm {
             self.confirm_pending.set(true);
             return;
         }
 
         self.reset_results();
+        self.scope.set(Some(scope));
         self.running.set(true);
         self.cancelling.set(false);
 
@@ -197,19 +217,25 @@ impl QueryState {
             return;
         }
         self.reset_results();
+        self.scope.set(None);
         self.request_id.set(None);
     }
 }
 
-fn start_query(workspace: Workspace, state: QueryState, confirm: bool) {
+fn start_query(workspace: Workspace, state: QueryState, confirm: bool, all: bool) {
     let Some(db) = workspace.open.get_untracked() else {
         return;
     };
-    state.start(db, confirm);
+    state.start(db, confirm, all);
 }
 
 fn status_text(state: QueryState) -> String {
     let received = state.rows.with(Vec::len);
+    let scope = state
+        .scope
+        .get()
+        .map(|scope| format!("{scope} · "))
+        .unwrap_or_default();
 
     if state.running.get() {
         let label = if state.cancelling.get() {
@@ -217,7 +243,7 @@ fn status_text(state: QueryState) -> String {
         } else {
             "Ejecutando"
         };
-        return format!("{label}… · {received} filas recibidas");
+        return format!("{scope}{label}… · {received} filas recibidas");
     }
 
     if let Some(summary) = state.summary.get() {
@@ -229,13 +255,15 @@ fn status_text(state: QueryState) -> String {
         if summary.cancelled {
             parts.push("Cancelada por el usuario".to_owned());
         }
-        return parts.join(" · ");
+        return format!("{scope}{}", parts.join(" · "));
     }
 
     if state.error.get().is_some() {
-        format!("Error · {received} filas recibidas")
+        format!("{scope}Error · {received} filas recibidas")
     } else if received > 0 {
-        format!("{received} filas recibidas")
+        format!("{scope}{received} filas recibidas")
+    } else if !scope.is_empty() {
+        format!("{scope}Listo")
     } else {
         "Listo".to_owned()
     }
@@ -245,6 +273,59 @@ fn status_text(state: QueryState) -> String {
 pub fn QueryPanel() -> impl IntoView {
     let workspace = expect_context::<Workspace>();
     let state = QueryState::new();
+
+    // El dialecto del editor arranca en el motor de la conexión y deja de seguirla cuando la
+    // persona lo cambia: solo afecta a resaltado y autocompletado, no a la ejecución.
+    let engine = Memo::new(move |_| {
+        let db = workspace.open.get()?;
+        workspace
+            .targets
+            .with(|targets| targets.get(&db.connection).map(|target| target.engine))
+            .or_else(|| {
+                workspace
+                    .catalogs
+                    .with(|catalogs| catalogs.get(&db.connection).map(|catalog| catalog.engine))
+            })
+    });
+    let dialect = RwSignal::new(
+        engine
+            .get_untracked()
+            .map(SqlDialect::from_engine)
+            .unwrap_or_default(),
+    );
+    let dialect_connection = StoredValue::new(None::<String>);
+    Effect::new(move |_| {
+        let Some(db) = workspace.open.get() else {
+            return;
+        };
+        let Some(engine) = engine.get() else {
+            return;
+        };
+        if dialect_connection.with_value(|last| last.as_deref() != Some(db.connection.as_str())) {
+            dialect_connection.set_value(Some(db.connection.clone()));
+            dialect.set(SqlDialect::from_engine(engine));
+        }
+    });
+
+    let database: Memo<Option<DatabaseDto>> = Memo::new(move |_| {
+        let db = workspace.open.get()?;
+        workspace.catalogs.with(|catalogs| {
+            let snapshot = catalogs.get(&db.connection)?;
+            snapshot
+                .databases
+                .iter()
+                .find(|database| database.name == db.database)
+                .cloned()
+        })
+    });
+
+    let editor_state = EditorState::new(state.sql, state.selection, state.has_selection, dialect);
+    let can_run_selection = move || {
+        state.has_selection.get()
+            && !state
+                .selection
+                .with(|selection| selection.trim().is_empty())
+    };
 
     // Tras un DDL, el catálogo cacheado ya no sirve: se invalida y se vuelve a introspeccionar.
     Effect::new(move |_| {
@@ -433,31 +514,19 @@ pub fn QueryPanel() -> impl IntoView {
             </Show>
 
             <div class="query-panel__editor">
-                <textarea
-                    class="query-editor"
-                    spellcheck="false"
-                    autocomplete="off"
-                    rows="8"
-                    aria-label="Editor de consultas SQL"
-                    placeholder="SELECT * FROM …"
-                    prop:value=move || state.sql.get()
-                    on:input=move |event| state.sql.set(event_target_value(&event))
-                    on:keydown=move |event| {
-                        if event.key() == "Enter" && (event.ctrl_key() || event.meta_key()) {
-                            event.prevent_default();
-                            start_query(workspace, state, false);
-                        } else if event.key() == "Escape" {
-                            // No deja que el atajo global cierre la base al cancelar aquí.
-                            event.stop_propagation();
-                            if state.running.get_untracked() {
-                                event.prevent_default();
-                                state.cancel();
-                            } else if state.confirm_pending.get_untracked() {
-                                state.confirm_pending.set(false);
-                            }
-                        }
-                    }
-                ></textarea>
+                <SqlEditor
+                    state=editor_state
+                    database=database
+                    running=Signal::derive(move || state.running.get())
+                    confirm_pending=Signal::derive(move || state.confirm_pending.get())
+                    on_run=Callback::new(move |all: bool| {
+                        start_query(workspace, state, false, all)
+                    })
+                    on_cancel=Callback::new(move |_: ()| state.cancel())
+                    on_clear_confirmation=Callback::new(move |_: ()| {
+                        state.confirm_pending.set(false)
+                    })
+                />
             </div>
 
             <div class="query-panel__toolbar">
@@ -465,9 +534,15 @@ pub fn QueryPanel() -> impl IntoView {
                     type="button"
                     class="button button--primary"
                     disabled=move || state.running.get()
-                    on:click=move |_| start_query(workspace, state, false)
+                    on:click=move |_| start_query(workspace, state, false, false)
                 >
-                    "Ejecutar"
+                    {move || {
+                        if can_run_selection() {
+                            "Ejecutar selección"
+                        } else {
+                            "Ejecutar"
+                        }
+                    }}
                 </button>
                 <button
                     type="button"
@@ -486,7 +561,9 @@ pub fn QueryPanel() -> impl IntoView {
                 >
                     "Limpiar"
                 </button>
-                <span class="query-panel__hint">"Ctrl/Cmd + Intro · Esc cancela"</span>
+                <span class="query-panel__hint">
+                    "Ctrl/Cmd + Intro ejecuta · Ctrl/Cmd + Mayús + Intro todo · Esc cancela"
+                </span>
             </div>
 
             <Show when=move || state.confirm_pending.get()>
@@ -496,7 +573,10 @@ pub fn QueryPanel() -> impl IntoView {
                         <button
                             type="button"
                             class="button button--danger"
-                            on:click=move |_| start_query(workspace, state, true)
+                            on:click=move |_| {
+                                let all = state.pending_all.get_untracked();
+                                start_query(workspace, state, true, all);
+                            }
                         >
                             "Ejecutar de todos modos"
                         </button>

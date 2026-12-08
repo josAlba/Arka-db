@@ -183,7 +183,7 @@ flowchart LR
 | Grafo de tablas | 🟡 Faltan filtros, layouts y exportación |
 | Conexiones | 🟡 Editar, borrar, duplicar, grupos y favoritos; faltan import/export y pestañas |
 | Asistente IA | 🟡 Faltan streaming y otros proveedores |
-| Editor SQL y resultados | 🟡 Editor y grid con streaming/cancelación; faltan historial, planes y exportación |
+| Editor SQL y resultados | 🟡 Resaltado, autocompletado, selección y streaming/cancelación; faltan historial, planes, multi-result set y exportación |
 | Edición de datos, DDL y migraciones | ⏳ Previsto |
 | Dumps y restauración | ⏳ Previsto (F-18) |
 | Catálogo ampliado de motores | ⏳ Previsto (F-19) |

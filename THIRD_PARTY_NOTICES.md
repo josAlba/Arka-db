@@ -38,6 +38,16 @@ terceros incorporados, su licencia y los cambios realizados.
   con licencias incompatibles.
 - **Atribución requerida**: conservar cabeceras Apache-2.0, indicar cambios y enlazar a este documento.
 
+## sqlparser (dependencia Rust)
+
+- **Proyecto**: sqlparser-rs
+- **Repositorio**: <https://github.com/apache/datafusion-sqlparser-rs>
+- **Copyright**: Copyright 2015-2026 The Apache Software Foundation and sqlparser-rs contributors
+- **Licencia**: Apache License 2.0
+- **Uso en Arka DB**: tokenización de SQL en la UI para resaltado, selector de dialecto y autocompletado.
+  No se copia código; se usa como dependencia de `ui/Cargo.toml`.
+- **Atribución**: se conserva la licencia Apache-2.0 del crate y se enlaza desde este documento.
+
 ## Compatibilidad de licencias
 
 - **Apache-2.0 → GPL-3.0**: compatible. El código Apache-2.0 incorporado conserva su licencia y avisos; el conjunto
