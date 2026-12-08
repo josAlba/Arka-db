@@ -309,6 +309,12 @@ pub struct QuerySession {
 - `PhaseTiming { phase: Connect | Prepare | Send | Execute | FirstRow | Stream | Finish,
   status: Pending | Running | Done | Skipped | Failed, duration_ms?, detail?, started_at }`.
   El total es `duration_ms`; una fase no medida es `Skipped` con motivo, nunca `0`.
+- `SqlStatement` gana un `range: Range<usize>` (offsets sobre el texto enviado) y un servicio de dominio
+  `split_statements(text)` que respeta cadenas, comentarios, backticks y `$tag$`. No divide por `;` dentro de ellos.
+- `StatementExecution { index, range, state: Pending | Running | Ok | Error | Skipped | Cancelled,
+  duration_ms?, rows?, affected_rows?, error? }`; forma parte del `QueryResult` y del resumen.
+- Invariantes: una sentencia `Error` detiene las siguientes salvo `continue_on_error`; las omitidas nunca se ejecutan;
+  el rango siempre cae dentro del texto enviado.
 - `CellValue ∈ {Null, Bool, Int, Float, Decimal, Text, Bytes, Date, Time, Timestamp, Json, Array, Geo}`.
 - Los valores se serializan sin perder precisión (decimal como string, timestamp con zona).
 

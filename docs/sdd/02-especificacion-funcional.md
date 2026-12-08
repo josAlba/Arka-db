@@ -479,6 +479,44 @@ Escenario: Error en una fase
   Y el total refleja el tiempo hasta el fallo
 ```
 
+### F-07.8 Ejecución por sentencias y estado en el editor
+- El editor divide el SQL en sentencias respetando cadenas, comentarios, comillas invertidas y `$$`/`$tag$`; cada una
+  tiene un rango `[start, end)` sobre el texto enviado.
+- Mientras se ejecuta, el editor queda **bloqueado para escritura** (se puede seleccionar, copiar y cancelar) y muestra
+  el estado de cada sentencia en tiempo real:
+  - `pendiente` (gris), `ejecutando` (acento + patrón/indicador), `ok` (verde), `error` (rojo) y `omitida` (atenuada).
+  - El estado no depende solo del color: insignia/icono y texto en la barra de estado.
+- Por defecto se para en el primer error y las sentencias posteriores se marcan `omitida`; se puede configurar
+  «continuar en error».
+- Si hay varias sentencias y una falla, la barra de estado y el panel de error dicen **cuál** falló
+  («Sentencia 2 de 4»), su rango y el mensaje del motor; las anteriores conservan su resultado.
+- Al terminar, las sentencias correctas quedan en verde y la fallida en rojo hasta que el usuario edite o limpie.
+- Cancelar deja la sentencia en curso como `cancelada` y las pendientes como `omitidas`; la conexión sigue usable.
+- Cada sentencia puede tener su propio result set; la UI los separa por pestañas o secciones (evolutivo) sin perder
+  los estados.
+
+```gherkin
+Escenario: Varias sentencias, una falla
+  Dado un editor con tres sentencias separadas por ";"
+  Cuando ejecuto y la segunda tiene un error de sintaxis
+  Entonces la primera queda en verde
+  Y la segunda queda en rojo con su error
+  Y la tercera queda como "omitida"
+  Y la barra de estado dice "Sentencia 2 de 3"
+
+Escenario: Editor bloqueado mientras ejecuta
+  Dado una consulta en curso
+  Cuando intento escribir en el editor
+  Entonces no se modifica el texto
+  Y puedo seleccionar, copiar y cancelar
+
+Escenario: Continuar en error
+  Dado que activo "continuar en error"
+  Cuando la primera sentencia falla
+  Entonces las siguientes se ejecutan igualmente
+  Y cada una muestra su propio estado
+```
+
 ## F-08 · Explorador y edición de datos — P1
 
 **Historia**: Como usuario quiero navegar y editar filas con seguridad, para corregir datos sin escribir SQL a mano.

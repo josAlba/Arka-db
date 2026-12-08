@@ -307,6 +307,12 @@
 - **Ejecutar selección**: el botón principal y la barra de estado cambian a «Ejecutar selección» cuando hay una
   selección no vacía. La selección se resalta con el color de selección normal del editor y se ejecuta con las mismas
   guardias que una consulta completa.
+- **Sentencias en vivo (F-07.8)**: al ejecutar, el editor se bloquea para escritura y cada sentencia se colorea según
+  su estado: pendiente gris, ejecutando acento, correcta verde, error rojo y omitida atenuada. La barra de estado dice
+  «Sentencia 2 de 3» y, si falla, muestra su rango y el error. El estado lleva icono/texto, no solo color. Al editar o
+  limpiar, los colores desaparecen.
+- **Continuar en error**: interruptor en la barra del editor; por defecto parar en el primer error. Las sentencias
+  posteriores se marcan «omitida».
 - **Rendimiento**: tokenizar en cada tecla está permitido hasta 20 000 caracteres; por encima, se degrada a resaltado
   por líneas y se avisa. No se bloquea la UI.
 
