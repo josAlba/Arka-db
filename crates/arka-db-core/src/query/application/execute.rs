@@ -23,10 +23,11 @@ use arka_db_contract::{MutationId, StreamEvent};
 use crate::connections::application::{ConnectionReader, SecretReader, SessionUnlocks};
 use crate::connections::domain::{ConnectionId, ConnectionProfile};
 use crate::query::application::{
-    error_dto, statement_to_dto, summary_to_dto, ConfirmationSigner, QueryExecutor,
+    error_dto, statement_to_dto, summary_to_dto, ConfirmationSigner, QueryExecutor, QueryRecord,
+    QueryRecordState, QueryRecorder, QueryRisk,
 };
 use crate::query::domain::{ColumnMeta, QueryOptions, QueryOutcome, SqlScript, StatementKind};
-use crate::shared::{AppResult, Clock, Ctx, DomainError, Handler, IdGenerator};
+use crate::shared::{redact_secrets, AppResult, Clock, Ctx, DomainError, Handler, IdGenerator};
 
 pub struct ExecuteQueryHandler {
     repository: Arc<dyn ConnectionReader>,
@@ -36,6 +37,7 @@ pub struct ExecuteQueryHandler {
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdGenerator>,
     session: Arc<dyn SessionUnlocks>,
+    recorder: Arc<dyn QueryRecorder>,
 }
 
 impl ExecuteQueryHandler {
@@ -48,6 +50,7 @@ impl ExecuteQueryHandler {
         clock: Arc<dyn Clock>,
         ids: Arc<dyn IdGenerator>,
         session: Arc<dyn SessionUnlocks>,
+        recorder: Arc<dyn QueryRecorder>,
     ) -> Self {
         Self {
             repository,
@@ -57,6 +60,7 @@ impl ExecuteQueryHandler {
             clock,
             ids,
             session,
+            recorder,
         }
     }
 
@@ -88,7 +92,7 @@ impl ExecuteQueryHandler {
 
         let secrets = self.secrets.resolve(&profile)?;
         let options = QueryOptions::from_optional(message.max_rows);
-        let started = self.clock.now().as_unix_millis();
+        let started = self.clock.now();
 
         let mut states: Vec<QueryStatementDto> = script
             .statements()
@@ -154,7 +158,11 @@ impl ExecuteQueryHandler {
             }
         }
 
-        let elapsed = self.clock.now().as_unix_millis().saturating_sub(started);
+        let elapsed = self
+            .clock
+            .now()
+            .as_unix_millis()
+            .saturating_sub(started.as_unix_millis());
         let kind = aggregate
             .kind
             .or_else(|| {
@@ -164,6 +172,28 @@ impl ExecuteQueryHandler {
                     .map(|statement| statement.kind())
             })
             .unwrap_or(StatementKind::Other);
+        let duration_ms = u64::try_from(elapsed).unwrap_or(u64::MAX);
+
+        // El registro es best-effort: la consulta ya terminó y un fallo del almacén local no
+        // debe cambiar su resultado. Solo se registra lo que llegó a ejecutarse.
+        let record = QueryRecord {
+            connection: profile.id().as_str().to_owned(),
+            sql_redacted: redact_secrets(&message.sql),
+            started_at: started,
+            duration_ms,
+            rows: aggregate.rows,
+            state: record_state(&aggregate, ctx, &states),
+            error: states.iter().find_map(|statement| {
+                statement
+                    .error
+                    .as_ref()
+                    .map(|error| redact_secrets(&error.message))
+            }),
+            kind,
+            risk: record_risk(&script),
+        };
+        let _ = self.recorder.record(&record);
+
         let outcome = QueryOutcome::new(
             aggregate.columns,
             aggregate.rows,
@@ -173,7 +203,7 @@ impl ExecuteQueryHandler {
             kind,
         )
         .with_phases(aggregate.phases)
-        .with_duration_ms(u64::try_from(elapsed).unwrap_or(u64::MAX));
+        .with_duration_ms(duration_ms);
 
         let payload = serde_json::to_value(summary_to_dto(&outcome, states)).map_err(|error| {
             DomainError::new(
@@ -233,6 +263,33 @@ impl Handler<ExecuteQuery> for ExecuteQueryHandler {
                 Err(error)
             }
         }
+    }
+}
+
+fn record_state(
+    aggregate: &Aggregate,
+    ctx: &Ctx,
+    states: &[QueryStatementDto],
+) -> QueryRecordState {
+    if aggregate.cancelled || ctx.is_cancelled() {
+        QueryRecordState::Cancelled
+    } else if states
+        .iter()
+        .any(|statement| statement.state == QueryStatementStateDto::Error)
+    {
+        QueryRecordState::Error
+    } else {
+        QueryRecordState::Ok
+    }
+}
+
+fn record_risk(script: &SqlScript) -> QueryRisk {
+    if script.is_destructive() {
+        QueryRisk::Destructive
+    } else if script.is_write() {
+        QueryRisk::Write
+    } else {
+        QueryRisk::Read
     }
 }
 
@@ -480,6 +537,36 @@ mod tests {
     }
 
     #[derive(Default)]
+    struct FakeRecorder {
+        records: Mutex<Vec<QueryRecord>>,
+    }
+
+    impl FakeRecorder {
+        fn records(&self) -> Vec<QueryRecord> {
+            self.records.lock().expect("lock").clone()
+        }
+    }
+
+    impl QueryRecorder for FakeRecorder {
+        fn record(&self, record: &QueryRecord) -> AppResult<()> {
+            self.records.lock().expect("lock").push(record.clone());
+            Ok(())
+        }
+    }
+
+    /// Recorder que falla: la consulta debe seguir funcionando.
+    struct FailingRecorder;
+
+    impl QueryRecorder for FailingRecorder {
+        fn record(&self, _record: &QueryRecord) -> AppResult<()> {
+            Err(DomainError::new(
+                "history.storage",
+                "El historial no está disponible",
+            ))
+        }
+    }
+
+    #[derive(Default)]
     struct RecordingSink {
         events: Mutex<Vec<StreamEvent>>,
     }
@@ -516,6 +603,23 @@ mod tests {
         signer: Arc<FakeSigner>,
         session: Arc<FakeSessionUnlocks>,
     ) -> (ExecuteQueryHandler, Arc<FakeSigner>, Arc<StepClock>) {
+        let (handler, clock) = build_handler(
+            executor,
+            environment,
+            signer.clone(),
+            session,
+            Arc::new(FakeRecorder::default()),
+        );
+        (handler, signer, clock)
+    }
+
+    fn build_handler(
+        executor: Arc<FakeExecutor>,
+        environment: Environment,
+        signer: Arc<FakeSigner>,
+        session: Arc<dyn SessionUnlocks>,
+        recorder: Arc<dyn QueryRecorder>,
+    ) -> (ExecuteQueryHandler, Arc<StepClock>) {
         let repository = Arc::new(FakeRepository::default());
         repository
             .save(&profile(environment))
@@ -526,13 +630,14 @@ mod tests {
             repository,
             Arc::new(FakeSecrets::default()),
             executor,
-            signer.clone(),
+            signer,
             clock.clone(),
             Arc::new(FixedIds("mut-1")),
             session,
+            recorder,
         );
 
-        (handler, signer, clock)
+        (handler, clock)
     }
 
     fn summary(sink: &RecordingSink) -> StreamEvent {
@@ -621,6 +726,7 @@ mod tests {
             Arc::new(StepClock::starting_at(1_000)),
             Arc::new(FixedIds("mut-1")),
             session,
+            Arc::new(FakeRecorder::default()),
         );
         pollster::block_on(
             handler.handle(message("INSERT INTO customers VALUES (1)"), &Ctx::new()),
@@ -991,5 +1097,157 @@ mod tests {
         let events = sink.events.lock().expect("lock").clone();
         assert!(events.iter().all(|event| event.kind != QUERY_STARTED));
         assert!(events.iter().all(|event| event.kind != "query.rows"));
+    }
+
+    #[test]
+    fn f_11_1_a_successful_query_is_recorded_with_redacted_sql() {
+        let executor = Arc::new(FakeExecutor::returning(QueryOutcome::new(
+            Vec::new(),
+            2,
+            None,
+            0,
+            false,
+            StatementKind::Select,
+        )));
+        let recorder = Arc::new(FakeRecorder::default());
+        let (handler, _clock) = build_handler(
+            executor,
+            Environment::Dev,
+            Arc::new(FakeSigner::valid()),
+            Arc::new(FakeSessionUnlocks::default()),
+            recorder.clone(),
+        );
+
+        pollster::block_on(handler.handle(
+            message("SELECT * FROM users WHERE name = 'Ana' AND id = 123456"),
+            &Ctx::new(),
+        ))
+        .expect("consulta");
+
+        let records = recorder.records();
+        assert_eq!(records.len(), 1);
+        let record = &records[0];
+        assert_eq!(record.connection, "conn-1");
+        assert_eq!(
+            record.sql_redacted,
+            "SELECT * FROM users WHERE name = '?' AND id = ?"
+        );
+        assert_eq!(record.started_at.as_unix_millis(), 1_000);
+        assert_eq!(record.rows, 2);
+        assert_eq!(record.state, QueryRecordState::Ok);
+        assert_eq!(record.error, None);
+        assert_eq!(record.kind, StatementKind::Select);
+        assert_eq!(record.risk, QueryRisk::Read);
+        assert!(record.duration_ms > 0);
+    }
+
+    #[test]
+    fn f_11_1_a_failed_statement_is_recorded_as_error() {
+        let executor = Arc::new(FakeExecutor::failing(
+            DomainError::new("pg.unknown_table", "No existe la tabla")
+                .with_detail("table", "customers"),
+        ));
+        let recorder = Arc::new(FakeRecorder::default());
+        let (handler, _clock) = build_handler(
+            executor,
+            Environment::Dev,
+            Arc::new(FakeSigner::valid()),
+            Arc::new(FakeSessionUnlocks::default()),
+            recorder.clone(),
+        );
+
+        pollster::block_on(handler.handle(message("SELECT * FROM customers"), &Ctx::new()))
+            .expect("el resumen conserva el error");
+
+        let records = recorder.records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].state, QueryRecordState::Error);
+        assert_eq!(records[0].error.as_deref(), Some("No existe la tabla"));
+        assert_eq!(records[0].risk, QueryRisk::Read);
+    }
+
+    #[test]
+    fn f_11_3_query_risk_distinguishes_write_and_destructive() {
+        let executor = Arc::new(FakeExecutor::scripted(vec![
+            Ok(QueryOutcome::new(
+                Vec::new(),
+                1,
+                Some(1),
+                0,
+                false,
+                StatementKind::Insert,
+            )),
+            Ok(QueryOutcome::new(
+                Vec::new(),
+                0,
+                Some(1),
+                0,
+                false,
+                StatementKind::Ddl,
+            )),
+        ]));
+        let recorder = Arc::new(FakeRecorder::default());
+        let (handler, _clock) = build_handler(
+            executor,
+            Environment::Dev,
+            Arc::new(FakeSigner::valid()),
+            Arc::new(FakeSessionUnlocks::default()),
+            recorder.clone(),
+        );
+
+        pollster::block_on(
+            handler.handle(message("INSERT INTO customers VALUES (1)"), &Ctx::new()),
+        )
+        .expect("escritura");
+        pollster::block_on(handler.handle(confirmed("DROP TABLE customers", None), &Ctx::new()))
+            .expect("destructiva confirmada");
+
+        let records = recorder.records();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].risk, QueryRisk::Write);
+        assert_eq!(records[0].kind, StatementKind::Insert);
+        assert_eq!(records[1].risk, QueryRisk::Destructive);
+        assert_eq!(records[1].kind, StatementKind::Ddl);
+    }
+
+    #[test]
+    fn f_11_1_validation_failures_are_not_recorded() {
+        let executor = Arc::new(FakeExecutor::returning(outcome(false)));
+        let recorder = Arc::new(FakeRecorder::default());
+        let (handler, _clock) = build_handler(
+            executor,
+            Environment::Dev,
+            Arc::new(FakeSigner::valid()),
+            Arc::new(FakeSessionUnlocks::default()),
+            recorder.clone(),
+        );
+
+        pollster::block_on(handler.handle(message("DROP TABLE customers"), &Ctx::new()))
+            .expect_err("falta confirmación");
+
+        assert!(recorder.records().is_empty());
+    }
+
+    #[test]
+    fn f_11_1_a_recorder_failure_does_not_break_the_query() {
+        let executor = Arc::new(FakeExecutor::returning(outcome(false)));
+        let (handler, _clock) = build_handler(
+            executor,
+            Environment::Dev,
+            Arc::new(FakeSigner::valid()),
+            Arc::new(FakeSessionUnlocks::default()),
+            Arc::new(FailingRecorder),
+        );
+        let sink = Arc::new(RecordingSink::default());
+        let ctx = Ctx::with_sink(sink.clone());
+
+        pollster::block_on(handler.handle(message("SELECT 1"), &ctx)).expect("consulta");
+
+        assert!(sink
+            .events
+            .lock()
+            .expect("lock")
+            .iter()
+            .any(|event| event.kind == QUERY_FINISHED));
     }
 }

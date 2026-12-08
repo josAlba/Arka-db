@@ -17,6 +17,9 @@ use arka_db_contract::connection::{
 };
 use arka_db_contract::driver::ListDrivers;
 use arka_db_contract::health::{ReadHealth, ReadQueryStats};
+use arka_db_contract::history::{
+    ClearHistory, DeleteSavedQuery, ListAudit, ListHistory, ListSavedQueries, SaveQuery,
+};
 use arka_db_contract::map::ServerMapQuery;
 use arka_db_contract::query::{ExecuteQuery, PreviewQuery};
 use arka_db_contract::redis::{ReadRedisKey, RedisScan, RunRedisCommand};
@@ -44,6 +47,11 @@ use arka_db_core::drivers::application::{DriverRegistry, ListDriversHandler};
 use arka_db_core::health::application::{
     HealthReader, QueryStatsReader, ReadHealthHandler, ReadQueryStatsHandler,
 };
+use arka_db_core::history::application::{
+    AuditReader, ClearHistoryHandler, DeleteSavedQueryHandler, HistoryReader, HistoryWriter,
+    ListAuditHandler, ListHistoryHandler, ListSavedQueriesHandler, SaveQueryHandler,
+    SavedQueryReader, SavedQueryWriter,
+};
 use arka_db_core::keyvalue::application::{
     KeyValueReader, ReadRedisKeyHandler, RedisCommandExecutor, RunRedisCommandHandler,
     ScanRedisKeysHandler,
@@ -51,7 +59,7 @@ use arka_db_core::keyvalue::application::{
 use arka_db_core::map::application::ServerMapHandler;
 use arka_db_core::query::{
     ConfirmationSigner, ConnectionReader as QueryConnectionReader, ExecuteQueryHandler,
-    PreviewQueryHandler, QueryExecutor,
+    PreviewQueryHandler, QueryExecutor, QueryRecorder,
 };
 use arka_db_core::schema::application::ReadSchemaGraphHandler;
 use arka_db_core::shared::{AppResult, Bus, Clock, IdGenerator};
@@ -61,8 +69,8 @@ use arka_db_engines::{
     QueryExecutorRouter, RestoreRouter, StaticDriverRegistry,
 };
 use arka_db_infra::{
-    KeyringSecretStore, OpenRouterProvider, SqliteProfileRepository, SqliteSettingsRepository,
-    SystemClock, UuidIdGenerator,
+    KeyringSecretStore, OpenRouterProvider, SqliteHistoryRepository, SqliteProfileRepository,
+    SqliteSettingsRepository, SystemClock, UuidIdGenerator,
 };
 
 use crate::backup_store::InMemoryBackupStore;
@@ -76,11 +84,18 @@ use crate::session_unlocks::InMemorySessionUnlocks;
 pub fn build_bus(store: &Path) -> AppResult<Bus> {
     let mut bus = Bus::new();
 
-    let ids = UuidIdGenerator::new();
+    let ids: Arc<dyn IdGenerator> = Arc::new(UuidIdGenerator::new());
     let instance_id = ids.next_id();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
     // Una sola instancia del repositorio, proyectada a los puertos de lectura y escritura.
     let profile_store = Arc::new(SqliteProfileRepository::open(store)?);
+    let history_store = Arc::new(SqliteHistoryRepository::open(store)?);
+    let history_reader: Arc<dyn HistoryReader> = history_store.clone();
+    let history_writer: Arc<dyn HistoryWriter> = history_store.clone();
+    let saved_reader: Arc<dyn SavedQueryReader> = history_store.clone();
+    let saved_writer: Arc<dyn SavedQueryWriter> = history_store.clone();
+    let audit_reader: Arc<dyn AuditReader> = history_store.clone();
+    let query_recorder: Arc<dyn QueryRecorder> = history_store;
     let repository: Arc<dyn ConnectionRepository> = profile_store.clone();
     let connections_reader: Arc<dyn ConnectionsReader> = profile_store.clone();
     let connections_writer: Arc<dyn ConnectionWriter> = profile_store.clone();
@@ -225,9 +240,20 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
         query_executor,
         signer,
         Arc::clone(&clock),
-        Arc::new(ids),
+        Arc::clone(&ids),
         Arc::clone(&session),
+        query_recorder,
     ))?;
+    bus.register_query::<ListHistory, _>(ListHistoryHandler::new(history_reader))?;
+    bus.register_command::<ClearHistory, _>(ClearHistoryHandler::new(history_writer))?;
+    bus.register_query::<ListSavedQueries, _>(ListSavedQueriesHandler::new(saved_reader))?;
+    bus.register_command::<SaveQuery, _>(SaveQueryHandler::new(
+        Arc::clone(&saved_writer),
+        Arc::clone(&clock),
+        Arc::clone(&ids),
+    ))?;
+    bus.register_command::<DeleteSavedQuery, _>(DeleteSavedQueryHandler::new(saved_writer))?;
+    bus.register_query::<ListAudit, _>(ListAuditHandler::new(audit_reader))?;
     bus.register_command::<StartDump, _>(StartDumpHandler::new(
         Arc::clone(&connections_reader),
         Arc::clone(&secrets_reader),

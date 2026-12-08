@@ -10,5 +10,8 @@ pub use dto::{
     query_started_to_dto, row_batch_to_dto, statement_to_dto, summary_to_dto,
 };
 pub use execute::ExecuteQueryHandler;
-pub use ports::{ConfirmationSigner, ConnectionReader, QueryExecutor};
+pub use ports::{
+    ConfirmationSigner, ConnectionReader, QueryExecutor, QueryRecord, QueryRecordState,
+    QueryRecorder, QueryRisk,
+};
 pub use preview::{PreviewQueryHandler, CONFIRMATION_TTL_MS};

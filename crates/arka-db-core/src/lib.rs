@@ -14,6 +14,7 @@ pub mod catalog;
 pub mod connections;
 pub mod drivers;
 pub mod health;
+pub mod history;
 pub mod keyvalue;
 pub mod map;
 pub mod query;

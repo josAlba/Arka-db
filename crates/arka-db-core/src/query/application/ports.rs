@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::connections::domain::{ConnectionId, ConnectionProfile, ConnectionSecrets};
-use crate::query::domain::{QueryOptions, QueryOutcome, SqlStatement};
-use crate::shared::{AppResult, Ctx};
+use crate::query::domain::{QueryOptions, QueryOutcome, SqlStatement, StatementKind};
+use crate::shared::{AppResult, Ctx, Timestamp};
 
 /// Puerto de ejecución SQL. Cada motor implementa el suyo en `arka-db-engines`.
 ///
@@ -39,4 +39,44 @@ pub trait ConfirmationSigner: Send + Sync {
     /// Un token malformado, caducado o de otro SQL devuelve `Ok(false)`, nunca un error de
     /// infraestructura.
     fn verify(&self, token: &str, connection: &str, sql: &str) -> AppResult<bool>;
+}
+
+/// Estado final de una ejecución registrada (F-11.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum QueryRecordState {
+    Ok,
+    Error,
+    Cancelled,
+}
+
+/// Riesgo de una ejecución para la auditoría (F-11.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum QueryRisk {
+    Read,
+    Write,
+    Destructive,
+}
+
+/// Resumen de una ejecución que el historial y la auditoría deben registrar.
+///
+/// El SQL ya viene redactado: este tipo cruza el puerto y nunca debe contener secretos.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryRecord {
+    pub connection: String,
+    pub sql_redacted: String,
+    pub started_at: Timestamp,
+    pub duration_ms: u64,
+    pub rows: u64,
+    pub state: QueryRecordState,
+    pub error: Option<String>,
+    pub kind: StatementKind,
+    pub risk: QueryRisk,
+}
+
+/// Registro best-effort de una ejecución terminada (F-11.1, F-11.3).
+///
+/// El handler lo invoca **después** de ejecutar. Un fallo al persistir no convierte una consulta
+/// correcta en un error de cara a la UI.
+pub trait QueryRecorder: Send + Sync {
+    fn record(&self, record: &QueryRecord) -> AppResult<()>;
 }
