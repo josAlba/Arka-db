@@ -49,15 +49,6 @@ fn ssh_method(value: &str) -> SshMethod {
     }
 }
 
-pub const ENGINES: [EngineKindDto; 6] = [
-    EngineKindDto::Mysql,
-    EngineKindDto::Mariadb,
-    EngineKindDto::Postgres,
-    EngineKindDto::Sqlite,
-    EngineKindDto::Redis,
-    EngineKindDto::Influxdb,
-];
-
 fn default_port(engine: EngineKindDto) -> u16 {
     match engine {
         EngineKindDto::Postgres => 5432,
@@ -143,8 +134,18 @@ fn optional(value: &str) -> Option<String> {
 
 impl Form {
     pub fn choose(&mut self, engine: EngineKindDto) {
+        self.choose_with_port(engine, None);
+    }
+
+    /// Elige un motor del catálogo y fija el puerto que declara su descriptor.
+    ///
+    /// Un motor de archivo (SQLite) no toca el puerto: el paso de conexión pide una ruta.
+    pub fn choose_with_port(&mut self, engine: EngineKindDto, port: Option<u16>) {
         self.engine = engine;
-        self.port = default_port(engine).to_string();
+        if self.is_file() {
+            return;
+        }
+        self.port = port.unwrap_or_else(|| default_port(engine)).to_string();
     }
 
     /// Producción siempre nace y permanece bloqueada; el desbloqueo es por sesión.
@@ -303,6 +304,19 @@ mod tests {
         assert_eq!(form.port, "6379");
         form.choose(EngineKindDto::Mariadb);
         assert_eq!(form.port, "3306");
+    }
+
+    #[test]
+    fn f_19_4_choosing_a_catalog_driver_uses_its_declared_port() {
+        let mut form = Form::default();
+        form.choose_with_port(EngineKindDto::Influxdb, Some(8086));
+        assert_eq!(form.engine, EngineKindDto::Influxdb);
+        assert_eq!(form.port, "8086");
+
+        // SQLite es un archivo: el puerto deja de tener sentido y no se pisa por accidente.
+        form.choose_with_port(EngineKindDto::Sqlite, None);
+        assert_eq!(form.engine, EngineKindDto::Sqlite);
+        assert_eq!(form.port, "8086");
     }
 
     #[test]

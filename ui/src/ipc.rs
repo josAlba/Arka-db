@@ -6,6 +6,7 @@
 //! `@tauri-apps/api`. Los DTOs son los mismos tipos Rust de `arka-db-contract`.
 
 use arka_db_contract::advisor::{OptimizationReportDto, OptimizeDatabase};
+use arka_db_contract::assistant::{ContextTargetDto, RewriteSql, SqlRewriteSuggestionDto};
 use arka_db_contract::backup::{
     BackupArtifactDto, BackupJobDto, DumpRequestDto, ListBackups, ReadBackupJob, RestoreRequestDto,
     StartDump, StartRestore,
@@ -17,6 +18,7 @@ use arka_db_contract::connection::{
     SetConnectionGroup, SetFavorite, TestConnection, UnlockConnection, UpdateAppearance,
     UpdateConnection,
 };
+use arka_db_contract::driver::{DriverDescriptorDto, ListDrivers};
 use arka_db_contract::health::{
     HealthSnapshotDto, QueryStatOrderDto, QueryStatPageDto, ReadHealth, ReadQueryStats,
 };
@@ -162,6 +164,11 @@ pub async fn list_connections() -> Result<Vec<ConnectionSummaryDto>, IpcError> {
     invoke("dispatch", &request).await
 }
 
+/// Catálogo estático de motores (F-19.1), con estado, transporte y capacidades.
+pub async fn list_drivers() -> Result<Vec<DriverDescriptorDto>, IpcError> {
+    send(ListDrivers).await
+}
+
 pub async fn catalog(connection: String) -> Result<CatalogSnapshotDto, IpcError> {
     let payload = serde_json::to_value(ReadCatalog { connection })
         .map_err(|error| IpcError::new("ipc.encode", error.to_string()))?;
@@ -288,6 +295,31 @@ pub async fn query_stats(
         order,
         limit,
         offset,
+    })
+    .await
+}
+
+/// Pide a la IA una reescritura del SQL actual (F-20). Solo devuelve una propuesta: la UI nunca
+/// la ejecuta ni la aplica sin una acción explícita de la persona.
+pub async fn rewrite_sql(
+    connection: String,
+    database: String,
+    table: Option<String>,
+    current_sql: String,
+    selection: Option<String>,
+    instruction: String,
+    dialect: String,
+) -> Result<SqlRewriteSuggestionDto, IpcError> {
+    send(RewriteSql {
+        target: ContextTargetDto {
+            connection,
+            database,
+            table,
+        },
+        current_sql,
+        selection,
+        instruction,
+        dialect,
     })
     .await
 }

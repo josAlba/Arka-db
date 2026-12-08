@@ -3,13 +3,16 @@
 //! Diálogo de conexión: wizard de cuatro pasos y editor de color e icono.
 
 use arka_db_contract::connection::{EnvironmentDto, Secret, TlsModeDto};
+use arka_db_contract::driver::{DriverDescriptorDto, DriverStatusDto, EngineFamilyDto};
 use leptos::prelude::*;
 
-use super::model::{Form, SshMethod, Step, ENGINES};
+use super::catalog;
+use super::model::{Form, SshMethod, Step};
 use crate::features::icons::{engine, ConnectionIcon, CUSTOM};
 use crate::features::map::{Dialog, Workspace};
 use crate::features::tree::model::display_environment_label;
 use crate::ipc;
+use wasm_bindgen_futures::spawn_local;
 
 const COLORS: [&str; 8] = [
     "#FF7A18", "#E5484D", "#F5A524", "#2FBF71", "#2FBFD1", "#4C8DFF", "#A66BFF", "#D96B9B",
@@ -72,27 +75,349 @@ fn choice<T: Copy + PartialEq + Send + Sync + 'static>(
     }
 }
 
-fn engine_step(form: RwSignal<Form>) -> impl IntoView {
+const STATUS_FILTERS: [(&str, Option<DriverStatusDto>); 4] = [
+    ("Todos", None),
+    ("Disponibles", Some(DriverStatusDto::Available)),
+    ("Beta", Some(DriverStatusDto::Beta)),
+    ("Previstos", Some(DriverStatusDto::Planned)),
+];
+
+fn driver_status_key(status: DriverStatusDto) -> &'static str {
+    match status {
+        DriverStatusDto::Available => "available",
+        DriverStatusDto::Beta => "beta",
+        DriverStatusDto::Planned => "planned",
+    }
+}
+
+/// Icono propio del motor; para los planned sin adaptador, sus iniciales.
+fn driver_icon(driver: &DriverDescriptorDto) -> AnyView {
+    match catalog::engine_for_driver(&driver.id) {
+        Some(kind) => view! { <ConnectionIcon engine_kind=kind size=40 /> }.into_any(),
+        None => view! {
+            <span class="wz-driver__mark" aria-hidden="true">
+                {catalog::initials(&driver.name)}
+            </span>
+        }
+        .into_any(),
+    }
+}
+
+fn driver_card(
+    form: RwSignal<Form>,
+    inspected: RwSignal<Option<String>>,
+    choose: impl Fn(DriverDescriptorDto) + Copy + 'static,
+    driver: DriverDescriptorDto,
+) -> impl IntoView {
+    let id = driver.id.clone();
+    let selected_class = {
+        let id = id.clone();
+        move || catalog::driver_for_engine(form.with(|form| form.engine)) == id.as_str()
+    };
+    let selected_aria = {
+        let id = id.clone();
+        move || catalog::driver_for_engine(form.with(|form| form.engine)) == id.as_str()
+    };
+    let is_inspected = {
+        let id = id.clone();
+        move || inspected.get().as_deref() == Some(id.as_str())
+    };
+    let selectable = catalog::is_selectable(driver.status);
+    let planned = driver.status == DriverStatusDto::Planned;
+    let status_key = driver_status_key(driver.status);
+    let status = catalog::status_label(driver.status);
+    let name = driver.name.clone();
+    let family = catalog::family_label(driver.family);
+    let protocol = driver.protocol.clone();
+    let transports = if driver.transports.is_empty() {
+        "sin transporte declarado".to_owned()
+    } else {
+        driver.transports.join(", ")
+    };
+    let version = driver
+        .min_version
+        .clone()
+        .map(|version| format!("v{version} o superior"))
+        .unwrap_or_else(|| "versión sin declarar".to_owned());
+    let clickable = driver.clone();
+
     view! {
-        <div class="wz-engines">
-            {ENGINES
-                .into_iter()
-                .map(|kind| {
-                    let on = move || form.with(|form| form.engine == kind);
-                    view! {
-                        <button
-                            type="button"
-                            class="wz-engine"
-                            class:is-on=on
-                            aria-pressed=move || on().to_string()
-                            on:click=move |_| form.update(|form| form.choose(kind))
-                        >
-                            <ConnectionIcon engine_kind=kind size=44 />
-                            <span>{engine(kind).1}</span>
-                        </button>
-                    }
+        <button
+            type="button"
+            class="wz-driver"
+            class:is-on=selected_class
+            class:is-inspected=is_inspected
+            class:is-planned=planned
+            aria-pressed=move || selected_aria().to_string()
+            aria-disabled=move || planned.to_string()
+            title=if selectable {
+                "Elegir este motor"
+            } else {
+                "Previsto: aún no se puede conectar"
+            }
+            on:click=move |_| choose(clickable.clone())
+        >
+            <span class="wz-driver__icon">{driver_icon(&driver)}</span>
+            <span class="wz-driver__main">
+                <span class="wz-driver__title">
+                    <strong>{name}</strong>
+                    <span class=format!("wz-driver__status wz-driver__status--{status_key}")>
+                        {status}
+                    </span>
+                </span>
+                <span class="wz-driver__meta">{format!("{family} · {protocol}")}</span>
+                <span class="wz-driver__meta">{format!("Transporte: {transports}")}</span>
+                <span class="wz-driver__meta">"Requiere "{version}</span>
+                {planned.then(|| view! {
+                    <span class="wz-driver__roadmap">
+                        <span aria-hidden="true">"◇ "</span>
+                        "Hoja de ruta · aún no conectable"
+                    </span>
+                })}
+            </span>
+        </button>
+    }
+}
+
+fn driver_detail(driver: DriverDescriptorDto) -> impl IntoView {
+    let status_key = driver_status_key(driver.status);
+    let status = catalog::status_label(driver.status);
+    let family = catalog::family_label(driver.family);
+    let protocol = driver.protocol.clone();
+    let port = driver
+        .default_port
+        .map(|port| port.to_string())
+        .unwrap_or_else(|| "No usa puerto".to_owned());
+    let version = driver
+        .min_version
+        .clone()
+        .unwrap_or_else(|| "Sin declarar".to_owned());
+    let transports = if driver.transports.is_empty() {
+        "Sin declarar".to_owned()
+    } else {
+        driver.transports.join(", ")
+    };
+    let auth = if driver.auth.is_empty() {
+        "Sin declarar".to_owned()
+    } else {
+        driver.auth.join(", ")
+    };
+    let capabilities = driver.capabilities;
+    let selectable = catalog::is_selectable(driver.status);
+    let name = driver.name.clone();
+
+    view! {
+        <aside class="wz-driver-detail" aria-label="Ficha del motor">
+            <div class="wz-driver-detail__head">
+                {driver_icon(&driver)}
+                <div class="wz-driver-detail__title">
+                    <strong>{name}</strong>
+                    <span class=format!("wz-driver__status wz-driver__status--{status_key}")>
+                        {status}
+                    </span>
+                    <p class="wz-hint">{format!("{family} · {protocol}")}</p>
+                </div>
+            </div>
+            <dl class="wz-driver-facts">
+                <div><dt>"Puerto"</dt><dd>{port}</dd></div>
+                <div><dt>"Versión mínima"</dt><dd>{version}</dd></div>
+                <div><dt>"Transporte"</dt><dd>{transports}</dd></div>
+                <div><dt>"Autenticación"</dt><dd>{auth}</dd></div>
+            </dl>
+            <ul class="wz-caps" aria-label="Capacidades declaradas">
+                {catalog::CAPABILITY_MATRIX
+                    .iter()
+                    .map(|(label, supported)| {
+                        let on = supported(capabilities);
+                        view! {
+                            <li class=if on { "wz-cap is-on" } else { "wz-cap is-off" }>
+                                <span class="wz-cap__dot" aria-hidden="true">
+                                    {if on { "✓" } else { "—" }}
+                                </span>
+                                <span>{*label}</span>
+                                <span class="wz-cap__state">{if on { "Sí" } else { "No" }}</span>
+                            </li>
+                        }
+                    })
+                    .collect_view()}
+            </ul>
+            {(!selectable).then(|| view! {
+                <p class="wz-hint wz-hint--warn">
+                    "Previsto: aparece en la hoja de ruta, pero aún no se puede elegir para una conexión."
+                </p>
+            })}
+        </aside>
+    }
+}
+
+#[component]
+fn EngineCatalogStep(form: RwSignal<Form>) -> impl IntoView {
+    let drivers = RwSignal::new(None::<Vec<DriverDescriptorDto>>);
+    let loading = RwSignal::new(true);
+    let load_error = RwSignal::new(None::<String>);
+    let query = RwSignal::new(String::new());
+    let family = RwSignal::new(None::<EngineFamilyDto>);
+    let status = RwSignal::new(None::<DriverStatusDto>);
+    let inspected = RwSignal::new(None::<String>);
+    let reload = RwSignal::new(0_u64);
+
+    // Al abrir el paso Motor se pide el catálogo estático al motor. Sin Tauri se muestra el
+    // aviso y se puede reintentar al volver a la app.
+    Effect::new(move |_| {
+        let _ = reload.get();
+        loading.set(true);
+        load_error.set(None);
+        if !ipc::is_tauri() {
+            loading.set(false);
+            load_error.set(Some(
+                "El catálogo solo está disponible dentro de la app Tauri.".to_owned(),
+            ));
+            return;
+        }
+        spawn_local(async move {
+            match ipc::list_drivers().await {
+                Ok(list) => {
+                    drivers.set(Some(list));
+                    loading.set(false);
+                }
+                Err(error) => {
+                    loading.set(false);
+                    load_error.set(Some(error.message().to_owned()));
+                }
+            }
+        });
+    });
+
+    let visible = Memo::new(move |_| {
+        let needle = query.get();
+        let family = family.get();
+        let status = status.get();
+        drivers.with(|drivers| {
+            drivers
+                .as_ref()
+                .map(|drivers| {
+                    catalog::visible(drivers, &needle, family, status)
+                        .into_iter()
+                        .cloned()
+                        .collect::<Vec<_>>()
                 })
-                .collect_view()}
+                .unwrap_or_default()
+        })
+    });
+
+    let detail = Memo::new(move |_| {
+        let id = inspected.get().unwrap_or_else(|| {
+            catalog::driver_for_engine(form.with(|form| form.engine)).to_owned()
+        });
+        drivers.with(|drivers| {
+            drivers
+                .as_ref()?
+                .iter()
+                .find(|driver| driver.id == id)
+                .cloned()
+        })
+    });
+
+    let choose = move |driver: DriverDescriptorDto| {
+        inspected.set(Some(driver.id.clone()));
+        if !catalog::is_selectable(driver.status) {
+            return;
+        }
+        if let Some(kind) = catalog::engine_for_driver(&driver.id) {
+            form.update(|form| form.choose_with_port(kind, driver.default_port));
+        }
+    };
+
+    let retry = move |_| reload.update(|sequence| *sequence = sequence.wrapping_add(1));
+
+    view! {
+        <div class="wz-catalog">
+            <div class="wz-catalog__filters">
+                <input
+                    class="field wz-catalog__search"
+                    type="search"
+                    placeholder="Buscar por nombre o protocolo"
+                    aria-label="Buscar motor"
+                    prop:value=move || query.get()
+                    on:input=move |event| query.set(event_target_value(&event))
+                />
+                <select
+                    class="field wz-catalog__family"
+                    aria-label="Filtrar por familia"
+                    prop:value=move || {
+                        family
+                            .get()
+                            .map(catalog::family_key)
+                            .unwrap_or_default()
+                    }
+                    on:change=move |event| {
+                        family.set(catalog::family_from_key(&event_target_value(&event)));
+                    }
+                >
+                    <option value="">"Todas las familias"</option>
+                    {catalog::FAMILIES
+                        .iter()
+                        .map(|family| {
+                            view! {
+                                <option value=catalog::family_key(*family)>
+                                    {catalog::family_label(*family)}
+                                </option>
+                            }
+                        })
+                        .collect_view()}
+                </select>
+                <div class="wz-status-filter" role="group" aria-label="Filtrar por estado">
+                    {STATUS_FILTERS
+                        .iter()
+                        .map(|(label, value)| {
+                            let value = *value;
+                            let on = move || status.get() == value;
+                            view! {
+                                <button
+                                    type="button"
+                                    class="wz-status-filter__item"
+                                    class:is-on=on
+                                    aria-pressed=move || on().to_string()
+                                    on:click=move |_| status.set(value)
+                                >
+                                    {*label}
+                                </button>
+                            }
+                        })
+                        .collect_view()}
+                </div>
+            </div>
+
+            <Show when=move || loading.get()>
+                <p class="wz-status" role="status">"Cargando catálogo de motores…"</p>
+            </Show>
+            {move || load_error.get().map(|message| view! {
+                <div class="wz-status wz-status--bad" role="alert">
+                    <span>{message}</span>
+                    <button type="button" class="button button--ghost" on:click=retry>
+                        "Reintentar"
+                    </button>
+                </div>
+            })}
+
+            <div class="wz-driver-grid" role="group" aria-label="Catálogo de motores">
+                {move || visible.get().into_iter().map(|driver| driver_card(
+                    form,
+                    inspected,
+                    choose,
+                    driver,
+                )).collect_view()}
+            </div>
+
+            <Show when=move || {
+                !loading.get()
+                    && load_error.get().is_none()
+                    && visible.get().is_empty()
+            }>
+                <p class="wz-hint">"Ningún motor coincide con la búsqueda o los filtros."</p>
+            </Show>
+
+            {move || detail.get().map(driver_detail)}
         </div>
     }
 }
@@ -558,7 +883,7 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
             </header>
             <div class="wz-body">
                 {move || match step.get() {
-                    Step::Engine => engine_step(form).into_any(),
+                    Step::Engine => view! { <EngineCatalogStep form=form /> }.into_any(),
                     Step::Server => server_step(form),
                     Step::Look => look_step(form).into_any(),
                     Step::Summary => summary_step(form).into_any(),

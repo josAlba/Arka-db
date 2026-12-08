@@ -69,6 +69,18 @@ impl SqlDialect {
         }
     }
 
+    /// Nombre que viaja al prompt de reescritura de la IA (`postgresql`, `mysql`…).
+    pub fn rewrite_name(self) -> &'static str {
+        match self {
+            Self::Postgres => "postgresql",
+            Self::MySql => "mysql",
+            Self::MariaDb => "mariadb",
+            Self::Sqlite => "sqlite",
+            Self::Redis => "redis",
+            Self::Generic => "sql",
+        }
+    }
+
     /// Vuelve a un dialecto desde su clave, sin fallar: lo desconocido es `Generic`.
     pub fn from_key(key: &str) -> Self {
         match key.to_ascii_lowercase().as_str() {

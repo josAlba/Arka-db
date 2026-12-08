@@ -47,6 +47,9 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
 - Dumps y restauración: crear copia (ámbito/contenido/formato), polling de job, checksum, historial y restauración con confirmación tipada; errores `tool-missing` honestos.
 - Catálogo de 25 motores con estado/familia/protocolo/capacidades (6 disponibles/beta; el resto planificado, no seleccionable).
 
+- Caja de IA en el editor: reescribe SQL con diff, explicación y avisos; aplicar no ejecuta y se puede deshacer.
+- Catálogo visual de motores en el wizard con búsqueda/filtros, capacidades y planned no seleccionables.
+
 ### Performance
 - Sesiones/pool reutilizables por conexión (PG con gate para cancelación segura, MySQL Pool, SQLite local).
   `Connect` reutilizada ~0 ms; 10k filas en 104–292 ms según motor; cancelación 157–310 ms.

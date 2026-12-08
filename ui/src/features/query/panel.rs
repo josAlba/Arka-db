@@ -5,6 +5,7 @@
 //! Todo el estado del panel vive aquí; la ejecución real la hace el motor por `dispatch_stream`
 //! y los `RowBatch` se pintan sin esperar al resumen final.
 
+use arka_db_contract::assistant::SqlRewriteSuggestionDto;
 use arka_db_contract::catalog::DatabaseDto;
 use arka_db_contract::query::{
     CellValueDto, ColumnMetaDto, QueryConfirmationDto, QueryPhaseDto, QueryPreviewDto,
@@ -15,6 +16,7 @@ use arka_db_contract::{ErrorDto, StreamEvent};
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
+use super::ai::{apply_rewrite, diff_lines, summarize, AiIssue, AppliedChange, ApplyTarget};
 use super::editor::{EditorState, SqlDialect, SqlEditor};
 use super::export::{download, export_rows, results_filename, ExportFormat};
 use super::model::{
@@ -25,6 +27,7 @@ use super::model::{
 };
 use super::timeline::{apply_phase, fail_running, finalize, PhaseView, QueryTimeline};
 use crate::features::map::Workspace;
+use crate::features::settings::{Shell, Tab};
 use crate::ipc;
 
 /// Estado reactivo del panel. Es `Copy` porque solo contiene signals.
@@ -70,6 +73,18 @@ struct QueryState {
     pending_connection: RwSignal<Option<String>>,
     /// Secuencia de previews para descartar respuestas de peticiones ya abandonadas.
     preview_seq: RwSignal<u64>,
+    /// Caja de IA (F-20): plegada, instrucción, carga, error, propuesta y diff base.
+    ai_open: RwSignal<bool>,
+    ai_instruction: RwSignal<String>,
+    ai_busy: RwSignal<bool>,
+    ai_error: RwSignal<Option<AiIssue>>,
+    ai_suggestion: RwSignal<Option<SqlRewriteSuggestionDto>>,
+    /// SQL exacto que se envió; el diff se calcula contra él, no contra ediciones posteriores.
+    ai_base_sql: RwSignal<Option<String>>,
+    /// Secuencia de peticiones de IA; una respuesta vieja no pisa a la nueva.
+    ai_seq: RwSignal<u64>,
+    /// Último cambio aplicado al editor para ofrecer «Deshacer» una vez.
+    ai_applied: RwSignal<Option<AppliedChange>>,
     /// Fases de la línea de tiempo (F-07.7), en orden canónico.
     phases: RwSignal<Vec<PhaseView>>,
     /// Preferencia local de plegado; se abre al iniciar cada consulta.
@@ -113,6 +128,14 @@ impl QueryState {
             pending_offset_utf16: RwSignal::new(0),
             pending_connection: RwSignal::new(None),
             preview_seq: RwSignal::new(0),
+            ai_open: RwSignal::new(false),
+            ai_instruction: RwSignal::new(String::new()),
+            ai_busy: RwSignal::new(false),
+            ai_error: RwSignal::new(None),
+            ai_suggestion: RwSignal::new(None),
+            ai_base_sql: RwSignal::new(None),
+            ai_seq: RwSignal::new(0),
+            ai_applied: RwSignal::new(None),
             phases: RwSignal::new(Vec::new()),
             timeline_open: RwSignal::new(true),
             catalog_dirty: RwSignal::new(None),
@@ -485,6 +508,117 @@ impl QueryState {
         self.typed_confirmation.set(String::new());
         self.preview_seq
             .update(|sequence| *sequence = sequence.wrapping_add(1));
+    }
+
+    /// Pide a la IA una propuesta de reescritura (F-20). No ejecuta nada.
+    fn request_ai(
+        self,
+        connection: String,
+        database: String,
+        table: Option<String>,
+        dialect: String,
+    ) {
+        let instruction = self.ai_instruction.get_untracked().trim().to_owned();
+        let sql = self.sql.get_untracked();
+        if instruction.is_empty() || sql.trim().is_empty() || self.ai_busy.get_untracked() {
+            return;
+        }
+        if !ipc::is_tauri() {
+            self.ai_error.set(Some(AiIssue::Failed(
+                "La IA solo está disponible dentro de la app Tauri.".to_owned(),
+            )));
+            return;
+        }
+
+        let selection = self
+            .has_selection
+            .get_untracked()
+            .then(|| self.selection.get_untracked())
+            .filter(|selection| !selection.trim().is_empty());
+        let sequence = self.ai_seq.get_untracked().wrapping_add(1);
+        self.ai_seq.set(sequence);
+        self.ai_busy.set(true);
+        self.ai_error.set(None);
+        self.ai_suggestion.set(None);
+        self.ai_base_sql.set(Some(sql.clone()));
+
+        spawn_local(async move {
+            let result = ipc::rewrite_sql(
+                connection,
+                database,
+                table,
+                sql,
+                selection,
+                instruction,
+                dialect,
+            )
+            .await;
+            // Una petición descartada no pisa el estado actual.
+            if self.ai_seq.get_untracked() != sequence {
+                return;
+            }
+            self.ai_busy.set(false);
+            match result {
+                Ok(suggestion) => self.ai_suggestion.set(Some(suggestion)),
+                Err(error) => {
+                    self.ai_error
+                        .set(Some(AiIssue::from_error(error.code(), error.message())));
+                    self.ai_base_sql.set(None);
+                }
+            }
+        });
+    }
+
+    /// Descarta la petición o la propuesta visible. La consulta IPC ya lanzada no se puede
+    /// abortar, pero su respuesta se ignora al volver la secuencia.
+    fn discard_ai(self) {
+        self.ai_seq
+            .update(|sequence| *sequence = sequence.wrapping_add(1));
+        self.ai_busy.set(false);
+        self.ai_error.set(None);
+        self.ai_suggestion.set(None);
+        self.ai_base_sql.set(None);
+    }
+
+    /// Aplica la propuesta al editor (nunca la ejecuta) y guarda el texto anterior.
+    fn apply_ai(self, target: ApplyTarget) {
+        let Some(suggestion) = self.ai_suggestion.get_untracked() else {
+            return;
+        };
+        if target == ApplyTarget::Selection && !self.has_selection.get_untracked() {
+            return;
+        }
+        let sql = self.sql.get_untracked();
+        let selection = self.selection.get_untracked();
+        let start = self.selection_start.get_untracked();
+        let Some(change) = apply_rewrite(&sql, start, &selection, &suggestion.sql, target) else {
+            return;
+        };
+
+        self.ai_applied.set(Some(change.clone()));
+        self.sql.set(change.sql);
+        self.selection.set(String::new());
+        self.has_selection.set(false);
+        self.selection_start.set(0);
+        self.ai_suggestion.set(None);
+        self.ai_error.set(None);
+        self.ai_base_sql.set(None);
+    }
+
+    /// Deshace el último cambio aplicado, solo si el editor no se ha tocado desde entonces.
+    fn undo_ai(self) {
+        let Some(applied) = self.ai_applied.get_untracked() else {
+            return;
+        };
+        let Some(previous) = applied.undo(&self.sql.get_untracked()) else {
+            self.ai_applied.set(None);
+            return;
+        };
+        self.sql.set(previous);
+        self.ai_applied.set(None);
+        self.selection.set(String::new());
+        self.has_selection.set(false);
+        self.selection_start.set(0);
     }
 
     fn clear(self) {
@@ -896,6 +1030,59 @@ pub fn QueryPanel() -> impl IntoView {
     let close_export = window_event_listener(leptos::ev::click, move |_| export_open.set(false));
     on_cleanup(move || close_export.remove());
 
+    // IA inline (F-20): solo propone; aplicar escribe en el editor y ejecutar sigue usando el
+    // flujo de vista previa y confirmación firmada.
+    let shell = expect_context::<Shell>();
+    let ai_target = move || {
+        workspace.open.get_untracked().map(|db| {
+            let table = workspace
+                .selected
+                .get_untracked()
+                .filter(|table| table.db == db)
+                .map(|table| table.table);
+            (db.connection, db.database, table)
+        })
+    };
+    let submit_ai = move || {
+        let Some((connection, database, table)) = ai_target() else {
+            state.ai_error.set(Some(AiIssue::Failed(
+                "Abre una base de datos para pedir una reescritura.".to_owned(),
+            )));
+            return;
+        };
+        state.request_ai(
+            connection,
+            database,
+            table,
+            dialect.get_untracked().rewrite_name().to_owned(),
+        );
+    };
+    let run_quick_ai = move |instruction: &'static str| {
+        state.ai_instruction.set(instruction.to_owned());
+        submit_ai();
+    };
+    let ai_changed = Memo::new(move |_| {
+        state.ai_suggestion.with(|suggestion| {
+            suggestion.as_ref().is_some_and(|suggestion| {
+                state
+                    .ai_base_sql
+                    .with(|base| base.as_deref() != Some(suggestion.sql.as_str()))
+            })
+        })
+    });
+    let ai_can_undo = Signal::derive(move || {
+        state.ai_applied.with(|applied| {
+            applied
+                .as_ref()
+                .is_some_and(|applied| applied.undo(&state.sql.get()).is_some())
+        })
+    });
+    let copy_ai = move |text: String| {
+        if let Some(window) = web_sys::window() {
+            let _ = window.navigator().clipboard().write_text(&text);
+        }
+    };
+
     // El botón de confirmación solo se habilita con token vigente y, en producción, nombre exacto.
     let preview_ready = move || {
         let Some(preview) = state.preview.get() else {
@@ -1005,6 +1192,298 @@ pub fn QueryPanel() -> impl IntoView {
                     })
                 />
             </div>
+
+            <section class="query-ai" aria-label="Asistente IA para reescribir la consulta">
+                <button
+                    type="button"
+                    class="query-ai__toggle"
+                    aria-expanded=move || state.ai_open.get().to_string()
+                    aria-controls="query-ai-body"
+                    on:click=move |_| state.ai_open.update(|open| *open = !*open)
+                >
+                    <span class="query-ai__spark" aria-hidden="true">"✦"</span>
+                    <span class="query-ai__label">"IA"</span>
+                    <span class="query-ai__toggle-hint">"Reescribir con una instrucción"</span>
+                    <span class="query-ai__chevron" aria-hidden="true">
+                        {move || if state.ai_open.get() { "▾" } else { "▸" }}
+                    </span>
+                </button>
+
+                <Show when=move || state.ai_open.get()>
+                    <div id="query-ai-body" class="query-ai__body">
+                        <div class="query-ai__quick" role="group" aria-label="Acciones rápidas de IA">
+                            <button
+                                type="button"
+                                class="query-ai__quick-item"
+                                disabled=move || {
+                                    state.ai_busy.get()
+                                        || state.sql.with(|sql| sql.trim().is_empty())
+                                }
+                                on:click=move |_| run_quick_ai("Explica qué hace esta consulta y señala sus riesgos.")
+                            >
+                                "Explicar"
+                            </button>
+                            <button
+                                type="button"
+                                class="query-ai__quick-item"
+                                disabled=move || {
+                                    state.ai_busy.get()
+                                        || state.sql.with(|sql| sql.trim().is_empty())
+                                }
+                                on:click=move |_| run_quick_ai("Optimiza esta consulta sin cambiar su resultado.")
+                            >
+                                "Optimizar"
+                            </button>
+                            <button
+                                type="button"
+                                class="query-ai__quick-item"
+                                disabled=move || {
+                                    state.ai_busy.get()
+                                        || state.sql.with(|sql| sql.trim().is_empty())
+                                }
+                                on:click=move |_| run_quick_ai("Añade un filtro conservador a esta consulta.")
+                            >
+                                "Añadir filtro"
+                            </button>
+                            <button
+                                type="button"
+                                class="query-ai__quick-item"
+                                disabled=move || {
+                                    state.ai_busy.get()
+                                        || state.sql.with(|sql| sql.trim().is_empty())
+                                }
+                                on:click=move |_| run_quick_ai("Formatea esta consulta sin cambiar su semántica.")
+                            >
+                                "Formatear"
+                            </button>
+                        </div>
+
+                        <div class="query-ai__composer">
+                            <input
+                                class="field"
+                                type="text"
+                                aria-label="Instrucción para la IA"
+                                placeholder="p. ej. añade un filtro por fecha"
+                                autocomplete="off"
+                                spellcheck="false"
+                                prop:value=move || state.ai_instruction.get()
+                                on:input=move |event| {
+                                    state.ai_instruction.set(event_target_value(&event))
+                                }
+                                on:keydown=move |event| {
+                                    if event.key() == "Enter" {
+                                        event.prevent_default();
+                                        submit_ai();
+                                    }
+                                }
+                            />
+                            <button
+                                type="button"
+                                class="button button--primary"
+                                disabled=move || {
+                                    state.ai_busy.get()
+                                        || state.ai_instruction.with(|instruction| instruction.trim().is_empty())
+                                        || state.sql.with(|sql| sql.trim().is_empty())
+                                }
+                                on:click=move |_| submit_ai()
+                            >
+                                {move || if state.ai_busy.get() {
+                                    "Generando…"
+                                } else {
+                                    "Generar"
+                                }}
+                            </button>
+                        </div>
+
+                        <Show when=move || {
+                            state.has_selection.get()
+                                && !state.selection.with(|selection| selection.trim().is_empty())
+                        }>
+                            <p class="query-ai__hint">
+                                "Se enviará el SQL completo y la selección como foco del cambio."
+                            </p>
+                        </Show>
+
+                        <Show when=move || state.sql.with(|sql| sql.trim().is_empty())>
+                            <p class="query-ai__hint">
+                                "Escribe una consulta antes de pedir una reescritura."
+                            </p>
+                        </Show>
+
+                        <Show when=move || state.ai_busy.get()>
+                            <div class="query-ai__busy" role="status">
+                                <span class="query-ai__spinner" aria-hidden="true"></span>
+                                <span>"Generando propuesta…"</span>
+                                <button
+                                    type="button"
+                                    class="button button--ghost"
+                                    on:click=move |_| state.discard_ai()
+                                >
+                                    "Descartar"
+                                </button>
+                            </div>
+                        </Show>
+
+                        {move || state.ai_error.get().map(|issue| match issue {
+                            AiIssue::NotConfigured => view! {
+                                <p class="query-ai__error" role="alert">
+                                    <span aria-hidden="true">"⚠"</span>
+                                    <span>
+                                        "La IA no está configurada. "
+                                        <button
+                                            type="button"
+                                            class="link-button"
+                                            on:click=move |_| {
+                                                shell.dialog.set(Some(Tab::Assistant))
+                                            }
+                                        >
+                                            "Configuración › Asistente IA"
+                                        </button>
+                                    </span>
+                                </p>
+                            }
+                            .into_any(),
+                            AiIssue::Failed(message) => view! {
+                                <p class="query-ai__error" role="alert">
+                                    <span aria-hidden="true">"⚠"</span>
+                                    <span>{message}</span>
+                                </p>
+                            }
+                            .into_any(),
+                        })}
+
+                        {move || state.ai_suggestion.get().map(|suggestion| {
+                            let summary = summarize(&suggestion);
+                            let diff = state.ai_base_sql.with(|base| {
+                                base.as_deref()
+                                    .map(|base| diff_lines(base, &suggestion.sql))
+                                    .unwrap_or_default()
+                            });
+                            let changed = ai_changed.get();
+                            let copy_sql = suggestion.sql.clone();
+                            let explanation = suggestion.explanation.clone();
+
+                            view! {
+                                <div class="query-ai__result">
+                                    <div class="query-ai__result-head">
+                                        <strong>"Propuesta"</strong>
+                                        {summary.estimated_tokens.map(|tokens| view! {
+                                            <span class="query-ai__tokens">
+                                                {format!("~{tokens} tokens de prompt")}
+                                            </span>
+                                        })}
+                                    </div>
+                                    <p class="query-ai__explanation">{explanation}</p>
+
+                                    {summary.destructive_notice.map(|notice| view! {
+                                        <p class="query-ai__danger" role="alert">
+                                            <span aria-hidden="true">"⚠"</span>
+                                            <span>{notice}</span>
+                                        </p>
+                                    })}
+
+                                    {(!summary.warnings.is_empty()).then(|| view! {
+                                        <ul class="query-ai__warnings" aria-label="Avisos de la propuesta">
+                                            {summary.warnings.iter().map(|warning| view! {
+                                                <li>
+                                                    <span aria-hidden="true">"•"</span>
+                                                    <span>{warning.clone()}</span>
+                                                </li>
+                                            }).collect_view()}
+                                        </ul>
+                                    })}
+
+                                    <div class="query-ai__diff-wrap">
+                                        <p class="query-ai__diff-title">
+                                            "Diff del SQL actual a la propuesta"
+                                        </p>
+                                        <ol class="query-ai__diff" aria-label="Diferencias propuestas">
+                                            {diff.into_iter().map(|line| {
+                                                let class = format!(
+                                                    "query-ai__diff-line query-ai__diff-line--{}",
+                                                    line.class(),
+                                                );
+                                                let label = format!("{}: {}", line.label(), line.text());
+                                                view! {
+                                                    <li class=class aria-label=label>
+                                                        <span class="query-ai__diff-sign" aria-hidden="true">
+                                                            {line.sign()}
+                                                        </span>
+                                                        <code class="query-ai__diff-text">
+                                                            {line.text().to_owned()}
+                                                        </code>
+                                                    </li>
+                                                }
+                                            }).collect_view()}
+                                        </ol>
+                                    </div>
+
+                                    {(!changed).then(|| view! {
+                                        <p class="query-ai__hint">
+                                            "La propuesta no cambia el SQL actual."
+                                        </p>
+                                    })}
+
+                                    <div class="query-ai__actions">
+                                        <button
+                                            type="button"
+                                            class="button button--primary"
+                                            disabled=move || !ai_changed.get() || state.running.get()
+                                            on:click=move |_| state.apply_ai(ApplyTarget::Editor)
+                                        >
+                                            "Aplicar al editor"
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="button"
+                                            disabled=move || {
+                                                !ai_changed.get()
+                                                    || !state.has_selection.get()
+                                                    || state.running.get()
+                                            }
+                                            on:click=move |_| state.apply_ai(ApplyTarget::Selection)
+                                        >
+                                            "Reemplazar selección"
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="button"
+                                            on:click=move |_| copy_ai(copy_sql.clone())
+                                        >
+                                            "Copiar"
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="button button--ghost"
+                                            on:click=move |_| state.discard_ai()
+                                        >
+                                            "Descartar"
+                                        </button>
+                                        <span class="query-ai__note">
+                                            "Aplicar solo cambia el editor; la ejecución pedirá la confirmación de siempre."
+                                        </span>
+                                    </div>
+                                </div>
+                            }
+                        })}
+
+                        <Show when=move || ai_can_undo.get()>
+                            <p class="query-ai__undo" role="status">
+                                <span aria-hidden="true">"↶"</span>
+                                <span>"Cambios aplicados al editor."</span>
+                                <button
+                                    type="button"
+                                    class="button button--ghost"
+                                    disabled=move || state.running.get()
+                                    on:click=move |_| state.undo_ai()
+                                >
+                                    "Deshacer"
+                                </button>
+                            </p>
+                        </Show>
+                    </div>
+                </Show>
+            </section>
 
             <div class="query-panel__toolbar">
                 <button
