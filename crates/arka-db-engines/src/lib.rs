@@ -15,6 +15,8 @@ use arka_db_core::query::{
 };
 use arka_db_core::shared::{AppResult, Ctx, DomainError};
 
+mod backup;
+mod backup_router;
 mod catalog_router;
 mod health_router;
 mod health_util;
@@ -28,6 +30,8 @@ mod session_cache;
 pub mod sqlite;
 pub mod tunnel;
 
+pub use backup::{BackupSettings, MySqlBackup, PostgresBackup, SqliteBackup};
+pub use backup_router::{DumpRouter, RestoreRouter};
 pub use catalog_router::CatalogReaderRouter;
 pub use health_router::{HealthReaderRouter, HealthRouter, QueryStatsReaderRouter};
 pub use influxdb::InfluxDbCatalogReader;

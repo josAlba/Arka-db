@@ -8,6 +8,7 @@ use arka_db_contract::assistant::{
     AskAssistant, ForgetApiKey, GetSettings, ListModels, PreviewContext, SaveAiSettings,
     SaveProfile,
 };
+use arka_db_contract::backup::{ListBackups, ReadBackupJob, StartDump, StartRestore};
 use arka_db_contract::catalog::{ReadCatalog, RefreshCatalog};
 use arka_db_contract::connection::{
     CreateConnection, CreateSqliteConnection, DeleteConnection, DuplicateConnection,
@@ -24,6 +25,10 @@ use arka_db_core::assistant::application::{
     AiProvider, ApiKeyReader, ApiKeyWriter, AskAssistantHandler, ForgetApiKeyHandler,
     GetSettingsHandler, ListModelsHandler, PreviewContextHandler, SaveAiSettingsHandler,
     SaveProfileHandler, SchemaSource, SettingsReader, SettingsRepository,
+};
+use arka_db_core::backup::application::{
+    BackupHistory, BackupJobStore, BackupRunner, ListBackupsHandler, ReadBackupJobHandler,
+    RestoreRunner, StartDumpHandler, StartRestoreHandler,
 };
 use arka_db_core::catalog::application::{CatalogReader, ReadCatalogHandler};
 use arka_db_core::connections::application::{
@@ -49,12 +54,16 @@ use arka_db_core::query::{
 use arka_db_core::schema::application::ReadSchemaGraphHandler;
 use arka_db_core::shared::{AppResult, Bus, Clock, IdGenerator};
 use arka_db_core::system::{PingHandler, PingQuery};
-use arka_db_engines::{CatalogReaderRouter, HealthRouter, KeyValueRouter, QueryExecutorRouter};
+use arka_db_engines::{
+    BackupSettings, CatalogReaderRouter, DumpRouter, HealthRouter, KeyValueRouter,
+    QueryExecutorRouter, RestoreRouter,
+};
 use arka_db_infra::{
     KeyringSecretStore, OpenRouterProvider, SqliteProfileRepository, SqliteSettingsRepository,
     SystemClock, UuidIdGenerator,
 };
 
+use crate::backup_store::InMemoryBackupStore;
 use crate::confirmation::{HmacConfirmationSigner, RepositoryConnectionReader};
 use crate::session_unlocks::InMemorySessionUnlocks;
 
@@ -93,6 +102,20 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
     let secrets_writer: Arc<dyn SecretWriter> = secrets_store.clone();
     let session: Arc<dyn SessionUnlocks> = Arc::new(InMemorySessionUnlocks::default());
     let implemented_engines = arka_db_engines::IMPLEMENTED_ENGINES.len();
+
+    let backup_settings = BackupSettings::default().with_backup_dir(
+        store
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("backups"),
+    );
+    let dump_runner: Arc<dyn BackupRunner> =
+        Arc::new(DumpRouter::new(Arc::clone(&clock), backup_settings.clone()));
+    let restore_runner: Arc<dyn RestoreRunner> =
+        Arc::new(RestoreRouter::new(Arc::clone(&clock), backup_settings));
+    let backups = Arc::new(InMemoryBackupStore::default());
+    let backup_jobs: Arc<dyn BackupJobStore> = backups.clone();
+    let backup_history: Arc<dyn BackupHistory> = backups;
 
     bus.register_command::<CreateSqliteConnection, _>(CreateSqliteConnectionHandler::new(
         Arc::clone(&connections_writer),
@@ -202,6 +225,28 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
         Arc::new(ids),
         Arc::clone(&session),
     ))?;
+    bus.register_command::<StartDump, _>(StartDumpHandler::new(
+        Arc::clone(&connections_reader),
+        Arc::clone(&secrets_reader),
+        Arc::clone(&dump_runner),
+        Arc::clone(&backup_jobs),
+        Arc::clone(&backup_history),
+        Arc::clone(&clock),
+        Arc::new(UuidIdGenerator::new()),
+    ))?;
+    bus.register_command::<StartRestore, _>(StartRestoreHandler::new(
+        Arc::clone(&connections_reader),
+        Arc::clone(&secrets_reader),
+        dump_runner,
+        restore_runner,
+        Arc::clone(&backup_jobs),
+        Arc::clone(&backup_history),
+        Arc::clone(&session),
+        Arc::clone(&clock),
+        Arc::new(UuidIdGenerator::new()),
+    ))?;
+    bus.register_query::<ReadBackupJob, _>(ReadBackupJobHandler::new(backup_jobs))?;
+    bus.register_query::<ListBackups, _>(ListBackupsHandler::new(backup_history))?;
     register_assistant(
         &mut bus,
         SchemaSource {

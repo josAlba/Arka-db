@@ -4,6 +4,7 @@
 //!
 //! Es el único lugar donde se construyen implementaciones concretas y se conectan al bus CQRS.
 
+pub mod backup_store;
 pub mod confirmation;
 mod events;
 mod ipc;

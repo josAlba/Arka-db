@@ -13,6 +13,7 @@ use serde_json::Value;
 
 pub mod advisor;
 pub mod assistant;
+pub mod backup;
 pub mod catalog;
 pub mod connection;
 pub mod health;

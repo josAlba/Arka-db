@@ -17,12 +17,13 @@ native-tls = "0.2"
 postgres-native-tls = "0.5"
 reqwest = { workspace = true }
 redis = { workspace = true }
-rusqlite = { workspace = true, features = ["column_decltype"] }
+rusqlite = { workspace = true, features = ["column_decltype", "backup"] }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
 tokio = { workspace = true }
 tokio-postgres = { workspace = true }
 
 [dev-dependencies]
 pollster = "1.0"
-tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
