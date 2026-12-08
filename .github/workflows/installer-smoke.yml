@@ -4,28 +4,36 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release vX.Y.Z a probar"
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   smoke:
-    # Real installation requires the release artifacts and a desktop runner.
-    # Keep this gate explicit rather than claiming a smoke test from a build.
-    if: github.event_name == 'release'
+    # Instala el `.deb` publicado y comprueba que el núcleo arranca. Windows y macOS no se prueban.
     runs-on: ubuntu-24.04
     steps:
       - name: Download Linux installer
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release download "${{ github.event.release.tag_name }}" \
-          --repo "${{ github.repository }}" --pattern '*.deb' --dir artifacts
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          gh release download "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" --pattern '*.deb' --pattern SHA256SUMS --dir artifacts
+      - name: Verify checksum
+        working-directory: artifacts
+        run: sha256sum --check --ignore-missing SHA256SUMS
       - name: Install and launch smoke mode
         env:
           ARKA_DB_SMOKE_DIR: ${{ runner.temp }}/arka-db-smoke
         run: |
           sudo apt-get update
           sudo apt-get install -y ./artifacts/*.deb
-          mkdir -p "$ARKA_DB_SMOKE_DIR"
           command -v arka-db
-          timeout 20s env ARKA_DB_SMOKE_DIR="$ARKA_DB_SMOKE_DIR" arka-db --smoke || test $? -eq 124
+          timeout 60s arka-db --smoke
+          test -f "$ARKA_DB_SMOKE_DIR/arka-db-connections.sqlite"
