@@ -12,5 +12,6 @@ pub mod catalog;
 pub mod connections;
 pub mod map;
 pub mod query;
+pub mod schema;
 pub mod shared;
 pub mod system;

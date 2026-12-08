@@ -16,6 +16,7 @@ pub mod catalog;
 pub mod connection;
 pub mod map;
 pub mod query;
+pub mod schema;
 
 /// Versión del contrato IPC. Cambia cuando un mensaje o DTO rompe compatibilidad.
 pub const CONTRACT_VERSION: &str = "0.1.0";
