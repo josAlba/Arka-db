@@ -130,6 +130,9 @@ necesitas algo que el test prohíbe, la respuesta es **un puerto nuevo**, no una
 
 ### 4.4 SOLID
 
+- **Módulos internos**: cada contexto con `domain/` y `application/`; sin `utils`/`helpers`. `shared` solo para lo
+  transversal (errores, bus, `Ctx`, reloj, IDs, paginación) y nunca reglas de negocio. Ver
+  [`03`](docs/sdd/03-arquitectura.md#organización-interna-de-módulos).
 - **S**: un handler = un caso de uso; un componente = una responsabilidad.
 - **O**: motor/proveedor nuevo = adaptador nuevo.
 - **L**: todo adaptador pasa el contract test de su puerto.

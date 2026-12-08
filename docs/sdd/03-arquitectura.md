@@ -75,6 +75,54 @@ flowchart TB
 `crates/arka-db-core/tests/architecture.rs` verifica que el núcleo no declara dependencias de E/S ni usa
 `std::fs`, `std::process`, `std::net`, `std::env`, reloj del sistema ni async.
 
+## Organización interna de módulos
+
+Cada contexto del núcleo sigue la misma forma; no hay carpetas `utils`, `helpers` ni `misc`:
+
+```
+crates/arka-db-core/src/<contexto>/
+├─ mod.rs                 # API pública del contexto (reexports mínimos)
+├─ domain/
+│  ├─ mod.rs
+│  ├─ <agregado>.rs       # agregado + invariantes
+│  └─ <value_object>.rs   # VO con constructor privado/factoría -> AppResult
+└─ application/
+   ├─ mod.rs
+   ├─ ports.rs            # traits pequeños, uno por responsabilidad
+   ├─ dto.rs              # mapeo dominio -> contrato (sin lógica de negocio)
+   └─ <caso_de_uso>.rs    # un handler por mensaje
+```
+
+- `domain` no conoce `serde`, `Ctx`, `Bus`, reloj, drivers ni el contrato.
+- `application` conoce dominio, contrato y sus puertos; nunca infraestructura.
+- Un contexto no importa el dominio de otro: se comunica por IDs, DTOs o eventos.
+- Los handlers son finos: validan la entrada, orquestan puertos y mapean a DTO. La regla vive en el dominio.
+- `pub` solo para la API del contexto; el resto `pub(crate)`.
+
+Contrato: un módulo por contexto (`connection`, `catalog`, `query`, `health`, `backup`, `advisor`…), con DTOs planos
+y mensajes CQRS. Motors: un módulo por motor + routers. Infra: un adaptador por archivo. UI:
+`features/<feature>/{mod.rs, model.rs, view.rs, state.rs}`, con `model` puro y testeable.
+
+## Shared kernel
+
+`crates/arka-db-core/src/shared/` es deliberadamente pequeño y **sin reglas de negocio**:
+
+| Pieza | Para qué |
+|---|---|
+| `AppResult`, `DomainError` | Errores con `code` estable, mensaje y detalles redactados |
+| `Bus`, `Handler` | Registro y despacho CQRS; un handler por mensaje |
+| `Ctx`, `EventSink`, `CancelToken` | Streaming y cancelación cooperativa |
+| `Clock`, `Timestamp` | Tiempo inyectado; el dominio no lee el reloj |
+| `IdGenerator` | IDs inyectados; el dominio no usa UUID directamente |
+| `Page` | Paginación común de read models |
+| `ValueObject` | Helper de validación de VOs |
+
+Reglas:
+- Nada específico de un contexto (`ConnectionId`, `SqlStatement`, `HealthSnapshot`…) vive en `shared`.
+- Si una pieza solo la usan dos contextos, se queda en uno y se expone por su API; no se sube a `shared` por comodidad.
+- `shared` no depende de infraestructura ni de motores; solo de `arka-db-contract`.
+- Un tipo compartido con invariantes sigue siendo un VO con factoría, no un `struct` público con campos mutables.
+
 ## Bounded contexts
 
 | Contexto | Responsabilidad | Agregados / modelos clave |
