@@ -8,6 +8,14 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-08
+
+### Fixed
+- macOS: la app se firma ad-hoc, para que no aparezca como «dañada» tras descargarla (sigue sin notarizar: la primera
+  vez hay que permitirla en Ajustes del Sistema › Privacidad y seguridad).
+- macOS: el icono respeta el margen y la forma del sistema, sin el borde gris.
+- macOS: el `.dmg` ya no incluye `.VolumeIcon.icns`.
+
 ## [0.2.0] - 2026-12-07
 
 Primera versión con instaladores. Sirve para conectarse y explorar la estructura de las bases; todavía no hay editor
