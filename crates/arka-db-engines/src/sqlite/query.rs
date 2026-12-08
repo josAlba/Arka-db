@@ -8,11 +8,12 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arka_db_core::connections::{ConnectionProfile, ConnectionSecrets};
 use arka_db_core::query::{
-    CellValue, ColumnMeta, QueryExecutor, QueryOptions, QueryOutcome, SqlStatement, StatementKind,
+    CellValue, ColumnMeta, QueryExecutor, QueryOptions, QueryOutcome, QueryPhase, SqlStatement,
+    StatementKind,
 };
 use arka_db_core::shared::{AppResult, Ctx, DomainError};
 use rusqlite::types::ValueRef;
@@ -83,24 +84,103 @@ fn run(
     options: QueryOptions,
     ctx: &Ctx,
 ) -> AppResult<QueryOutcome> {
+    let mut timeline = crate::PhaseTimeline::new(ctx);
+
+    timeline.start(QueryPhase::Connect)?;
+    let connect_started = Instant::now();
     let flags = if read_only {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
     } else {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
     };
-    let connection = Connection::open_with_flags(path, flags).map_err(sqlite_query_error)?;
-    let mut statement = connection.prepare(sql).map_err(sqlite_query_error)?;
+    let connection = match Connection::open_with_flags(path, flags) {
+        Ok(connection) => connection,
+        Err(error) => {
+            let _ = timeline.failed(
+                QueryPhase::Connect,
+                connect_started,
+                Some(error.to_string()),
+            );
+            let _ = timeline.skip_remaining(
+                &[
+                    QueryPhase::Prepare,
+                    QueryPhase::Execute,
+                    QueryPhase::FirstRow,
+                    QueryPhase::Stream,
+                    QueryPhase::Finish,
+                ],
+                "la conexión falló",
+            );
+            return Err(sqlite_query_error(error));
+        }
+    };
+    timeline.done(
+        QueryPhase::Connect,
+        connect_started,
+        Some(format!("SQLite {}", rusqlite::version())),
+    )?;
+
+    timeline.start(QueryPhase::Prepare)?;
+    let prepare_started = Instant::now();
+    let mut statement = match connection.prepare(sql) {
+        Ok(statement) => statement,
+        Err(error) => {
+            let _ = timeline.failed(
+                QueryPhase::Prepare,
+                prepare_started,
+                Some(error.to_string()),
+            );
+            let _ = timeline.skip_remaining(
+                &[
+                    QueryPhase::Execute,
+                    QueryPhase::FirstRow,
+                    QueryPhase::Stream,
+                    QueryPhase::Finish,
+                ],
+                "la preparación falló",
+            );
+            return Err(sqlite_query_error(error));
+        }
+    };
+    timeline.done(QueryPhase::Prepare, prepare_started, None)?;
 
     if statement.column_count() == 0 {
-        let affected_rows = statement.execute([]).map_err(sqlite_query_error)?;
-        return Ok(QueryOutcome::new(
-            Vec::new(),
-            0,
-            Some(affected_rows as u64),
-            0,
-            false,
-            kind,
-        ));
+        timeline.start(QueryPhase::Execute)?;
+        let execute_started = Instant::now();
+        let affected_rows = match statement.execute([]) {
+            Ok(rows) => rows,
+            Err(error) => {
+                let _ = timeline.failed(
+                    QueryPhase::Execute,
+                    execute_started,
+                    Some(error.to_string()),
+                );
+                let _ = timeline.skipped(QueryPhase::FirstRow, "la ejecución falló");
+                let _ = timeline.skipped(QueryPhase::Stream, "la ejecución falló");
+                let _ = timeline.start(QueryPhase::Finish);
+                let finish_started = Instant::now();
+                drop(statement);
+                drop(connection);
+                let _ = timeline.done(QueryPhase::Finish, finish_started, None);
+                return Err(sqlite_query_error(error));
+            }
+        };
+        timeline.done(
+            QueryPhase::Execute,
+            execute_started,
+            Some(format!("{affected_rows} filas afectadas")),
+        )?;
+        timeline.skipped(QueryPhase::FirstRow, "la sentencia no devuelve filas")?;
+        timeline.skipped(QueryPhase::Stream, "la sentencia no devuelve filas")?;
+        timeline.start(QueryPhase::Finish)?;
+        let finish_started = Instant::now();
+        drop(statement);
+        drop(connection);
+        timeline.done(QueryPhase::Finish, finish_started, None)?;
+        return Ok(
+            QueryOutcome::new(Vec::new(), 0, Some(affected_rows as u64), 0, false, kind)
+                .with_phases(timeline.take_phases()),
+        );
     }
 
     let columns = statement
@@ -112,60 +192,161 @@ fn run(
     crate::emit_started(ctx, &columns, kind)?;
 
     let _interrupt = InterruptGuard::start(connection.get_interrupt_handle(), ctx.clone());
-    let mut rows = statement.query([]).map_err(sqlite_query_error)?;
+
+    timeline.start(QueryPhase::Execute)?;
+    let execute_started = Instant::now();
+    let mut rows = match statement.query([]) {
+        Ok(rows) => rows,
+        Err(error) => {
+            let _ = timeline.failed(
+                QueryPhase::Execute,
+                execute_started,
+                Some(error.to_string()),
+            );
+            let _ = timeline.skip_remaining(
+                &[QueryPhase::FirstRow, QueryPhase::Stream, QueryPhase::Finish],
+                "la ejecución falló",
+            );
+            return Err(sqlite_query_error(error));
+        }
+    };
+    timeline.done(
+        QueryPhase::Execute,
+        execute_started,
+        Some(format!("{} columnas", columns.len())),
+    )?;
 
     let max_rows = u64::from(options.max_rows);
     let mut rows_count: u64 = 0;
-    let mut batch_index: u32 = 0;
+    let mut batches: u32 = 0;
     let mut buffer: Vec<Vec<CellValue>> = Vec::with_capacity(BATCH_SIZE);
     let mut cancelled = false;
+    let mut failure: Option<DomainError> = None;
+    let mut no_rows = false;
 
-    loop {
+    let mut current = QueryPhase::FirstRow;
+    let mut current_started = Instant::now();
+    timeline.start(QueryPhase::FirstRow)?;
+
+    if ctx.is_cancelled() {
+        cancelled = true;
+    } else {
+        match rows.next() {
+            Ok(Some(row)) => match cells(row, columns.len()) {
+                Ok(values) => {
+                    buffer.push(values);
+                    rows_count = 1;
+                    timeline.done(QueryPhase::FirstRow, current_started, None)?;
+                    timeline.start(QueryPhase::Stream)?;
+                    current = QueryPhase::Stream;
+                    current_started = Instant::now();
+                }
+                Err(error) => failure = Some(error),
+            },
+            Ok(None) => {
+                timeline.skipped(QueryPhase::FirstRow, "la sentencia no devolvió filas")?;
+                timeline.skipped(QueryPhase::Stream, "la sentencia no devolvió filas")?;
+                no_rows = true;
+            }
+            Err(error) => {
+                if ctx.is_cancelled() {
+                    cancelled = true;
+                } else {
+                    failure = Some(sqlite_query_error(error));
+                }
+            }
+        }
+    }
+
+    while !cancelled && failure.is_none() && !no_rows && rows_count < max_rows {
         if ctx.is_cancelled() {
             cancelled = true;
             break;
         }
 
         match rows.next() {
-            Ok(Some(row)) => {
-                let mut values = Vec::with_capacity(columns.len());
-                for index in 0..columns.len() {
-                    let value = row.get_ref(index).map_err(sqlite_query_error)?;
-                    values.push(cell(value));
-                }
-                buffer.push(values);
-                rows_count = rows_count.saturating_add(1);
+            Ok(Some(row)) => match cells(row, columns.len()) {
+                Ok(values) => {
+                    buffer.push(values);
+                    rows_count = rows_count.saturating_add(1);
 
-                if buffer.len() >= BATCH_SIZE {
-                    crate::emit_row_batch(ctx, batch_index, &mut buffer)?;
-                    batch_index = batch_index.saturating_add(1);
+                    if buffer.len() >= BATCH_SIZE {
+                        crate::emit_row_batch(ctx, batches, &mut buffer)?;
+                        batches = batches.saturating_add(1);
+                    }
                 }
-                if rows_count >= max_rows {
+                Err(error) => {
+                    failure = Some(error);
                     break;
                 }
-            }
+            },
             Ok(None) => break,
             Err(error) => {
                 if ctx.is_cancelled() {
                     cancelled = true;
-                    break;
+                } else {
+                    failure = Some(sqlite_query_error(error));
                 }
-                return Err(sqlite_query_error(error));
+                break;
             }
         }
     }
 
     if !buffer.is_empty() {
-        crate::emit_row_batch(ctx, batch_index, &mut buffer)?;
+        crate::emit_row_batch(ctx, batches, &mut buffer)?;
+        batches = batches.saturating_add(1);
     }
 
     if ctx.is_cancelled() {
         cancelled = true;
     }
 
-    Ok(QueryOutcome::new(
-        columns, rows_count, None, 0, cancelled, kind,
-    ))
+    if cancelled {
+        let _ = timeline.failed(
+            current,
+            current_started,
+            Some("cancelada por el usuario".to_owned()),
+        );
+        if current == QueryPhase::FirstRow {
+            let _ = timeline.skipped(QueryPhase::Stream, "consulta cancelada");
+        }
+    } else if let Some(error) = &failure {
+        let _ = timeline.failed(current, current_started, Some(error.message().to_owned()));
+        if current == QueryPhase::FirstRow {
+            let _ = timeline.skipped(QueryPhase::Stream, "la ejecución falló");
+        }
+    } else if !no_rows {
+        timeline.done(
+            QueryPhase::Stream,
+            current_started,
+            Some(format!("{batches} lotes · {rows_count} filas")),
+        )?;
+    }
+
+    timeline.start(QueryPhase::Finish)?;
+    let finish_started = Instant::now();
+    drop(rows);
+    drop(statement);
+    drop(connection);
+    match failure {
+        Some(error) => {
+            let _ = timeline.done(QueryPhase::Finish, finish_started, None);
+            Err(error)
+        }
+        None => {
+            timeline.done(QueryPhase::Finish, finish_started, None)?;
+            Ok(
+                QueryOutcome::new(columns, rows_count, None, 0, cancelled, kind)
+                    .with_phases(timeline.take_phases()),
+            )
+        }
+    }
+}
+
+fn cells(row: &rusqlite::Row<'_>, columns: usize) -> AppResult<Vec<CellValue>> {
+    (0..columns)
+        .map(|index| row.get_ref(index).map(cell).map_err(sqlite_query_error))
+        .collect()
 }
 
 fn cell(value: ValueRef<'_>) -> CellValue {
@@ -241,7 +422,9 @@ mod tests {
     use arka_db_core::connections::{
         ConnectionId, ConnectionName, ConnectionSecrets, Environment, SqlitePath,
     };
-    use arka_db_core::query::{StreamEvent, QUERY_ROWS, QUERY_STARTED};
+    use arka_db_core::query::{
+        PhaseStatus, QueryPhase, StreamEvent, QUERY_PHASE, QUERY_ROWS, QUERY_STARTED,
+    };
     use arka_db_core::shared::{CancelToken, EventSink};
     use serde_json::json;
 
@@ -304,9 +487,12 @@ mod tests {
         assert!(!outcome.cancelled());
 
         let events = sink.events.lock().expect("lock").clone();
-        assert_eq!(events[0].kind, QUERY_STARTED);
-        assert_eq!(events[0].payload["kind"], json!("select"));
-        assert_eq!(events[0].payload["columns"][0]["name"], json!("id"));
+        let started_event = events
+            .iter()
+            .find(|event| event.kind == QUERY_STARTED)
+            .expect("evento de arranque");
+        assert_eq!(started_event.payload["kind"], json!("select"));
+        assert_eq!(started_event.payload["columns"][0]["name"], json!("id"));
 
         let rows_event = events
             .iter()
@@ -316,6 +502,109 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0][0], json!({ "kind": "int", "value": 1 }));
         assert_eq!(rows[0][1], json!({ "kind": "text", "value": "Ana" }));
+    }
+
+    #[tokio::test]
+    async fn f_07_7_select_reports_every_phase_and_emits_query_phase() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let path = directory.path().join("query.db");
+        seed(&path);
+
+        let sink = Arc::new(RecordingSink::default());
+        let ctx = Ctx::with_sink(sink.clone());
+        let statement =
+            SqlStatement::new("SELECT id, name FROM customers ORDER BY id").expect("SQL");
+
+        let outcome = SqliteQueryExecutor::new()
+            .execute(
+                &profile(&path, Environment::Dev),
+                &ConnectionSecrets::default(),
+                &statement,
+                QueryOptions::default(),
+                &ctx,
+            )
+            .await
+            .expect("consulta");
+
+        let phases: Vec<QueryPhase> = outcome.phases().iter().map(|phase| phase.phase()).collect();
+        assert_eq!(
+            phases,
+            vec![
+                QueryPhase::Connect,
+                QueryPhase::Prepare,
+                QueryPhase::Execute,
+                QueryPhase::FirstRow,
+                QueryPhase::Stream,
+                QueryPhase::Finish,
+            ]
+        );
+        assert!(outcome
+            .phases()
+            .iter()
+            .all(|phase| phase.status() == PhaseStatus::Done));
+        assert!(outcome
+            .phases()
+            .iter()
+            .all(|phase| phase.duration_ms().is_some()));
+        assert!(outcome.phases()[0]
+            .detail()
+            .is_some_and(|detail| detail.contains("SQLite")));
+
+        let events = sink.events.lock().expect("lock").clone();
+        assert!(
+            events
+                .iter()
+                .filter(|event| event.kind == QUERY_PHASE)
+                .count()
+                >= 12,
+            "cada fase emite Running y su estado final"
+        );
+        assert!(events.iter().any(|event| event.kind == QUERY_PHASE
+            && event.payload["phase"] == json!("connect")
+            && event.payload["status"] == json!("done")));
+        assert!(events.iter().any(|event| event.kind == QUERY_PHASE
+            && event.payload["phase"] == json!("stream")
+            && event.payload["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("filas"))));
+    }
+
+    #[tokio::test]
+    async fn f_07_7_insert_skips_row_phases_with_a_reason() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let path = directory.path().join("query.db");
+        seed(&path);
+
+        let statement =
+            SqlStatement::new("INSERT INTO customers (name) VALUES ('Marta')").expect("SQL");
+        let outcome = SqliteQueryExecutor::new()
+            .execute(
+                &profile(&path, Environment::Dev),
+                &ConnectionSecrets::default(),
+                &statement,
+                QueryOptions::default(),
+                &Ctx::new(),
+            )
+            .await
+            .expect("insert");
+
+        let first_row = outcome
+            .phases()
+            .iter()
+            .find(|phase| phase.phase() == QueryPhase::FirstRow)
+            .expect("fase primera fila");
+        assert_eq!(first_row.status(), PhaseStatus::Skipped);
+        assert_eq!(first_row.duration_ms(), None, "nunca 0 falsa");
+        assert!(first_row.detail().is_some());
+        let stream = outcome
+            .phases()
+            .iter()
+            .find(|phase| phase.phase() == QueryPhase::Stream)
+            .expect("fase stream");
+        assert_eq!(stream.status(), PhaseStatus::Skipped);
+        assert!(outcome.phases().iter().any(
+            |phase| phase.phase() == QueryPhase::Finish && phase.status() == PhaseStatus::Done
+        ));
     }
 
     #[tokio::test]
@@ -343,7 +632,13 @@ mod tests {
         assert_eq!(outcome.rows(), 0);
         assert_eq!(outcome.affected_rows(), Some(1));
         assert!(outcome.columns().is_empty());
-        assert!(sink.events.lock().expect("lock").is_empty());
+        let events = sink.events.lock().expect("lock").clone();
+        assert!(
+            events
+                .iter()
+                .all(|event| event.kind != QUERY_STARTED && event.kind != QUERY_ROWS),
+            "una sentencia sin columnas no emite arranque ni filas"
+        );
     }
 
     #[tokio::test]

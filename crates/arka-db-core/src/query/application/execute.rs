@@ -121,7 +121,7 @@ mod tests {
     use std::sync::Mutex;
 
     use arka_db_contract::connection::UnlockConnection;
-    use arka_db_contract::query::{QUERY_FINISHED, QUERY_STARTED};
+    use arka_db_contract::query::{QUERY_FINISHED, QUERY_PHASE, QUERY_STARTED};
     use serde_json::json;
 
     use crate::connections::application::fakes::{FakeRepository, FakeSecrets, FakeSessionUnlocks};
@@ -129,7 +129,9 @@ mod tests {
     use crate::connections::domain::{
         ConnectionName, ConnectionProfile, ConnectionSecrets, Environment, SqlitePath,
     };
-    use crate::query::domain::{ColumnMeta, QueryOutcome, StatementKind};
+    use crate::query::domain::{
+        ColumnMeta, PhaseStatus, PhaseTiming, QueryOutcome, QueryPhase, StatementKind,
+    };
     use crate::shared::{EventSink, Timestamp};
 
     fn profile(environment: Environment) -> ConnectionProfile {
@@ -145,6 +147,18 @@ mod tests {
     fn outcome(cancelled: bool) -> QueryOutcome {
         let column = ColumnMeta::new("id", "INTEGER", false).expect("columna");
         QueryOutcome::new(vec![column], 1, None, 0, cancelled, StatementKind::Select)
+    }
+
+    fn phased_outcome(cancelled: bool) -> QueryOutcome {
+        outcome(cancelled).with_phases(vec![
+            PhaseTiming::new(QueryPhase::Connect, PhaseStatus::Done, Some(2), None),
+            PhaseTiming::new(
+                QueryPhase::Prepare,
+                PhaseStatus::Skipped,
+                None,
+                Some("protocolo simple".to_owned()),
+            ),
+        ])
     }
 
     fn message(sql: &str, confirm_destructive: bool) -> ExecuteQuery {
@@ -362,8 +376,32 @@ mod tests {
     }
 
     #[test]
+    fn f_07_7_success_includes_phases_in_the_final_summary() {
+        let executor = Arc::new(FakeExecutor::returning(phased_outcome(false)));
+        let (handler, _clock) = handler(executor, Environment::Dev);
+        let sink = Arc::new(RecordingSink::default());
+        let ctx = Ctx::with_sink(sink.clone());
+
+        pollster::block_on(handler.handle(message("SELECT id FROM customers", false), &ctx))
+            .expect("consulta válida");
+
+        let events = sink.events.lock().expect("lock").clone();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, QUERY_FINISHED);
+        assert_eq!(events[0].payload["durationMs"], json!(10));
+        assert_eq!(events[0].payload["phases"][0]["phase"], json!("connect"));
+        assert_eq!(events[0].payload["phases"][0]["status"], json!("done"));
+        assert_eq!(events[0].payload["phases"][1]["phase"], json!("prepare"));
+        assert_eq!(events[0].payload["phases"][1]["status"], json!("skipped"));
+        assert_eq!(
+            events[0].payload["phases"][1]["detail"],
+            json!("protocolo simple")
+        );
+    }
+
+    #[test]
     fn f_07_2_cancelled_queries_are_reported_in_the_summary() {
-        let executor = Arc::new(FakeExecutor::returning(outcome(true)));
+        let executor = Arc::new(FakeExecutor::returning(phased_outcome(true)));
         let (handler, _clock) = handler(executor, Environment::Dev);
         let sink = Arc::new(RecordingSink::default());
         let ctx = Ctx::with_sink(sink.clone());
@@ -374,6 +412,33 @@ mod tests {
         let events = sink.events.lock().expect("lock").clone();
         assert_eq!(events[0].kind, QUERY_FINISHED);
         assert_eq!(events[0].payload["cancelled"], json!(true));
+        assert_eq!(
+            events[0].payload["phases"].as_array().map(Vec::len),
+            Some(2),
+            "la cancelación conserva las fases completadas"
+        );
+    }
+
+    #[test]
+    fn f_07_7_errors_do_not_invent_phases() {
+        let executor = Arc::new(FakeExecutor::failing(DomainError::new(
+            "pg.syntax_error",
+            "La sentencia no compila",
+        )));
+        let (handler, _clock) = handler(executor, Environment::Dev);
+        let sink = Arc::new(RecordingSink::default());
+        let ctx = Ctx::with_sink(sink.clone());
+
+        pollster::block_on(handler.handle(message("SELECT FROM", false), &ctx))
+            .expect_err("el motor falló");
+
+        let events = sink.events.lock().expect("lock").clone();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, QUERY_FAILED);
+        assert!(
+            events.iter().all(|event| event.kind != QUERY_PHASE),
+            "el handler no inventa fases de motor"
+        );
     }
 
     #[test]

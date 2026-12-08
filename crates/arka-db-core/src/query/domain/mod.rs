@@ -5,5 +5,8 @@
 mod result;
 mod statement;
 
-pub use result::{CellValue, ColumnMeta, QueryOptions, QueryOutcome, RowBatch};
+pub use result::{
+    CellValue, ColumnMeta, PhaseStatus, PhaseTiming, QueryOptions, QueryOutcome, QueryPhase,
+    RowBatch,
+};
 pub use statement::{SqlStatement, StatementKind};

@@ -3,11 +3,15 @@
 //! Conversiones de dominio a DTO del contrato para `query`.
 
 use arka_db_contract::query::{
-    CellValueDto, ColumnMetaDto, QueryStartedDto, QuerySummaryDto, RowBatchDto, StatementKindDto,
+    CellValueDto, ColumnMetaDto, QueryPhaseDto, QueryPhaseDtoKind, QueryPhaseStatusDto,
+    QueryStartedDto, QuerySummaryDto, RowBatchDto, StatementKindDto,
 };
 use arka_db_contract::ErrorDto;
 
-use crate::query::domain::{CellValue, ColumnMeta, QueryOutcome, RowBatch, StatementKind};
+use crate::query::domain::{
+    CellValue, ColumnMeta, PhaseStatus, PhaseTiming, QueryOutcome, QueryPhase, RowBatch,
+    StatementKind,
+};
 use crate::shared::DomainError;
 
 pub fn kind_to_dto(kind: StatementKind) -> StatementKindDto {
@@ -63,6 +67,37 @@ pub fn query_started_to_dto(columns: &[ColumnMeta], kind: StatementKind) -> Quer
     }
 }
 
+pub fn phase_to_dto(timing: &PhaseTiming) -> QueryPhaseDto {
+    QueryPhaseDto {
+        phase: phase_kind_to_dto(timing.phase()),
+        status: phase_status_to_dto(timing.status()),
+        duration_ms: timing.duration_ms(),
+        detail: timing.detail().map(str::to_owned),
+    }
+}
+
+fn phase_kind_to_dto(phase: QueryPhase) -> QueryPhaseDtoKind {
+    match phase {
+        QueryPhase::Connect => QueryPhaseDtoKind::Connect,
+        QueryPhase::Prepare => QueryPhaseDtoKind::Prepare,
+        QueryPhase::Send => QueryPhaseDtoKind::Send,
+        QueryPhase::Execute => QueryPhaseDtoKind::Execute,
+        QueryPhase::FirstRow => QueryPhaseDtoKind::FirstRow,
+        QueryPhase::Stream => QueryPhaseDtoKind::Stream,
+        QueryPhase::Finish => QueryPhaseDtoKind::Finish,
+    }
+}
+
+fn phase_status_to_dto(status: PhaseStatus) -> QueryPhaseStatusDto {
+    match status {
+        PhaseStatus::Pending => QueryPhaseStatusDto::Pending,
+        PhaseStatus::Running => QueryPhaseStatusDto::Running,
+        PhaseStatus::Done => QueryPhaseStatusDto::Done,
+        PhaseStatus::Skipped => QueryPhaseStatusDto::Skipped,
+        PhaseStatus::Failed => QueryPhaseStatusDto::Failed,
+    }
+}
+
 pub fn summary_to_dto(outcome: &QueryOutcome) -> QuerySummaryDto {
     QuerySummaryDto {
         columns: outcome.columns().iter().map(column_to_dto).collect(),
@@ -71,6 +106,7 @@ pub fn summary_to_dto(outcome: &QueryOutcome) -> QuerySummaryDto {
         duration_ms: outcome.duration_ms(),
         cancelled: outcome.cancelled(),
         kind: kind_to_dto(outcome.kind()),
+        phases: outcome.phases().iter().map(phase_to_dto).collect(),
     }
 }
 
@@ -79,5 +115,37 @@ pub fn error_dto(error: &DomainError) -> ErrorDto {
         code: error.code().to_owned(),
         message: error.message().to_owned(),
         details: error.details().clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f_07_7_summary_maps_measured_and_skipped_phases() {
+        let phases = vec![
+            PhaseTiming::new(QueryPhase::Connect, PhaseStatus::Done, Some(7), None),
+            PhaseTiming::new(
+                QueryPhase::Prepare,
+                PhaseStatus::Skipped,
+                None,
+                Some("protocolo simple".to_owned()),
+            ),
+        ];
+        let outcome = QueryOutcome::new(Vec::new(), 0, None, 42, false, StatementKind::Select)
+            .with_phases(phases);
+
+        let summary = summary_to_dto(&outcome);
+
+        assert_eq!(summary.duration_ms, 42);
+        assert_eq!(summary.phases.len(), 2);
+        assert_eq!(summary.phases[1].phase, QueryPhaseDtoKind::Prepare);
+        assert_eq!(summary.phases[1].status, QueryPhaseStatusDto::Skipped);
+        assert_eq!(summary.phases[1].duration_ms, None);
+        assert_eq!(
+            summary.phases[1].detail.as_deref(),
+            Some("protocolo simple")
+        );
     }
 }

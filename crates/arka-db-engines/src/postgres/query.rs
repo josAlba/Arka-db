@@ -8,11 +8,11 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arka_db_core::connections::{ConnectionProfile, ConnectionSecrets};
 use arka_db_core::query::{
-    CellValue, ColumnMeta, QueryExecutor, QueryOptions, QueryOutcome, SqlStatement,
+    CellValue, ColumnMeta, QueryExecutor, QueryOptions, QueryOutcome, QueryPhase, SqlStatement,
 };
 use arka_db_core::shared::{AppResult, Ctx, DomainError};
 use futures_util::TryStreamExt;
@@ -49,10 +49,56 @@ impl QueryExecutor for PostgresQueryExecutor {
         ctx: &Ctx,
     ) -> AppResult<QueryOutcome> {
         crate::ensure_writable(profile, statement)?;
+        let mut timeline = crate::PhaseTimeline::new(ctx);
 
-        let client = connect(profile, secrets).await?;
+        timeline.start(QueryPhase::Connect)?;
+        let connect_started = Instant::now();
+        let client = match connect(profile, secrets).await {
+            Ok(client) => client,
+            Err(error) => {
+                let _ = timeline.failed(
+                    QueryPhase::Connect,
+                    connect_started,
+                    Some(error.message().to_owned()),
+                );
+                let _ = timeline.skip_remaining(
+                    &[
+                        QueryPhase::Prepare,
+                        QueryPhase::Send,
+                        QueryPhase::Execute,
+                        QueryPhase::FirstRow,
+                        QueryPhase::Stream,
+                        QueryPhase::Finish,
+                    ],
+                    "la conexión falló",
+                );
+                return Err(error);
+            }
+        };
+        timeline.done(
+            QueryPhase::Connect,
+            connect_started,
+            Some("PostgreSQL".to_owned()),
+        )?;
+        timeline.skipped(QueryPhase::Prepare, "sin preparación (protocolo simple)")?;
+
         let cancel_token = client.cancel_token();
-        let connector = tls_connector(profile)?;
+        let connector = match tls_connector(profile) {
+            Ok(connector) => connector,
+            Err(error) => {
+                let _ = timeline.skip_remaining(
+                    &[
+                        QueryPhase::Send,
+                        QueryPhase::Execute,
+                        QueryPhase::FirstRow,
+                        QueryPhase::Stream,
+                        QueryPhase::Finish,
+                    ],
+                    "no se pudo configurar TLS",
+                );
+                return Err(error);
+            }
+        };
         let stop = Arc::new(AtomicBool::new(false));
         let cancel_now = Arc::new(AtomicBool::new(false));
         let cancel_task = spawn_cancel_watcher(
@@ -63,12 +109,24 @@ impl QueryExecutor for PostgresQueryExecutor {
             Arc::clone(&cancel_now),
         );
 
-        let outcome = run_query(&client, statement, options, ctx, &cancel_now).await;
+        let outcome = run_query(&client, statement, options, ctx, &cancel_now, &mut timeline).await;
 
         stop.store(true, Ordering::SeqCst);
         let _ = cancel_task.await;
 
-        outcome
+        timeline.start(QueryPhase::Finish)?;
+        let finish_started = Instant::now();
+        drop(client);
+        match outcome {
+            Ok(outcome) => {
+                timeline.done(QueryPhase::Finish, finish_started, None)?;
+                Ok(outcome.with_phases(timeline.take_phases()))
+            }
+            Err(error) => {
+                let _ = timeline.done(QueryPhase::Finish, finish_started, None);
+                Err(error)
+            }
+        }
     }
 }
 
@@ -99,20 +157,48 @@ async fn run_query(
     options: QueryOptions,
     ctx: &Ctx,
     cancel_now: &AtomicBool,
+    timeline: &mut crate::PhaseTimeline<'_>,
 ) -> AppResult<QueryOutcome> {
-    let stream = client
-        .simple_query_raw(statement.text())
-        .await
-        .map_err(pg_query_error)?;
+    timeline.start(QueryPhase::Send)?;
+    let send_started = Instant::now();
+    let stream = match client.simple_query_raw(statement.text()).await {
+        Ok(stream) => stream,
+        Err(error) => {
+            let _ = timeline.failed(QueryPhase::Send, send_started, Some(error.to_string()));
+            let _ = timeline.skip_remaining(
+                &[
+                    QueryPhase::Execute,
+                    QueryPhase::FirstRow,
+                    QueryPhase::Stream,
+                ],
+                "el envío falló",
+            );
+            return Err(pg_query_error(error));
+        }
+    };
+    timeline.done(
+        QueryPhase::Send,
+        send_started,
+        Some(statement.kind().as_str().to_owned()),
+    )?;
     let mut stream = Box::pin(stream);
 
     let mut columns: Vec<ColumnMeta> = Vec::new();
     let mut rows_count: u64 = 0;
     let mut affected_rows: Option<u64> = None;
-    let mut batch_index: u32 = 0;
+    let mut batches: u32 = 0;
     let mut buffer: Vec<Vec<CellValue>> = Vec::with_capacity(BATCH_SIZE);
     let mut cancelled = false;
+    let mut failure: Option<DomainError> = None;
     let max_rows = u64::from(options.max_rows);
+
+    let mut execute_done = false;
+    let mut first_row_done = false;
+    let mut current = QueryPhase::Execute;
+    let execute_started = Instant::now();
+    let mut current_started = execute_started;
+    let mut first_row_started: Option<Instant> = None;
+    timeline.start(QueryPhase::Execute)?;
 
     loop {
         if ctx.is_cancelled() {
@@ -126,11 +212,26 @@ async fn run_query(
             Err(error) => {
                 if ctx.is_cancelled() {
                     cancelled = true;
-                    break;
+                } else {
+                    failure = Some(pg_query_error(error));
                 }
-                return Err(pg_query_error(error));
+                break;
             }
         };
+
+        if !execute_done {
+            timeline.done(
+                QueryPhase::Execute,
+                execute_started,
+                Some("primer mensaje del servidor".to_owned()),
+            )?;
+            execute_done = true;
+            let started = Instant::now();
+            first_row_started = Some(started);
+            current = QueryPhase::FirstRow;
+            current_started = started;
+            timeline.start(QueryPhase::FirstRow)?;
+        }
 
         match message {
             SimpleQueryMessage::RowDescription(description) => {
@@ -141,6 +242,14 @@ async fn run_query(
                 crate::emit_started(ctx, &columns, statement.kind())?;
             }
             SimpleQueryMessage::Row(row) => {
+                if !first_row_done {
+                    let started = first_row_started.unwrap_or(execute_started);
+                    timeline.done(QueryPhase::FirstRow, started, None)?;
+                    first_row_done = true;
+                    current = QueryPhase::Stream;
+                    current_started = Instant::now();
+                    timeline.start(QueryPhase::Stream)?;
+                }
                 let mut values = Vec::with_capacity(row.len());
                 for index in 0..row.len() {
                     values.push(cell_from_text(row.get(index)));
@@ -149,8 +258,8 @@ async fn run_query(
                 rows_count = rows_count.saturating_add(1);
 
                 if buffer.len() >= BATCH_SIZE {
-                    crate::emit_row_batch(ctx, batch_index, &mut buffer)?;
-                    batch_index = batch_index.saturating_add(1);
+                    crate::emit_row_batch(ctx, batches, &mut buffer)?;
+                    batches = batches.saturating_add(1);
                 }
                 if rows_count >= max_rows {
                     // Deja de consumir y pide al servidor que cancele lo restante.
@@ -166,21 +275,72 @@ async fn run_query(
     }
 
     if !buffer.is_empty() {
-        crate::emit_row_batch(ctx, batch_index, &mut buffer)?;
+        crate::emit_row_batch(ctx, batches, &mut buffer)?;
+        batches = batches.saturating_add(1);
     }
 
     if ctx.is_cancelled() {
         cancelled = true;
     }
 
-    Ok(QueryOutcome::new(
-        columns,
-        rows_count,
-        affected_rows,
-        0,
-        cancelled,
-        statement.kind(),
-    ))
+    if cancelled {
+        let _ = timeline.failed(
+            current,
+            current_started,
+            Some("cancelada por el usuario".to_owned()),
+        );
+        match current {
+            QueryPhase::Execute => {
+                let _ = timeline.skipped(QueryPhase::FirstRow, "consulta cancelada");
+                let _ = timeline.skipped(QueryPhase::Stream, "consulta cancelada");
+            }
+            QueryPhase::FirstRow => {
+                let _ = timeline.skipped(QueryPhase::Stream, "consulta cancelada");
+            }
+            _ => {}
+        }
+    } else if let Some(error) = &failure {
+        let _ = timeline.failed(current, current_started, Some(error.message().to_owned()));
+        match current {
+            QueryPhase::Execute => {
+                let _ = timeline.skipped(QueryPhase::FirstRow, "la ejecución falló");
+                let _ = timeline.skipped(QueryPhase::Stream, "la ejecución falló");
+            }
+            QueryPhase::FirstRow => {
+                let _ = timeline.skipped(QueryPhase::Stream, "la ejecución falló");
+            }
+            _ => {}
+        }
+    } else if !execute_done {
+        timeline.done(
+            QueryPhase::Execute,
+            execute_started,
+            Some("sin mensajes".to_owned()),
+        )?;
+        timeline.skipped(QueryPhase::FirstRow, "la sentencia no devolvió filas")?;
+        timeline.skipped(QueryPhase::Stream, "la sentencia no devolvió filas")?;
+    } else if !first_row_done {
+        timeline.skipped(QueryPhase::FirstRow, "la sentencia no devolvió filas")?;
+        timeline.skipped(QueryPhase::Stream, "la sentencia no devolvió filas")?;
+    } else {
+        timeline.done(
+            QueryPhase::Stream,
+            current_started,
+            Some(format!("{batches} lotes · {rows_count} filas")),
+        )?;
+    }
+
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(QueryOutcome::new(
+            columns,
+            rows_count,
+            affected_rows,
+            0,
+            cancelled,
+            statement.kind(),
+        )),
+    }
 }
 
 fn cell_from_text(value: Option<&str>) -> CellValue {

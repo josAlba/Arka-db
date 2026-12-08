@@ -93,6 +93,97 @@ impl RowBatch {
     }
 }
 
+/// Fase de la línea de tiempo de una consulta (F-07.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum QueryPhase {
+    Connect,
+    Prepare,
+    Send,
+    Execute,
+    FirstRow,
+    Stream,
+    Finish,
+}
+
+impl QueryPhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Connect => "connect",
+            Self::Prepare => "prepare",
+            Self::Send => "send",
+            Self::Execute => "execute",
+            Self::FirstRow => "firstrow",
+            Self::Stream => "stream",
+            Self::Finish => "finish",
+        }
+    }
+}
+
+/// Estado de una fase de la línea de tiempo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PhaseStatus {
+    Pending,
+    Running,
+    Done,
+    Skipped,
+    Failed,
+}
+
+impl PhaseStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Running => "running",
+            Self::Done => "done",
+            Self::Skipped => "skipped",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// Estado, duración y detalle de una fase.
+///
+/// Una fase no medida no lleva duración `0`: se marca [`PhaseStatus::Skipped`] con su motivo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhaseTiming {
+    phase: QueryPhase,
+    status: PhaseStatus,
+    duration_ms: Option<u64>,
+    detail: Option<String>,
+}
+
+impl PhaseTiming {
+    pub fn new(
+        phase: QueryPhase,
+        status: PhaseStatus,
+        duration_ms: Option<u64>,
+        detail: Option<String>,
+    ) -> Self {
+        Self {
+            phase,
+            status,
+            duration_ms,
+            detail,
+        }
+    }
+
+    pub fn phase(&self) -> QueryPhase {
+        self.phase
+    }
+
+    pub fn status(&self) -> PhaseStatus {
+        self.status
+    }
+
+    pub fn duration_ms(&self) -> Option<u64> {
+        self.duration_ms
+    }
+
+    pub fn detail(&self) -> Option<&str> {
+        self.detail.as_deref()
+    }
+}
+
 /// Resumen final de una ejecución.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueryOutcome {
@@ -102,6 +193,7 @@ pub struct QueryOutcome {
     duration_ms: u64,
     cancelled: bool,
     kind: StatementKind,
+    phases: Vec<PhaseTiming>,
 }
 
 impl QueryOutcome {
@@ -120,12 +212,19 @@ impl QueryOutcome {
             duration_ms,
             cancelled,
             kind,
+            phases: Vec::new(),
         }
     }
 
     /// La duración la mide la aplicación con el `Clock`; el adaptador no decide el tiempo.
     pub fn with_duration_ms(mut self, duration_ms: u64) -> Self {
         self.duration_ms = duration_ms;
+        self
+    }
+
+    /// Fases completadas por el adaptador, en el orden en que ocurrieron.
+    pub fn with_phases(mut self, phases: Vec<PhaseTiming>) -> Self {
+        self.phases = phases;
         self
     }
 
@@ -151,6 +250,10 @@ impl QueryOutcome {
 
     pub fn kind(&self) -> StatementKind {
         self.kind
+    }
+
+    pub fn phases(&self) -> &[PhaseTiming] {
+        &self.phases
     }
 }
 
@@ -207,6 +310,53 @@ mod tests {
         assert_eq!(outcome.duration_ms(), 42);
         assert_eq!(outcome.rows(), 0);
         assert_eq!(outcome.columns().len(), 1);
+    }
+
+    #[test]
+    fn f_07_7_unmeasured_phases_are_skipped_with_a_reason() {
+        let timing = PhaseTiming::new(
+            QueryPhase::Prepare,
+            PhaseStatus::Skipped,
+            None,
+            Some("protocolo simple".to_owned()),
+        );
+
+        assert_eq!(timing.phase(), QueryPhase::Prepare);
+        assert_eq!(timing.status(), PhaseStatus::Skipped);
+        assert_eq!(timing.duration_ms(), None);
+        assert_eq!(timing.detail(), Some("protocolo simple"));
+    }
+
+    #[test]
+    fn f_07_7_done_phases_carry_a_duration_and_the_total_is_not_the_sum() {
+        let phases = vec![
+            PhaseTiming::new(QueryPhase::Connect, PhaseStatus::Done, Some(7), None),
+            PhaseTiming::new(
+                QueryPhase::Execute,
+                PhaseStatus::Done,
+                Some(20),
+                Some("3 filas".to_owned()),
+            ),
+        ];
+        let outcome = QueryOutcome::new(Vec::new(), 3, None, 298, false, StatementKind::Select)
+            .with_phases(phases);
+
+        assert_eq!(outcome.phases().len(), 2);
+        assert_eq!(outcome.phases()[0].phase(), QueryPhase::Connect);
+        assert_eq!(outcome.phases()[1].duration_ms(), Some(20));
+        assert_eq!(
+            outcome.phases()[1].detail(),
+            Some("3 filas"),
+            "el detalle no incluye literales"
+        );
+        assert_eq!(outcome.duration_ms(), 298, "el total se mide aparte");
+    }
+
+    #[test]
+    fn f_07_7_new_outcomes_start_without_phases() {
+        let outcome = QueryOutcome::new(Vec::new(), 0, None, 0, false, StatementKind::Select);
+        assert!(outcome.phases().is_empty());
+        assert_eq!(outcome.with_phases(Vec::new()).phases().len(), 0);
     }
 
     #[test]

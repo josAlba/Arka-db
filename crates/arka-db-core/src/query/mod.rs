@@ -6,13 +6,16 @@ pub mod application;
 pub mod domain;
 
 pub use application::{
-    cell_to_dto, column_to_dto, error_dto, kind_to_dto, query_started_to_dto, row_batch_to_dto,
-    summary_to_dto, ExecuteQueryHandler, QueryExecutor,
+    cell_to_dto, column_to_dto, error_dto, kind_to_dto, phase_to_dto, query_started_to_dto,
+    row_batch_to_dto, summary_to_dto, ExecuteQueryHandler, QueryExecutor,
 };
 pub use domain::{
-    CellValue, ColumnMeta, QueryOptions, QueryOutcome, RowBatch, SqlStatement, StatementKind,
+    CellValue, ColumnMeta, PhaseStatus, PhaseTiming, QueryOptions, QueryOutcome, QueryPhase,
+    RowBatch, SqlStatement, StatementKind,
 };
 
 /// Los adaptadores no dependen del contrato; lo reciben reexportado por el núcleo.
-pub use arka_db_contract::query::{QUERY_FAILED, QUERY_FINISHED, QUERY_ROWS, QUERY_STARTED};
+pub use arka_db_contract::query::{
+    QUERY_FAILED, QUERY_FINISHED, QUERY_PHASE, QUERY_ROWS, QUERY_STARTED,
+};
 pub use arka_db_contract::StreamEvent;

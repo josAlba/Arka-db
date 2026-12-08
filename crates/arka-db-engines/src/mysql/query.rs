@@ -8,11 +8,11 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arka_db_core::connections::{ConnectionProfile, ConnectionSecrets};
 use arka_db_core::query::{
-    CellValue, ColumnMeta, QueryExecutor, QueryOptions, QueryOutcome, SqlStatement,
+    CellValue, ColumnMeta, QueryExecutor, QueryOptions, QueryOutcome, QueryPhase, SqlStatement,
 };
 use arka_db_core::shared::{AppResult, Ctx, DomainError};
 use mysql_async::{prelude::Queryable, Pool, Value};
@@ -48,37 +48,89 @@ impl QueryExecutor for MySqlQueryExecutor {
         ctx: &Ctx,
     ) -> AppResult<QueryOutcome> {
         crate::ensure_writable(profile, statement)?;
+        let mut timeline = crate::PhaseTimeline::new(ctx);
 
-        let target = profile.location().server_target().ok_or_else(|| {
-            DomainError::new(
-                "mysql.invalid-location",
-                "La conexión MySQL/MariaDB no tiene destino de red",
-            )
-        })?;
-        let (pool, mut connection) = connect(target, profile.tls(), secrets).await?;
+        timeline.start(QueryPhase::Connect)?;
+        let connect_started = Instant::now();
+        let target = match profile.location().server_target() {
+            Some(target) => target,
+            None => {
+                let error = DomainError::new(
+                    "mysql.invalid-location",
+                    "La conexión MySQL/MariaDB no tiene destino de red",
+                );
+                let _ = timeline.failed(
+                    QueryPhase::Connect,
+                    connect_started,
+                    Some(error.message().to_owned()),
+                );
+                let _ = timeline.skip_remaining(
+                    &[
+                        QueryPhase::Prepare,
+                        QueryPhase::Send,
+                        QueryPhase::Execute,
+                        QueryPhase::FirstRow,
+                        QueryPhase::Stream,
+                        QueryPhase::Finish,
+                    ],
+                    "la conexión falló",
+                );
+                return Err(error);
+            }
+        };
+        let (pool, mut connection) = match connect(target, profile.tls(), secrets).await {
+            Ok(pair) => pair,
+            Err(error) => {
+                let _ = timeline.failed(
+                    QueryPhase::Connect,
+                    connect_started,
+                    Some(error.message().to_owned()),
+                );
+                let _ = timeline.skip_remaining(
+                    &[
+                        QueryPhase::Prepare,
+                        QueryPhase::Send,
+                        QueryPhase::Execute,
+                        QueryPhase::FirstRow,
+                        QueryPhase::Stream,
+                        QueryPhase::Finish,
+                    ],
+                    "la conexión falló",
+                );
+                return Err(error);
+            }
+        };
+        timeline.done(
+            QueryPhase::Connect,
+            connect_started,
+            Some("MySQL/MariaDB".to_owned()),
+        )?;
+        timeline.skipped(QueryPhase::Prepare, "sin preparación (text protocol)")?;
 
         let connection_id = connection.id();
         let stop = Arc::new(AtomicBool::new(false));
         let cancel_task =
             spawn_cancel_watcher(pool.clone(), connection_id, ctx.clone(), Arc::clone(&stop));
 
-        let outcome = run_query(&mut connection, statement, options, ctx).await;
+        let outcome = run_query(&mut connection, statement, options, ctx, &mut timeline).await;
 
         stop.store(true, Ordering::SeqCst);
         let _ = cancel_task.await;
 
-        let outcome = match outcome {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                drop(connection);
-                let _ = pool.disconnect().await;
-                return Err(error);
-            }
-        };
-
+        timeline.start(QueryPhase::Finish)?;
+        let finish_started = Instant::now();
         drop(connection);
         let _ = pool.disconnect().await;
-        Ok(outcome)
+        match outcome {
+            Ok(outcome) => {
+                timeline.done(QueryPhase::Finish, finish_started, None)?;
+                Ok(outcome.with_phases(timeline.take_phases()))
+            }
+            Err(error) => {
+                let _ = timeline.done(QueryPhase::Finish, finish_started, None);
+                Err(error)
+            }
+        }
     }
 }
 
@@ -116,11 +168,30 @@ async fn run_query(
     statement: &SqlStatement,
     options: QueryOptions,
     ctx: &Ctx,
+    timeline: &mut crate::PhaseTimeline<'_>,
 ) -> AppResult<QueryOutcome> {
-    let mut result = connection
-        .query_iter(statement.text())
-        .await
-        .map_err(mysql_query_error)?;
+    timeline.start(QueryPhase::Send)?;
+    let send_started = Instant::now();
+    let mut result = match connection.query_iter(statement.text()).await {
+        Ok(result) => result,
+        Err(error) => {
+            let _ = timeline.failed(QueryPhase::Send, send_started, Some(error.to_string()));
+            let _ = timeline.skip_remaining(
+                &[
+                    QueryPhase::Execute,
+                    QueryPhase::FirstRow,
+                    QueryPhase::Stream,
+                ],
+                "el envío falló",
+            );
+            return Err(mysql_query_error(error));
+        }
+    };
+    timeline.done(
+        QueryPhase::Send,
+        send_started,
+        Some("protocolo de texto".to_owned()),
+    )?;
 
     let has_columns = result.columns().is_some_and(|columns| !columns.is_empty());
     let columns: Vec<ColumnMeta> = result
@@ -143,11 +214,61 @@ async fn run_query(
 
     let max_rows = u64::from(options.max_rows);
     let mut rows_count: u64 = 0;
-    let mut batch_index: u32 = 0;
+    let mut batches: u32 = 0;
     let mut buffer: Vec<Vec<CellValue>> = Vec::with_capacity(BATCH_SIZE);
     let mut cancelled = false;
+    let mut failure: Option<DomainError> = None;
+    let mut no_rows = false;
 
-    loop {
+    let mut current = QueryPhase::Execute;
+    let execute_started = Instant::now();
+    let mut current_started = execute_started;
+    timeline.start(QueryPhase::Execute)?;
+
+    if ctx.is_cancelled() {
+        cancelled = true;
+    } else {
+        match result.next().await {
+            Ok(Some(row)) => {
+                timeline.done(
+                    QueryPhase::Execute,
+                    execute_started,
+                    Some("primera fila disponible".to_owned()),
+                )?;
+                timeline.start(QueryPhase::FirstRow)?;
+                let first_started = Instant::now();
+                push_cells(&mut buffer, &row);
+                rows_count = 1;
+                if buffer.len() >= BATCH_SIZE {
+                    crate::emit_row_batch(ctx, batches, &mut buffer)?;
+                    batches = batches.saturating_add(1);
+                }
+                timeline.done(QueryPhase::FirstRow, first_started, None)?;
+                timeline.start(QueryPhase::Stream)?;
+                current = QueryPhase::Stream;
+                current_started = Instant::now();
+            }
+            Ok(None) => {
+                timeline.done(
+                    QueryPhase::Execute,
+                    execute_started,
+                    Some("sin filas".to_owned()),
+                )?;
+                timeline.skipped(QueryPhase::FirstRow, "la sentencia no devolvió filas")?;
+                timeline.skipped(QueryPhase::Stream, "la sentencia no devolvió filas")?;
+                no_rows = true;
+            }
+            Err(error) => {
+                if ctx.is_cancelled() {
+                    cancelled = true;
+                } else {
+                    failure = Some(mysql_query_error(error));
+                }
+            }
+        }
+    }
+
+    while !cancelled && failure.is_none() && !no_rows && rows_count < max_rows {
         if ctx.is_cancelled() {
             cancelled = true;
             break;
@@ -155,38 +276,69 @@ async fn run_query(
 
         match result.next().await {
             Ok(Some(row)) => {
-                let mut values = Vec::with_capacity(row.len());
-                for index in 0..row.len() {
-                    values.push(cell(row.as_ref(index)));
-                }
-                buffer.push(values);
+                push_cells(&mut buffer, &row);
                 rows_count = rows_count.saturating_add(1);
 
                 if buffer.len() >= BATCH_SIZE {
-                    crate::emit_row_batch(ctx, batch_index, &mut buffer)?;
-                    batch_index = batch_index.saturating_add(1);
-                }
-                if rows_count >= max_rows {
-                    break;
+                    crate::emit_row_batch(ctx, batches, &mut buffer)?;
+                    batches = batches.saturating_add(1);
                 }
             }
             Ok(None) => break,
             Err(error) => {
                 if ctx.is_cancelled() {
                     cancelled = true;
-                    break;
+                } else {
+                    failure = Some(mysql_query_error(error));
                 }
-                return Err(mysql_query_error(error));
+                break;
             }
         }
     }
 
     if !buffer.is_empty() {
-        crate::emit_row_batch(ctx, batch_index, &mut buffer)?;
+        crate::emit_row_batch(ctx, batches, &mut buffer)?;
+        batches = batches.saturating_add(1);
     }
 
     if ctx.is_cancelled() {
         cancelled = true;
+    }
+
+    if cancelled {
+        let _ = timeline.failed(
+            current,
+            current_started,
+            Some("cancelada por el usuario".to_owned()),
+        );
+        match current {
+            QueryPhase::Execute => {
+                let _ = timeline.skipped(QueryPhase::FirstRow, "consulta cancelada");
+                let _ = timeline.skipped(QueryPhase::Stream, "consulta cancelada");
+            }
+            QueryPhase::FirstRow => {
+                let _ = timeline.skipped(QueryPhase::Stream, "consulta cancelada");
+            }
+            _ => {}
+        }
+    } else if let Some(error) = &failure {
+        let _ = timeline.failed(current, current_started, Some(error.message().to_owned()));
+        match current {
+            QueryPhase::Execute => {
+                let _ = timeline.skipped(QueryPhase::FirstRow, "la ejecución falló");
+                let _ = timeline.skipped(QueryPhase::Stream, "la ejecución falló");
+            }
+            QueryPhase::FirstRow => {
+                let _ = timeline.skipped(QueryPhase::Stream, "la ejecución falló");
+            }
+            _ => {}
+        }
+    } else if !no_rows {
+        timeline.done(
+            QueryPhase::Stream,
+            current_started,
+            Some(format!("{batches} lotes · {rows_count} filas")),
+        )?;
     }
 
     let affected_rows = if has_columns || cancelled {
@@ -195,14 +347,25 @@ async fn run_query(
         Some(result.affected_rows())
     };
 
-    Ok(QueryOutcome::new(
-        columns,
-        rows_count,
-        affected_rows,
-        0,
-        cancelled,
-        statement.kind(),
-    ))
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(QueryOutcome::new(
+            columns,
+            rows_count,
+            affected_rows,
+            0,
+            cancelled,
+            statement.kind(),
+        )),
+    }
+}
+
+fn push_cells(buffer: &mut Vec<Vec<CellValue>>, row: &mysql_async::Row) {
+    let mut values = Vec::with_capacity(row.len());
+    for index in 0..row.len() {
+        values.push(cell(row.as_ref(index)));
+    }
+    buffer.push(values);
 }
 
 fn cell(value: Option<&Value>) -> CellValue {
