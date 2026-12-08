@@ -190,16 +190,13 @@ fn graph_view(workspace: Workspace, db: DbRef, graph: SchemaGraphDto) -> impl In
     });
     // Último punto del arrastre y si llegó a moverse (para distinguirlo de un clic).
     let drag = StoredValue::new(None::<(i32, i32, bool)>);
-    let size = move || {
-        viewport
-            .get_untracked()
-            .map(|element| {
-                (
-                    f64::from(element.client_width()),
-                    f64::from(element.client_height()),
-                )
-            })
-            .unwrap_or((1000.0, 700.0))
+    // Dimensiones reales del viewport. Antes del montaje (o durante la animación de entrada)
+    // puede valer cero: en ese caso no se encuadra y se espera a que el DOM tenga tamaño.
+    let size = move || -> Option<(f64, f64)> {
+        let element = viewport.get_untracked()?;
+        let width = f64::from(element.client_width());
+        let height = f64::from(element.client_height());
+        (width > 0.0 && height > 0.0).then_some((width, height))
     };
 
     let model = StoredValue::new(graph);
@@ -217,18 +214,58 @@ fn graph_view(workspace: Workspace, db: DbRef, graph: SchemaGraphDto) -> impl In
     });
 
     let fit_all = move || {
-        let (width, height) = size();
+        let Some((width, height)) = size() else {
+            return;
+        };
         camera.set(model.with_value(|graph| fit(graph, width, height)));
     };
 
-    // Primer encuadre; después, la cámara acompaña a la selección sin mover los nodos.
-    Effect::new(move |previous: Option<()>| {
-        let target = selected.get();
-        let first = previous.is_none();
+    // El panel de consulta reduce el stage después de montar el grafo. Un doble
+    // `requestAnimationFrame` espera al layout real y el `ResizeObserver` reencuadra cada vez
+    // que cambia el tamaño del lienzo (ventana, panel, divisores).
+    Effect::new(move |_| {
         request_animation_frame(move || {
-            if first {
-                fit_all();
+            request_animation_frame(fit_all);
+        });
+    });
+
+    let resize_observer = StoredValue::new_local(
+        None::<(
+            web_sys::ResizeObserver,
+            wasm_bindgen::closure::Closure<dyn FnMut(js_sys::Array, web_sys::ResizeObserver)>,
+        )>,
+    );
+    Effect::new(move |_| {
+        request_animation_frame(move || {
+            let Some(element) = viewport.get_untracked() else {
+                return;
+            };
+            if resize_observer.with_value(Option::is_some) {
+                return;
             }
+            let callback = wasm_bindgen::closure::Closure::<
+                dyn FnMut(js_sys::Array, web_sys::ResizeObserver),
+            >::new(
+                move |_entries: js_sys::Array, _observer: web_sys::ResizeObserver| fit_all(),
+            );
+            if let Ok(observer) = web_sys::ResizeObserver::new(callback.as_ref().unchecked_ref()) {
+                observer.observe(element.unchecked_ref::<web_sys::Element>());
+                resize_observer.set_value(Some((observer, callback)));
+            }
+        });
+    });
+    on_cleanup(move || {
+        resize_observer.update_value(|slot| {
+            if let Some((observer, _callback)) = slot.take() {
+                observer.disconnect();
+            }
+        });
+    });
+
+    // La cámara acompaña a la selección sin mover los nodos.
+    Effect::new(move |_: Option<()>| {
+        let target = selected.get();
+        request_animation_frame(move || {
             if let Some(index) = target {
                 let center = model.with_value(|graph| {
                     graph
@@ -236,8 +273,7 @@ fn graph_view(workspace: Workspace, db: DbRef, graph: SchemaGraphDto) -> impl In
                         .get(index)
                         .map(|node| (node.x + node.width / 2.0, node.y + node.height / 2.0))
                 });
-                if let Some((center_x, center_y)) = center {
-                    let (width, height) = size();
+                if let (Some((center_x, center_y)), Some((width, height))) = (center, size()) {
                     camera.update(|camera| {
                         camera.scale = camera.scale.max(0.75);
                         camera.x = width / 2.0 - center_x * camera.scale;
@@ -347,6 +383,7 @@ fn graph_view(workspace: Workspace, db: DbRef, graph: SchemaGraphDto) -> impl In
     };
 
     view! {
+        <div class="er-canvas">
         <div
             class="er-viewport"
             node_ref=viewport
@@ -408,16 +445,19 @@ fn graph_view(workspace: Workspace, db: DbRef, graph: SchemaGraphDto) -> impl In
         </div>
         <div class="er-tools">
             <button type="button" class="button" aria-label="Alejar" on:click=move |_| {
-                let (width, height) = size();
-                zoom_at(width / 2.0, height / 2.0, 0.8);
+                if let Some((width, height)) = size() {
+                    zoom_at(width / 2.0, height / 2.0, 0.8);
+                }
             }>"−"</button>
             <button type="button" class="button" aria-label="Acercar" on:click=move |_| {
-                let (width, height) = size();
-                zoom_at(width / 2.0, height / 2.0, 1.25);
+                if let Some((width, height)) = size() {
+                    zoom_at(width / 2.0, height / 2.0, 1.25);
+                }
             }>"+"</button>
-            <button type="button" class="button" on:click=move |_| fit_all()>"Ajustar"</button>
+            <button type="button" class="button" aria-label="Ajustar el grafo a la ventana" on:click=move |_| fit_all()>"Ajustar"</button>
         </div>
         <p class="er-summary" role="status">{summary}</p>
+        </div>
     }
 }
 
@@ -505,9 +545,18 @@ pub fn SchemaView() -> impl IntoView {
     on_cleanup(move || close_export.remove());
 
     view! {
+        <div class="er-layout">
         <header class="er-header">
-            <button type="button" class="button" on:click=move |_| workspace.leave()>"← Mapa"</button>
-            <strong>{move || workspace.open.get().map(|db| db.database)}</strong>
+            <div class="er-header__group">
+                <button type="button" class="button" on:click=move |_| workspace.leave()>"← Mapa"</button>
+                <strong
+                    class="er-header__database"
+                    title=move || workspace.open.get().map(|db| db.database).unwrap_or_default()
+                >
+                    {move || workspace.open.get().map(|db| db.database)}
+                </strong>
+            </div>
+            <div class="er-header__group er-header__group--end">
             <button
                 type="button"
                 class="button"
@@ -524,7 +573,8 @@ pub fn SchemaView() -> impl IntoView {
                     }
                 }
             >
-                "Actualizar"
+                <span class="er-action__icon" aria-hidden="true">"⟳"</span>
+                <span class="er-action__label">"Actualizar"</span>
             </button>
             <Show when=move || {
                 workspace.open.get().is_some_and(|db| {
@@ -567,7 +617,9 @@ pub fn SchemaView() -> impl IntoView {
                 </div>
             </Show>
             <span class="er-status" role="status">{status}</span>
+            </div>
         </header>
+        <div class="er-main">
         {move || {
             content.get().map(|(db, graph, error)| {
                 match graph_state(graph.as_ref(), error.as_deref()) {
@@ -599,6 +651,8 @@ pub fn SchemaView() -> impl IntoView {
                 }
             })
         }}
+        </div>
+        </div>
     }
 }
 

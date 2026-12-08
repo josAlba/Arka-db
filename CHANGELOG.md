@@ -41,6 +41,9 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
 
 - Panel de salud y consultas del motor: conexiones, tamaño, actividad, bloqueos, caché, sparklines y SQL redactado, con «No disponible» honesto y refresco cada 15 s.
 
+- Pestaña Optimizar con reglas locales, evidencia, severidad/confianza y SQL propuesto; la IA se declara como hueco y nunca se ejecuta DDL.
+- Correcciones de layout real: toolbar del ERD sin solapes, `fit` con ResizeObserver, timeline plegable con grid visible y mapa sin órbitas ni trazos.
+
 ### Performance
 - Sesiones/pool reutilizables por conexión (PG con gate para cancelación segura, MySQL Pool, SQLite local).
   `Connect` reutilizada ~0 ms; 10k filas en 104–292 ms según motor; cancelación 157–310 ms.

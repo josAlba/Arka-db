@@ -93,18 +93,32 @@ fn database_chip(
 }
 
 /// Cilindro de datos propio, teñido con el color de identidad.
-fn cylinder(monogram: &'static str) -> impl IntoView {
+///
+/// El degradado de volumen vive dentro de este SVG: el mapa no dibuja ningún trazo
+/// que una tarjetas (F-03.1/ADR-0004). Solo se conservan los anillos de contención
+/// del propio cilindro.
+fn cylinder(monogram: &'static str, order: usize) -> impl IntoView {
+    let shade_id = format!("cyl-shade-{order}");
+    let shade_fill = format!("url(#{shade_id})");
     let disc = |top: u32| {
         let side = format!("M10 {top} v26 a50 17 0 0 0 100 0 v-26 a50 17 0 0 1 -100 0 z");
+        let fill = shade_fill.clone();
         view! {
             <path class="cyl__side" d=side.clone()></path>
-            <path d=side fill="url(#cyl-shade)"></path>
+            <path d=side fill=fill></path>
             <ellipse class="cyl__top" cx="60" cy=top rx="50" ry="17"></ellipse>
             <circle class="cyl__led" cx="96" cy=top + 25 r="2.5"></circle>
         }
     };
     view! {
         <svg class="cyl" viewBox="-10 0 140 170" aria-hidden="true">
+            <defs>
+                <linearGradient id=shade_id x1="0" x2="1" y1="0" y2="0">
+                    <stop offset="0" stop-color="#000" stop-opacity="0.45"></stop>
+                    <stop offset="0.35" stop-color="#fff" stop-opacity="0.18"></stop>
+                    <stop offset="1" stop-color="#000" stop-opacity="0.55"></stop>
+                </linearGradient>
+            </defs>
             <ellipse class="cyl__ring" cx="60" cy="136" rx="66" ry="24"></ellipse>
             <ellipse class="cyl__ring cyl__ring--wave" cx="60" cy="136" rx="66" ry="24"></ellipse>
             <g class="cyl__body">
@@ -237,7 +251,7 @@ fn cluster(
                         }
                     }
                 >
-                    {cylinder(monogram)}
+                    {cylinder(monogram, first)}
                 </button>
             </div>
         </section>
@@ -257,19 +271,6 @@ pub fn Constellation() -> impl IntoView {
 
     view! {
         <div class="constellation" class:constellation--compact=move || density.get() == Density::Compact>
-            <svg class="orbit" viewBox="0 0 1000 600" preserveAspectRatio="none" aria-hidden="true">
-                <defs>
-                    <linearGradient id="cyl-shade" x1="0" x2="1" y1="0" y2="0">
-                        <stop offset="0" stop-color="#000" stop-opacity="0.45"></stop>
-                        <stop offset="0.35" stop-color="#fff" stop-opacity="0.18"></stop>
-                        <stop offset="1" stop-color="#000" stop-opacity="0.55"></stop>
-                    </linearGradient>
-                </defs>
-                <ellipse class="orbit__track" cx="500" cy="320" rx="480" ry="190"></ellipse>
-                <ellipse class="orbit__track" cx="500" cy="320" rx="400" ry="150"></ellipse>
-                <ellipse class="orbit__spark" cx="500" cy="320" rx="480" ry="190" pathLength="100"></ellipse>
-                <ellipse class="orbit__spark orbit__spark--back" cx="500" cy="320" rx="400" ry="150" pathLength="100"></ellipse>
-            </svg>
             {move || {
                 let mut order = 0;
                 let density = density.get();
@@ -307,5 +308,27 @@ mod tests {
         assert_eq!(Density::for_servers(5), Density::Compact);
         assert_eq!(Density::Roomy.visible_databases(), 3);
         assert_eq!(Density::Compact.visible_databases(), 2);
+    }
+
+    /// Regresión F-03.1/ADR-0004: el mapa de inicio no puede dibujar aristas, órbitas ni
+    /// ningún otro trazo que conecte tarjetas. Los anillos de cada cilindro se quedan.
+    #[test]
+    fn f_03_1_home_map_does_not_render_edges_or_orbits() {
+        let source = include_str!("constellation.rs");
+        let forbidden = [
+            format!("<{} ", "line"),
+            format!("<{}>", "line"),
+            format!("<{} ", "polyline"),
+            format!("<{}>", "polyline"),
+            format!("class=\"{}\"", "orbit"),
+            format!("class=\"{}\"", "orbit__track"),
+            format!("class=\"{}\"", "orbit__spark"),
+        ];
+        for markup in forbidden {
+            assert!(
+                !source.contains(&markup),
+                "el mapa de inicio no puede contener {markup}"
+            );
+        }
     }
 }

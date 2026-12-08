@@ -41,6 +41,8 @@ pub struct Workspace {
     pub open: RwSignal<Option<DbRef>>,
     /// Diálogo de salud y consultas del motor (F-15.1/F-15.2).
     pub health_open: RwSignal<bool>,
+    /// Panel del asesor de optimización (F-21).
+    pub optimize_open: RwSignal<bool>,
     /// SQL que «Abrir en el editor» deja pendiente; el panel lo consume y lo limpia.
     pub editor_sql: RwSignal<Option<String>>,
     pub selected: RwSignal<Option<TableRef>>,
@@ -64,6 +66,7 @@ impl Workspace {
             error: RwSignal::new(None),
             open: RwSignal::new(None),
             health_open: RwSignal::new(false),
+            optimize_open: RwSignal::new(false),
             editor_sql: RwSignal::new(None),
             selected: RwSignal::new(None),
             origin: RwSignal::new((50.0, 50.0)),

@@ -5,6 +5,7 @@
 //! Usa `window.__TAURI_INTERNALS__.invoke` mediante `js-sys`; no hay JavaScript propio ni
 //! `@tauri-apps/api`. Los DTOs son los mismos tipos Rust de `arka-db-contract`.
 
+use arka_db_contract::advisor::{OptimizationReportDto, OptimizeDatabase};
 use arka_db_contract::catalog::{CatalogSnapshotDto, ReadCatalog, RefreshCatalog};
 use arka_db_contract::connection::{
     ConnectionDetailDto, ConnectionDraft, ConnectionSummaryDto, ConnectionTestDto,
@@ -184,6 +185,25 @@ pub async fn schema_graph(
 /// Snapshot de salud de una conexión (F-15.1): estado, latencia, métricas y huecos.
 pub async fn health(connection: String) -> Result<HealthSnapshotDto, IpcError> {
     send(ReadHealth { connection }).await
+}
+
+/// Informe del asesor para una base y una ventana (F-21.2).
+///
+/// El backend aplica reglas locales; `use_ai` solo añade el hueco `ai` mientras la IA no
+/// esté implementada. La UI nunca ejecuta el SQL propuesto.
+pub async fn optimize(
+    connection: String,
+    database: String,
+    window_minutes: u32,
+    use_ai: bool,
+) -> Result<OptimizationReportDto, IpcError> {
+    send(OptimizeDatabase {
+        connection,
+        database,
+        window_minutes,
+        use_ai,
+    })
+    .await
 }
 
 /// Página de consultas del motor (F-15.2), ordenada y acotada por la ventana pedida.

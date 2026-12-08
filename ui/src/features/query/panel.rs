@@ -619,6 +619,17 @@ pub fn QueryPanel() -> impl IntoView {
         }
     });
 
+    // Al terminar una consulta con filas, la línea de tiempo se pliega para que el grid tenga
+    // altura garantizada. «Progreso» sigue visible y se puede desplegar cuando se quiera.
+    Effect::new(move |_| {
+        let Some(summary) = state.summary.get() else {
+            return;
+        };
+        if summary.rows > 0 && !summary.cancelled {
+            state.timeline_open.set(false);
+        }
+    });
+
     // Grid virtualizado (F-07.1/F-07.4): solo se montan las filas del viewport más el overscan.
     // `ROW_HEIGHT` debe coincidir con el CSS o el rango visible se desalinearía del scroll.
     let grid_ref = NodeRef::<leptos::html::Div>::new();
