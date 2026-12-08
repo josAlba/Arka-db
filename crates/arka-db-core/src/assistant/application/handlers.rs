@@ -9,13 +9,14 @@ use arka_db_contract::assistant::{
 };
 
 use super::{
-    AiProvider, ApiKeyStore, ChatRole, CompletionRequest, PromptMessage, SettingsRepository,
+    AiProvider, ApiKeyReader, ApiKeyWriter, ChatRole, CompletionRequest, PromptMessage,
+    SettingsReader, SettingsRepository,
 };
 use crate::assistant::domain::{
     estimate_tokens, redact, schema_context, system_prompt, AiSettings, SchemaContext, UserProfile,
 };
 use crate::catalog::application::CatalogReader;
-use crate::connections::application::{ConnectionRepository, SecretStore};
+use crate::connections::application::{ConnectionReader, SecretReader};
 use crate::connections::domain::ConnectionId;
 use crate::shared::{AppResult, Ctx, DomainError, Handler};
 
@@ -42,12 +43,12 @@ fn non_blank(key: Option<String>) -> Option<String> {
 }
 
 pub struct GetSettingsHandler {
-    settings: Arc<dyn SettingsRepository>,
-    keys: Arc<dyn ApiKeyStore>,
+    settings: Arc<dyn SettingsReader>,
+    keys: Arc<dyn ApiKeyReader>,
 }
 
 impl GetSettingsHandler {
-    pub fn new(settings: Arc<dyn SettingsRepository>, keys: Arc<dyn ApiKeyStore>) -> Self {
+    pub fn new(settings: Arc<dyn SettingsReader>, keys: Arc<dyn ApiKeyReader>) -> Self {
         Self { settings, keys }
     }
 }
@@ -55,13 +56,13 @@ impl GetSettingsHandler {
 #[async_trait::async_trait]
 impl Handler<GetSettings> for GetSettingsHandler {
     async fn handle(&self, _message: GetSettings, _ctx: &Ctx) -> AppResult<SettingsDto> {
-        let settings = self.settings.load()?;
+        let settings = self.settings.get()?;
         Ok(SettingsDto {
             display_name: settings.profile.display_name().to_owned(),
             email: settings.profile.email().to_owned(),
             ai_model: settings.ai.model().map(str::to_owned),
             context_length: settings.ai.context_length(),
-            has_api_key: self.keys.get()?.is_some(),
+            has_api_key: self.keys.exists()?,
         })
     }
 }
@@ -79,7 +80,7 @@ impl SaveProfileHandler {
 #[async_trait::async_trait]
 impl Handler<SaveProfile> for SaveProfileHandler {
     async fn handle(&self, message: SaveProfile, _ctx: &Ctx) -> AppResult<()> {
-        let mut settings = self.settings.load()?;
+        let mut settings = self.settings.get()?;
         settings.profile = UserProfile::new(&message.display_name, &message.email)?;
         self.settings.save(&settings)
     }
@@ -87,11 +88,11 @@ impl Handler<SaveProfile> for SaveProfileHandler {
 
 pub struct SaveAiSettingsHandler {
     settings: Arc<dyn SettingsRepository>,
-    keys: Arc<dyn ApiKeyStore>,
+    keys: Arc<dyn ApiKeyWriter>,
 }
 
 impl SaveAiSettingsHandler {
-    pub fn new(settings: Arc<dyn SettingsRepository>, keys: Arc<dyn ApiKeyStore>) -> Self {
+    pub fn new(settings: Arc<dyn SettingsRepository>, keys: Arc<dyn ApiKeyWriter>) -> Self {
         Self { settings, keys }
     }
 }
@@ -99,7 +100,7 @@ impl SaveAiSettingsHandler {
 #[async_trait::async_trait]
 impl Handler<SaveAiSettings> for SaveAiSettingsHandler {
     async fn handle(&self, message: SaveAiSettings, _ctx: &Ctx) -> AppResult<()> {
-        let mut settings = self.settings.load()?;
+        let mut settings = self.settings.get()?;
         settings.ai = AiSettings::new(message.model.as_deref(), message.context_length)?;
         if let Some(key) = non_blank(message.api_key.map(|key| key.0)) {
             self.keys.set(&key)?;
@@ -109,11 +110,11 @@ impl Handler<SaveAiSettings> for SaveAiSettingsHandler {
 }
 
 pub struct ForgetApiKeyHandler {
-    keys: Arc<dyn ApiKeyStore>,
+    keys: Arc<dyn ApiKeyWriter>,
 }
 
 impl ForgetApiKeyHandler {
-    pub fn new(keys: Arc<dyn ApiKeyStore>) -> Self {
+    pub fn new(keys: Arc<dyn ApiKeyWriter>) -> Self {
         Self { keys }
     }
 }
@@ -126,12 +127,12 @@ impl Handler<ForgetApiKey> for ForgetApiKeyHandler {
 }
 
 pub struct ListModelsHandler {
-    keys: Arc<dyn ApiKeyStore>,
+    keys: Arc<dyn ApiKeyReader>,
     provider: Arc<dyn AiProvider>,
 }
 
 impl ListModelsHandler {
-    pub fn new(keys: Arc<dyn ApiKeyStore>, provider: Arc<dyn AiProvider>) -> Self {
+    pub fn new(keys: Arc<dyn ApiKeyReader>, provider: Arc<dyn AiProvider>) -> Self {
         Self { keys, provider }
     }
 }
@@ -160,9 +161,9 @@ impl Handler<ListModels> for ListModelsHandler {
 /// Lee el catálogo de la base sobre la que se pregunta.
 #[derive(Clone)]
 pub struct SchemaSource {
-    pub repository: Arc<dyn ConnectionRepository>,
+    pub repository: Arc<dyn ConnectionReader>,
     pub reader: Arc<dyn CatalogReader>,
-    pub secrets: Arc<dyn SecretStore>,
+    pub secrets: Arc<dyn SecretReader>,
 }
 
 impl SchemaSource {
@@ -194,12 +195,12 @@ impl SchemaSource {
 }
 
 pub struct PreviewContextHandler {
-    settings: Arc<dyn SettingsRepository>,
+    settings: Arc<dyn SettingsReader>,
     schema: SchemaSource,
 }
 
 impl PreviewContextHandler {
-    pub fn new(settings: Arc<dyn SettingsRepository>, schema: SchemaSource) -> Self {
+    pub fn new(settings: Arc<dyn SettingsReader>, schema: SchemaSource) -> Self {
         Self { settings, schema }
     }
 }
@@ -207,7 +208,7 @@ impl PreviewContextHandler {
 #[async_trait::async_trait]
 impl Handler<PreviewContext> for PreviewContextHandler {
     async fn handle(&self, message: PreviewContext, _ctx: &Ctx) -> AppResult<ContextPreviewDto> {
-        let length = self.settings.load()?.ai.context_length();
+        let length = self.settings.get()?.ai.context_length();
         let context = match &message.target {
             Some(target) => Some(self.schema.context(target, length).await?),
             None => None,
@@ -224,16 +225,16 @@ impl Handler<PreviewContext> for PreviewContextHandler {
 }
 
 pub struct AskAssistantHandler {
-    settings: Arc<dyn SettingsRepository>,
-    keys: Arc<dyn ApiKeyStore>,
+    settings: Arc<dyn SettingsReader>,
+    keys: Arc<dyn ApiKeyReader>,
     provider: Arc<dyn AiProvider>,
     schema: SchemaSource,
 }
 
 impl AskAssistantHandler {
     pub fn new(
-        settings: Arc<dyn SettingsRepository>,
-        keys: Arc<dyn ApiKeyStore>,
+        settings: Arc<dyn SettingsReader>,
+        keys: Arc<dyn ApiKeyReader>,
         provider: Arc<dyn AiProvider>,
         schema: SchemaSource,
     ) -> Self {
@@ -249,7 +250,7 @@ impl AskAssistantHandler {
 #[async_trait::async_trait]
 impl Handler<AskAssistant> for AskAssistantHandler {
     async fn handle(&self, message: AskAssistant, _ctx: &Ctx) -> AppResult<AssistantAnswerDto> {
-        let ai = self.settings.load()?.ai;
+        let ai = self.settings.get()?.ai;
         let (Some(model), Some(key)) = (ai.model(), self.keys.get()?) else {
             return Err(not_configured());
         };
@@ -299,12 +300,13 @@ mod tests {
     use arka_db_contract::connection::Secret;
 
     use super::*;
-    use crate::assistant::application::{AiModel, Completion};
+    use crate::assistant::application::{AiModel, Completion, SettingsWriter};
     use crate::assistant::domain::Settings;
     use crate::catalog::domain::{
         CatalogSnapshot, CatalogState, Column, Database, Schema, Table, TableKind,
     };
     use crate::connections::application::fakes::{FakeRepository, FakeSecrets};
+    use crate::connections::application::ConnectionWriter;
     use crate::connections::domain::{ConnectionProfile, ConnectionSecrets};
     use crate::connections::{ConnectionName, Environment, SqlitePath};
     use crate::shared::Timestamp;
@@ -312,11 +314,13 @@ mod tests {
     #[derive(Default)]
     struct FakeSettings(Mutex<Settings>);
 
-    impl SettingsRepository for FakeSettings {
-        fn load(&self) -> AppResult<Settings> {
+    impl SettingsReader for FakeSettings {
+        fn get(&self) -> AppResult<Settings> {
             Ok(self.0.lock().expect("lock").clone())
         }
+    }
 
+    impl SettingsWriter for FakeSettings {
         fn save(&self, settings: &Settings) -> AppResult<()> {
             *self.0.lock().expect("lock") = settings.clone();
             Ok(())
@@ -326,11 +330,17 @@ mod tests {
     #[derive(Default)]
     struct FakeKeys(Mutex<Option<String>>);
 
-    impl ApiKeyStore for FakeKeys {
+    impl ApiKeyReader for FakeKeys {
         fn get(&self) -> AppResult<Option<String>> {
             Ok(self.0.lock().expect("lock").clone())
         }
 
+        fn exists(&self) -> AppResult<bool> {
+            Ok(self.0.lock().expect("lock").is_some())
+        }
+    }
+
+    impl ApiKeyWriter for FakeKeys {
         fn set(&self, key: &str) -> AppResult<()> {
             *self.0.lock().expect("lock") = Some(key.to_owned());
             Ok(())

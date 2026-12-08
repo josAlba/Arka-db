@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use arka_db_core::connections::application::ConnectionRepository;
+use arka_db_core::connections::application::{ConnectionReader, ConnectionWriter};
 use arka_db_core::connections::{
     Appearance, ConnectionGroup, ConnectionId, ConnectionLocation, ConnectionName,
     ConnectionProfile, EngineKind, Environment, ReadOnlyPolicy, ServerTarget, SqlitePath, SshAuth,
@@ -196,7 +196,53 @@ fn read_options(
         .with_favorite(favorite != 0))
 }
 
-impl ConnectionRepository for SqliteProfileRepository {
+impl ConnectionReader for SqliteProfileRepository {
+    fn list(&self) -> AppResult<Vec<ConnectionProfile>> {
+        let connection = self.lock()?;
+        let mut statement = connection
+            .prepare(
+                "SELECT id, name, engine, location, username, environment, read_only
+                 FROM connection_profiles
+                 ORDER BY favorite DESC, name COLLATE NOCASE",
+            )
+            .map_err(|error| storage("list", error))?;
+
+        let rows = statement
+            .query_map([], stored_profile)
+            .map_err(|error| storage("list", error))?;
+
+        let mut profiles = Vec::new();
+        for row in rows {
+            let profile = profile_from_stored(row.map_err(|error| storage("list", error))?)?;
+            profiles.push(read_options(&connection, profile)?);
+        }
+        Ok(profiles)
+    }
+
+    fn find(&self, id: &ConnectionId) -> AppResult<Option<ConnectionProfile>> {
+        let connection = self.lock()?;
+        let mut statement = connection
+            .prepare(
+                "SELECT id, name, engine, location, username, environment, read_only
+                 FROM connection_profiles
+                 WHERE id = ?1",
+            )
+            .map_err(|error| storage("find", error))?;
+
+        let stored = statement
+            .query_row([id.as_str()], stored_profile)
+            .optional()
+            .map_err(|error| storage("find", error))?;
+
+        stored
+            .map(profile_from_stored)
+            .transpose()?
+            .map(|profile| read_options(&connection, profile))
+            .transpose()
+    }
+}
+
+impl ConnectionWriter for SqliteProfileRepository {
     fn update(&self, profile: &ConnectionProfile) -> AppResult<()> {
         let connection = self.lock()?;
         let target = profile.location().display_target();
@@ -275,50 +321,6 @@ impl ConnectionRepository for SqliteProfileRepository {
             }
             Err(error) => Err(storage("save", error)),
         }
-    }
-
-    fn list(&self) -> AppResult<Vec<ConnectionProfile>> {
-        let connection = self.lock()?;
-        let mut statement = connection
-            .prepare(
-                "SELECT id, name, engine, location, username, environment, read_only
-                 FROM connection_profiles
-                 ORDER BY favorite DESC, name COLLATE NOCASE",
-            )
-            .map_err(|error| storage("list", error))?;
-
-        let rows = statement
-            .query_map([], stored_profile)
-            .map_err(|error| storage("list", error))?;
-
-        let mut profiles = Vec::new();
-        for row in rows {
-            let profile = profile_from_stored(row.map_err(|error| storage("list", error))?)?;
-            profiles.push(read_options(&connection, profile)?);
-        }
-        Ok(profiles)
-    }
-
-    fn find(&self, id: &ConnectionId) -> AppResult<Option<ConnectionProfile>> {
-        let connection = self.lock()?;
-        let mut statement = connection
-            .prepare(
-                "SELECT id, name, engine, location, username, environment, read_only
-                 FROM connection_profiles
-                 WHERE id = ?1",
-            )
-            .map_err(|error| storage("find", error))?;
-
-        let stored = statement
-            .query_row([id.as_str()], stored_profile)
-            .optional()
-            .map_err(|error| storage("find", error))?;
-
-        stored
-            .map(profile_from_stored)
-            .transpose()?
-            .map(|profile| read_options(&connection, profile))
-            .transpose()
     }
 
     fn delete(&self, id: &ConnectionId) -> AppResult<()> {

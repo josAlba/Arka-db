@@ -6,24 +6,24 @@ use arka_db_contract::map::ServerMapDto;
 
 use crate::catalog::application::CatalogReader;
 use crate::catalog::domain::{CatalogSnapshot, TableKind};
-use crate::connections::application::{ConnectionRepository, SecretStore};
+use crate::connections::application::{ConnectionReader, SecretReader};
 use crate::map::application::map_to_dto;
 use crate::map::domain::{DatabaseNode, DatabaseStatus, ServerMap, ServerNode, ServerStatus};
 use crate::shared::{AppResult, Clock, Ctx, Handler};
 
 pub struct ServerMapHandler {
-    repository: Arc<dyn ConnectionRepository>,
+    repository: Arc<dyn ConnectionReader>,
     reader: Arc<dyn CatalogReader>,
     clock: Arc<dyn Clock>,
-    secrets: Arc<dyn SecretStore>,
+    secrets: Arc<dyn SecretReader>,
 }
 
 impl ServerMapHandler {
     pub fn new(
-        repository: Arc<dyn ConnectionRepository>,
+        repository: Arc<dyn ConnectionReader>,
         reader: Arc<dyn CatalogReader>,
         clock: Arc<dyn Clock>,
-        secrets: Arc<dyn SecretStore>,
+        secrets: Arc<dyn SecretReader>,
     ) -> Self {
         Self {
             repository,
@@ -124,6 +124,7 @@ fn databases_from_snapshot(snapshot: &CatalogSnapshot) -> AppResult<Vec<Database
 mod tests {
     use super::*;
     use crate::catalog::domain::{CatalogState, Column, Database, Schema, Table};
+    use crate::connections::application::ConnectionWriter;
     use crate::connections::domain::{
         ConnectionId, ConnectionName, ConnectionProfile, Environment, SqlitePath,
     };
@@ -136,25 +137,13 @@ mod tests {
         profiles: Mutex<Vec<ConnectionProfile>>,
     }
 
-    impl ConnectionRepository for FakeRepository {
-        fn save(&self, profile: &ConnectionProfile) -> AppResult<()> {
-            self.profiles
-                .lock()
-                .map_err(|_| DomainError::new("test.lock", "lock"))?
-                .push(profile.clone());
-            Ok(())
-        }
-
+    impl ConnectionReader for FakeRepository {
         fn list(&self) -> AppResult<Vec<ConnectionProfile>> {
             Ok(self
                 .profiles
                 .lock()
                 .map_err(|_| DomainError::new("test.lock", "lock"))?
                 .clone())
-        }
-
-        fn update(&self, _profile: &ConnectionProfile) -> AppResult<()> {
-            Ok(())
         }
 
         fn find(&self, id: &ConnectionId) -> AppResult<Option<ConnectionProfile>> {
@@ -165,6 +154,20 @@ mod tests {
                 .iter()
                 .find(|profile| profile.id() == id)
                 .cloned())
+        }
+    }
+
+    impl ConnectionWriter for FakeRepository {
+        fn save(&self, profile: &ConnectionProfile) -> AppResult<()> {
+            self.profiles
+                .lock()
+                .map_err(|_| DomainError::new("test.lock", "lock"))?
+                .push(profile.clone());
+            Ok(())
+        }
+
+        fn update(&self, _profile: &ConnectionProfile) -> AppResult<()> {
+            Ok(())
         }
 
         fn delete(&self, id: &ConnectionId) -> AppResult<()> {

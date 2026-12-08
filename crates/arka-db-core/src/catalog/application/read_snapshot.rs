@@ -5,21 +5,21 @@ use std::sync::Arc;
 use arka_db_contract::catalog::{CatalogSnapshotDto, ReadCatalog, RefreshCatalog};
 
 use crate::catalog::application::{snapshot_to_dto, CatalogReader};
-use crate::connections::application::{ConnectionRepository, SecretStore};
+use crate::connections::application::{ConnectionReader, SecretReader};
 use crate::connections::domain::ConnectionId;
 use crate::shared::{AppResult, Ctx, DomainError, Handler};
 
 pub struct ReadCatalogHandler {
-    repository: Arc<dyn ConnectionRepository>,
+    repository: Arc<dyn ConnectionReader>,
     reader: Arc<dyn CatalogReader>,
-    secrets: Arc<dyn SecretStore>,
+    secrets: Arc<dyn SecretReader>,
 }
 
 impl ReadCatalogHandler {
     pub fn new(
-        repository: Arc<dyn ConnectionRepository>,
+        repository: Arc<dyn ConnectionReader>,
         reader: Arc<dyn CatalogReader>,
-        secrets: Arc<dyn SecretStore>,
+        secrets: Arc<dyn SecretReader>,
     ) -> Self {
         Self {
             repository,
@@ -71,6 +71,7 @@ mod tests {
 
     use crate::catalog::domain::{CatalogSnapshot, CatalogState, Database, Schema};
     use crate::connections::application::fakes::{FakeRepository, FakeSecrets};
+    use crate::connections::application::ConnectionWriter;
     use crate::connections::domain::{
         ConnectionName, ConnectionProfile, ConnectionSecrets, EngineKind, Environment, SqlitePath,
     };

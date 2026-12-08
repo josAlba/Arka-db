@@ -11,22 +11,22 @@ use arka_db_contract::MutationId;
 
 use crate::catalog::application::CatalogReader;
 use crate::connections::application::assemble::{assemble, filled};
-use crate::connections::application::{ConnectionRepository, SecretStore};
+use crate::connections::application::{ConnectionRepository, ConnectionWriter, SecretWriter};
 use crate::connections::domain::{
     Appearance, ConnectionId, ConnectionProfile, ConnectionSecrets, SecretKind,
 };
 use crate::shared::{AppResult, Clock, Ctx, DomainError, Handler, IdGenerator};
 
 pub struct CreateConnectionHandler {
-    repository: Arc<dyn ConnectionRepository>,
-    secrets: Arc<dyn SecretStore>,
+    repository: Arc<dyn ConnectionWriter>,
+    secrets: Arc<dyn SecretWriter>,
     ids: Arc<dyn IdGenerator>,
 }
 
 impl CreateConnectionHandler {
     pub fn new(
-        repository: Arc<dyn ConnectionRepository>,
-        secrets: Arc<dyn SecretStore>,
+        repository: Arc<dyn ConnectionWriter>,
+        secrets: Arc<dyn SecretWriter>,
         ids: Arc<dyn IdGenerator>,
     ) -> Self {
         Self {
@@ -120,6 +120,7 @@ mod tests {
     use super::*;
     use crate::catalog::domain::{CatalogSnapshot, CatalogState, Database};
     use crate::connections::application::fakes::{FakeRepository, FakeSecrets};
+    use crate::connections::application::{ConnectionReader, SecretReader};
     use crate::connections::domain::{ConnectionProfile, ConnectionSecrets};
     use crate::shared::Timestamp;
     use arka_db_contract::connection::{

@@ -6,20 +6,17 @@ use std::sync::Arc;
 
 use arka_db_contract::connection::UnlockConnection;
 
-use crate::connections::application::{ConnectionRepository, SessionUnlocks};
+use crate::connections::application::{ConnectionReader, SessionUnlocks};
 use crate::connections::domain::ConnectionId;
 use crate::shared::{AppResult, Ctx, DomainError, Handler};
 
 pub struct UnlockConnectionHandler {
-    repository: Arc<dyn ConnectionRepository>,
+    repository: Arc<dyn ConnectionReader>,
     session: Arc<dyn SessionUnlocks>,
 }
 
 impl UnlockConnectionHandler {
-    pub fn new(
-        repository: Arc<dyn ConnectionRepository>,
-        session: Arc<dyn SessionUnlocks>,
-    ) -> Self {
+    pub fn new(repository: Arc<dyn ConnectionReader>, session: Arc<dyn SessionUnlocks>) -> Self {
         Self {
             repository,
             session,
@@ -58,6 +55,7 @@ mod tests {
     use super::*;
 
     use crate::connections::application::fakes::{FakeRepository, FakeSessionUnlocks};
+    use crate::connections::application::ConnectionWriter;
     use crate::connections::domain::{ConnectionName, ConnectionProfile, Environment, SqlitePath};
 
     fn sqlite_profile(environment: Environment) -> ConnectionProfile {

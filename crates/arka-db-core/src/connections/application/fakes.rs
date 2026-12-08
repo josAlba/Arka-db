@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
-use super::{ConnectionRepository, SecretStore, SessionUnlocks};
+use super::{ConnectionReader, ConnectionWriter, SecretReader, SecretWriter, SessionUnlocks};
 use crate::connections::domain::{ConnectionId, ConnectionProfile, SecretKind};
 use crate::shared::{AppResult, DomainError};
 
@@ -15,7 +15,17 @@ pub struct FakeRepository {
     pub reject_save: bool,
 }
 
-impl ConnectionRepository for FakeRepository {
+impl ConnectionReader for FakeRepository {
+    fn list(&self) -> AppResult<Vec<ConnectionProfile>> {
+        Ok(self.profiles.lock().expect("lock").clone())
+    }
+
+    fn find(&self, id: &ConnectionId) -> AppResult<Option<ConnectionProfile>> {
+        Ok(self.list()?.into_iter().find(|profile| profile.id() == id))
+    }
+}
+
+impl ConnectionWriter for FakeRepository {
     fn save(&self, profile: &ConnectionProfile) -> AppResult<()> {
         if self.reject_save {
             return Err(DomainError::new("connections.duplicate-name", "duplicado"));
@@ -31,14 +41,6 @@ impl ConnectionRepository for FakeRepository {
             }
         }
         Ok(())
-    }
-
-    fn list(&self) -> AppResult<Vec<ConnectionProfile>> {
-        Ok(self.profiles.lock().expect("lock").clone())
-    }
-
-    fn find(&self, id: &ConnectionId) -> AppResult<Option<ConnectionProfile>> {
-        Ok(self.list()?.into_iter().find(|profile| profile.id() == id))
     }
 
     fn delete(&self, id: &ConnectionId) -> AppResult<()> {
@@ -77,7 +79,19 @@ pub struct FakeSecrets {
     pub reject_delete: bool,
 }
 
-impl SecretStore for FakeSecrets {
+impl SecretReader for FakeSecrets {
+    fn get(&self, id: &ConnectionId, kind: SecretKind) -> AppResult<Option<String>> {
+        let key = (id.as_str().to_owned(), kind);
+        Ok(self.entries.lock().expect("lock").get(&key).cloned())
+    }
+
+    fn exists(&self, id: &ConnectionId, kind: SecretKind) -> AppResult<bool> {
+        let key = (id.as_str().to_owned(), kind);
+        Ok(self.entries.lock().expect("lock").contains_key(&key))
+    }
+}
+
+impl SecretWriter for FakeSecrets {
     fn set(&self, id: &ConnectionId, kind: SecretKind, value: &str) -> AppResult<()> {
         let key = (id.as_str().to_owned(), kind);
         self.entries
@@ -85,11 +99,6 @@ impl SecretStore for FakeSecrets {
             .expect("lock")
             .insert(key, value.to_owned());
         Ok(())
-    }
-
-    fn get(&self, id: &ConnectionId, kind: SecretKind) -> AppResult<Option<String>> {
-        let key = (id.as_str().to_owned(), kind);
-        Ok(self.entries.lock().expect("lock").get(&key).cloned())
     }
 
     fn delete(&self, id: &ConnectionId, kind: SecretKind) -> AppResult<()> {

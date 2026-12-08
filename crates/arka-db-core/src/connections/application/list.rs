@@ -4,15 +4,15 @@ use std::sync::Arc;
 
 use arka_db_contract::connection::{ConnectionSummaryDto, ListConnections};
 
-use crate::connections::application::{summary_to_dto, ConnectionRepository};
+use crate::connections::application::{summary_to_dto, ConnectionReader};
 use crate::shared::{AppResult, Ctx, Handler};
 
 pub struct ListConnectionsHandler {
-    repository: Arc<dyn ConnectionRepository>,
+    repository: Arc<dyn ConnectionReader>,
 }
 
 impl ListConnectionsHandler {
-    pub fn new(repository: Arc<dyn ConnectionRepository>) -> Self {
+    pub fn new(repository: Arc<dyn ConnectionReader>) -> Self {
         Self { repository }
     }
 }

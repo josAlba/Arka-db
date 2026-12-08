@@ -12,8 +12,8 @@ use arka_db_contract::MutationId;
 
 use crate::connections::application::assemble::assemble;
 use crate::connections::application::{
-    engine_to_dto, environment_to_dto, tls_to_dto, ConnectionRepository, SecretStore,
-    SessionUnlocks,
+    engine_to_dto, environment_to_dto, tls_to_dto, ConnectionReader, ConnectionRepository,
+    SecretReader, SecretStore, SessionUnlocks,
 };
 use crate::connections::domain::{
     ConnectionGroup, ConnectionId, ConnectionName, ConnectionProfile, ReadOnlyPolicy, SecretKind,
@@ -28,12 +28,12 @@ fn not_found(id: &ConnectionId) -> DomainError {
 
 /// Lee el detalle seguro de una conexión. Consulta el llavero, pero no resuelve secretos.
 pub struct ReadConnectionHandler {
-    repository: Arc<dyn ConnectionRepository>,
-    secrets: Arc<dyn SecretStore>,
+    repository: Arc<dyn ConnectionReader>,
+    secrets: Arc<dyn SecretReader>,
 }
 
 impl ReadConnectionHandler {
-    pub fn new(repository: Arc<dyn ConnectionRepository>, secrets: Arc<dyn SecretStore>) -> Self {
+    pub fn new(repository: Arc<dyn ConnectionReader>, secrets: Arc<dyn SecretReader>) -> Self {
         Self {
             repository,
             secrets,
@@ -52,10 +52,10 @@ impl Handler<ReadConnection> for ReadConnectionHandler {
 
 fn detail_to_dto(
     profile: &ConnectionProfile,
-    secrets: &dyn SecretStore,
+    secrets: &dyn SecretReader,
 ) -> AppResult<ConnectionDetailDto> {
     let target = profile.location().server_target();
-    let has_password = secrets.get(profile.id(), SecretKind::Password)?.is_some();
+    let has_password = secrets.exists(profile.id(), SecretKind::Password)?;
     let ssh = match profile.ssh() {
         None => None,
         Some(tunnel) => {
@@ -67,7 +67,7 @@ fn detail_to_dto(
                 SshAuth::Password => ("password", None, Some(SecretKind::SshPassword)),
             };
             let has_secret = match secret_kind {
-                Some(kind) => secrets.get(profile.id(), kind)?.is_some(),
+                Some(kind) => secrets.exists(profile.id(), kind)?,
                 None => false,
             };
             Some(SshSummaryDto {
@@ -429,7 +429,7 @@ mod tests {
     use super::*;
 
     use crate::connections::application::fakes::{FakeRepository, FakeSecrets, FakeSessionUnlocks};
-    use crate::connections::application::SessionUnlocks;
+    use crate::connections::application::{ConnectionWriter, SecretWriter, SessionUnlocks};
     use crate::connections::domain::{Environment, ServerTarget, SshTunnel};
     use arka_db_contract::connection::{EngineKindDto, EnvironmentDto, TlsModeDto};
 

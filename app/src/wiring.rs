@@ -16,21 +16,23 @@ use arka_db_contract::connection::{
 use arka_db_contract::map::ServerMapQuery;
 use arka_db_contract::query::{ExecuteQuery, PreviewQuery};
 use arka_db_core::assistant::application::{
-    AiProvider, ApiKeyStore, AskAssistantHandler, ForgetApiKeyHandler, GetSettingsHandler,
-    ListModelsHandler, PreviewContextHandler, SaveAiSettingsHandler, SaveProfileHandler,
-    SchemaSource, SettingsRepository,
+    AiProvider, ApiKeyReader, ApiKeyWriter, AskAssistantHandler, ForgetApiKeyHandler,
+    GetSettingsHandler, ListModelsHandler, PreviewContextHandler, SaveAiSettingsHandler,
+    SaveProfileHandler, SchemaSource, SettingsReader, SettingsRepository,
 };
 use arka_db_core::catalog::application::{CatalogReader, ReadCatalogHandler};
-use arka_db_core::connections::application::ConnectionRepository;
 use arka_db_core::connections::application::{
+    ConnectionReader as ConnectionsReader, ConnectionRepository, ConnectionWriter,
     CreateConnectionHandler, CreateSqliteConnectionHandler, DeleteConnectionHandler,
-    DuplicateConnectionHandler, ListConnectionsHandler, ReadConnectionHandler, SecretStore,
-    SessionUnlocks, SetConnectionGroupHandler, SetFavoriteHandler, TestConnectionHandler,
-    UnlockConnectionHandler, UpdateAppearanceHandler, UpdateConnectionHandler,
+    DuplicateConnectionHandler, ListConnectionsHandler, ReadConnectionHandler, SecretReader,
+    SecretStore, SecretWriter, SessionUnlocks, SetConnectionGroupHandler, SetFavoriteHandler,
+    TestConnectionHandler, UnlockConnectionHandler, UpdateAppearanceHandler,
+    UpdateConnectionHandler,
 };
 use arka_db_core::map::application::ServerMapHandler;
 use arka_db_core::query::{
-    ConfirmationSigner, ConnectionReader, ExecuteQueryHandler, PreviewQueryHandler, QueryExecutor,
+    ConfirmationSigner, ConnectionReader as QueryConnectionReader, ExecuteQueryHandler,
+    PreviewQueryHandler, QueryExecutor,
 };
 use arka_db_core::shared::{AppResult, Bus, Clock, IdGenerator};
 use arka_db_core::system::{PingHandler, PingQuery};
@@ -53,33 +55,41 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
     let ids = UuidIdGenerator::new();
     let instance_id = ids.next_id();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
-    let repository: Arc<dyn ConnectionRepository> = Arc::new(SqliteProfileRepository::open(store)?);
+    // Una sola instancia del repositorio, proyectada a los puertos de lectura y escritura.
+    let profile_store = Arc::new(SqliteProfileRepository::open(store)?);
+    let repository: Arc<dyn ConnectionRepository> = profile_store.clone();
+    let connections_reader: Arc<dyn ConnectionsReader> = profile_store.clone();
+    let connections_writer: Arc<dyn ConnectionWriter> = profile_store.clone();
     let catalog_reader: Arc<dyn CatalogReader> =
         Arc::new(CatalogReaderRouter::new(Arc::clone(&clock)));
     let query_executor: Arc<dyn QueryExecutor> = Arc::new(QueryExecutorRouter::new());
     let signer: Arc<dyn ConfirmationSigner> =
         Arc::new(HmacConfirmationSigner::new(Arc::clone(&clock))?);
-    let connection_reader: Arc<dyn ConnectionReader> =
-        Arc::new(RepositoryConnectionReader::new(Arc::clone(&repository)));
-    let secrets: Arc<dyn SecretStore> = Arc::new(KeyringSecretStore);
+    let connection_reader: Arc<dyn QueryConnectionReader> = Arc::new(
+        RepositoryConnectionReader::new(Arc::clone(&connections_reader)),
+    );
+    let secrets_store = Arc::new(KeyringSecretStore);
+    let secrets: Arc<dyn SecretStore> = secrets_store.clone();
+    let secrets_reader: Arc<dyn SecretReader> = secrets_store.clone();
+    let secrets_writer: Arc<dyn SecretWriter> = secrets_store.clone();
     let session: Arc<dyn SessionUnlocks> = Arc::new(InMemorySessionUnlocks::default());
     let implemented_engines = arka_db_engines::IMPLEMENTED_ENGINES.len();
 
     bus.register_command::<CreateSqliteConnection, _>(CreateSqliteConnectionHandler::new(
-        Arc::clone(&repository),
+        Arc::clone(&connections_writer),
         Arc::new(UuidIdGenerator::new()),
     ))?;
     bus.register_command::<CreateConnection, _>(CreateConnectionHandler::new(
-        Arc::clone(&repository),
-        Arc::clone(&secrets),
+        Arc::clone(&connections_writer),
+        Arc::clone(&secrets_writer),
         Arc::new(UuidIdGenerator::new()),
     ))?;
     bus.register_command::<UpdateAppearance, _>(UpdateAppearanceHandler::new(Arc::clone(
         &repository,
     )))?;
     bus.register_query::<ReadConnection, _>(ReadConnectionHandler::new(
-        Arc::clone(&repository),
-        Arc::clone(&secrets),
+        Arc::clone(&connections_reader),
+        Arc::clone(&secrets_reader),
     ))?;
     bus.register_command::<UpdateConnection, _>(UpdateConnectionHandler::new(
         Arc::clone(&repository),
@@ -101,23 +111,25 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
         &repository,
     )))?;
     bus.register_command::<UnlockConnection, _>(UnlockConnectionHandler::new(
-        Arc::clone(&repository),
+        Arc::clone(&connections_reader),
         Arc::clone(&session),
     ))?;
     bus.register_query::<TestConnection, _>(TestConnectionHandler::new(
         Arc::clone(&catalog_reader),
         Arc::clone(&clock),
     ))?;
-    bus.register_query::<ListConnections, _>(ListConnectionsHandler::new(Arc::clone(&repository)))?;
+    bus.register_query::<ListConnections, _>(ListConnectionsHandler::new(Arc::clone(
+        &connections_reader,
+    )))?;
     bus.register_query::<ReadCatalog, _>(ReadCatalogHandler::new(
-        Arc::clone(&repository),
+        Arc::clone(&connections_reader),
         Arc::clone(&catalog_reader),
-        Arc::clone(&secrets),
+        Arc::clone(&secrets_reader),
     ))?;
     bus.register_query::<RefreshCatalog, _>(ReadCatalogHandler::new(
-        Arc::clone(&repository),
+        Arc::clone(&connections_reader),
         Arc::clone(&catalog_reader),
-        Arc::clone(&secrets),
+        Arc::clone(&secrets_reader),
     ))?;
     bus.register_query::<PreviewQuery, _>(PreviewQueryHandler::new(
         Arc::clone(&connection_reader),
@@ -125,8 +137,8 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
         Arc::clone(&clock),
     ))?;
     bus.register_command::<ExecuteQuery, _>(ExecuteQueryHandler::new(
-        Arc::clone(&repository),
-        Arc::clone(&secrets),
+        Arc::clone(&connections_reader),
+        Arc::clone(&secrets_reader),
         query_executor,
         signer,
         Arc::clone(&clock),
@@ -136,17 +148,17 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
     register_assistant(
         &mut bus,
         SchemaSource {
-            repository: Arc::clone(&repository),
+            repository: Arc::clone(&connections_reader),
             reader: Arc::clone(&catalog_reader),
-            secrets: Arc::clone(&secrets),
+            secrets: Arc::clone(&secrets_reader),
         },
         store,
     )?;
     bus.register_query::<ServerMapQuery, _>(ServerMapHandler::new(
-        repository,
+        connections_reader,
         catalog_reader,
         Arc::clone(&clock),
-        secrets,
+        secrets_reader,
     ))?;
     bus.register_query::<PingQuery, _>(PingHandler::new(
         "Arka DB",
@@ -160,30 +172,37 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
 }
 
 fn register_assistant(bus: &mut Bus, schema: SchemaSource, store: &Path) -> AppResult<()> {
-    let settings: Arc<dyn SettingsRepository> = Arc::new(SqliteSettingsRepository::open(store)?);
-    let keys: Arc<dyn ApiKeyStore> = Arc::new(KeyringSecretStore);
+    let settings_store = Arc::new(SqliteSettingsRepository::open(store)?);
+    let settings: Arc<dyn SettingsRepository> = settings_store.clone();
+    let settings_reader: Arc<dyn SettingsReader> = settings_store.clone();
+    let key_store = Arc::new(KeyringSecretStore);
+    let keys_reader: Arc<dyn ApiKeyReader> = key_store.clone();
+    let keys_writer: Arc<dyn ApiKeyWriter> = key_store.clone();
     let provider: Arc<dyn AiProvider> = Arc::new(OpenRouterProvider::default());
 
     bus.register_query::<GetSettings, _>(GetSettingsHandler::new(
-        Arc::clone(&settings),
-        Arc::clone(&keys),
+        Arc::clone(&settings_reader),
+        Arc::clone(&keys_reader),
     ))?;
     bus.register_command::<SaveProfile, _>(SaveProfileHandler::new(Arc::clone(&settings)))?;
     bus.register_command::<SaveAiSettings, _>(SaveAiSettingsHandler::new(
         Arc::clone(&settings),
-        Arc::clone(&keys),
+        Arc::clone(&keys_writer),
     ))?;
-    bus.register_command::<ForgetApiKey, _>(ForgetApiKeyHandler::new(Arc::clone(&keys)))?;
+    bus.register_command::<ForgetApiKey, _>(ForgetApiKeyHandler::new(Arc::clone(&keys_writer)))?;
     bus.register_query::<ListModels, _>(ListModelsHandler::new(
-        Arc::clone(&keys),
+        Arc::clone(&keys_reader),
         Arc::clone(&provider),
     ))?;
     bus.register_query::<PreviewContext, _>(PreviewContextHandler::new(
-        Arc::clone(&settings),
+        Arc::clone(&settings_reader),
         schema.clone(),
     ))?;
     bus.register_query::<AskAssistant, _>(AskAssistantHandler::new(
-        settings, keys, provider, schema,
+        settings_reader,
+        keys_reader,
+        provider,
+        schema,
     ))?;
     Ok(())
 }

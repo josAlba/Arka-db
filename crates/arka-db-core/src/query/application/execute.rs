@@ -20,7 +20,7 @@ use arka_db_contract::query::{
 };
 use arka_db_contract::{MutationId, StreamEvent};
 
-use crate::connections::application::{ConnectionRepository, SecretStore, SessionUnlocks};
+use crate::connections::application::{ConnectionReader, SecretReader, SessionUnlocks};
 use crate::connections::domain::{ConnectionId, ConnectionProfile};
 use crate::query::application::{
     error_dto, statement_to_dto, summary_to_dto, ConfirmationSigner, QueryExecutor,
@@ -29,8 +29,8 @@ use crate::query::domain::{ColumnMeta, QueryOptions, QueryOutcome, SqlScript, St
 use crate::shared::{AppResult, Clock, Ctx, DomainError, Handler, IdGenerator};
 
 pub struct ExecuteQueryHandler {
-    repository: Arc<dyn ConnectionRepository>,
-    secrets: Arc<dyn SecretStore>,
+    repository: Arc<dyn ConnectionReader>,
+    secrets: Arc<dyn SecretReader>,
     executor: Arc<dyn QueryExecutor>,
     signer: Arc<dyn ConfirmationSigner>,
     clock: Arc<dyn Clock>,
@@ -41,8 +41,8 @@ pub struct ExecuteQueryHandler {
 impl ExecuteQueryHandler {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        repository: Arc<dyn ConnectionRepository>,
-        secrets: Arc<dyn SecretStore>,
+        repository: Arc<dyn ConnectionReader>,
+        secrets: Arc<dyn SecretReader>,
         executor: Arc<dyn QueryExecutor>,
         signer: Arc<dyn ConfirmationSigner>,
         clock: Arc<dyn Clock>,
@@ -306,8 +306,8 @@ mod tests {
     use serde_json::json;
 
     use crate::connections::application::fakes::{FakeRepository, FakeSecrets, FakeSessionUnlocks};
-    use crate::connections::application::SessionUnlocks;
     use crate::connections::application::UnlockConnectionHandler;
+    use crate::connections::application::{ConnectionWriter, SessionUnlocks};
     use crate::connections::domain::{
         ConnectionName, ConnectionProfile, ConnectionSecrets, Environment, SqlitePath,
     };

@@ -19,7 +19,10 @@ pub use manage::{
     DeleteConnectionHandler, DuplicateConnectionHandler, ReadConnectionHandler,
     SetConnectionGroupHandler, SetFavoriteHandler, UpdateConnectionHandler,
 };
-pub use repo::{ConnectionRepository, SecretStore};
+pub use repo::{
+    ConnectionReader, ConnectionRepository, ConnectionWriter, SecretReader, SecretStore,
+    SecretWriter,
+};
 pub use session::SessionUnlocks;
 pub use unlock::UnlockConnectionHandler;
 

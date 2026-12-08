@@ -5,18 +5,18 @@ use std::sync::Arc;
 use arka_db_contract::connection::CreateSqliteConnection;
 use arka_db_contract::MutationId;
 
-use crate::connections::application::{environment_from_dto, ConnectionRepository};
+use crate::connections::application::{environment_from_dto, ConnectionWriter};
 use crate::connections::domain::{ConnectionId, ConnectionName, ConnectionProfile, SqlitePath};
 use crate::shared::{AppResult, Ctx, Handler, IdGenerator};
 
 /// Crea una conexión SQLite validando nombre y ruta, y la persiste sin secretos.
 pub struct CreateSqliteConnectionHandler {
-    repository: Arc<dyn ConnectionRepository>,
+    repository: Arc<dyn ConnectionWriter>,
     ids: Arc<dyn IdGenerator>,
 }
 
 impl CreateSqliteConnectionHandler {
-    pub fn new(repository: Arc<dyn ConnectionRepository>, ids: Arc<dyn IdGenerator>) -> Self {
+    pub fn new(repository: Arc<dyn ConnectionWriter>, ids: Arc<dyn IdGenerator>) -> Self {
         Self { repository, ids }
     }
 }
@@ -39,7 +39,9 @@ impl Handler<CreateSqliteConnection> for CreateSqliteConnectionHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::connections::application::{summary_to_dto, ListConnectionsHandler};
+    use crate::connections::application::{
+        summary_to_dto, ConnectionReader, ListConnectionsHandler,
+    };
     use arka_db_contract::connection::{EnvironmentDto, ListConnections};
     use std::sync::Mutex;
 
@@ -48,25 +50,13 @@ mod tests {
         profiles: Mutex<Vec<ConnectionProfile>>,
     }
 
-    impl ConnectionRepository for FakeRepository {
-        fn save(&self, profile: &ConnectionProfile) -> AppResult<()> {
-            self.profiles
-                .lock()
-                .map_err(|_| crate::shared::DomainError::new("test.lock", "lock envenenado"))?
-                .push(profile.clone());
-            Ok(())
-        }
-
+    impl ConnectionReader for FakeRepository {
         fn list(&self) -> AppResult<Vec<ConnectionProfile>> {
             Ok(self
                 .profiles
                 .lock()
                 .map_err(|_| crate::shared::DomainError::new("test.lock", "lock envenenado"))?
                 .clone())
-        }
-
-        fn update(&self, _profile: &ConnectionProfile) -> AppResult<()> {
-            Ok(())
         }
 
         fn find(&self, id: &ConnectionId) -> AppResult<Option<ConnectionProfile>> {
@@ -77,6 +67,20 @@ mod tests {
                 .iter()
                 .find(|profile| profile.id() == id)
                 .cloned())
+        }
+    }
+
+    impl ConnectionWriter for FakeRepository {
+        fn save(&self, profile: &ConnectionProfile) -> AppResult<()> {
+            self.profiles
+                .lock()
+                .map_err(|_| crate::shared::DomainError::new("test.lock", "lock envenenado"))?
+                .push(profile.clone());
+            Ok(())
+        }
+
+        fn update(&self, _profile: &ConnectionProfile) -> AppResult<()> {
+            Ok(())
         }
 
         fn delete(&self, id: &ConnectionId) -> AppResult<()> {

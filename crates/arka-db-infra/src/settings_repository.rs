@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
-use arka_db_core::assistant::application::SettingsRepository;
+use arka_db_core::assistant::application::{SettingsReader, SettingsWriter};
 use arka_db_core::assistant::domain::{AiSettings, Settings, UserProfile};
 use arka_db_core::shared::{AppResult, DomainError};
 use rusqlite::{params, Connection};
@@ -45,8 +45,8 @@ impl SqliteSettingsRepository {
     }
 }
 
-impl SettingsRepository for SqliteSettingsRepository {
-    fn load(&self) -> AppResult<Settings> {
+impl SettingsReader for SqliteSettingsRepository {
+    fn get(&self) -> AppResult<Settings> {
         let connection = self.lock()?;
         let mut statement = connection
             .prepare("SELECT key, value FROM settings")
@@ -68,7 +68,9 @@ impl SettingsRepository for SqliteSettingsRepository {
             )?,
         })
     }
+}
 
+impl SettingsWriter for SqliteSettingsRepository {
     fn save(&self, settings: &Settings) -> AppResult<()> {
         let values = [
             ("profile.name", settings.profile.display_name().to_owned()),
@@ -110,7 +112,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let mut settings = SqliteSettingsRepository::open(&path)
             .expect("abrir")
-            .load()
+            .get()
             .expect("vacío");
         assert_eq!(settings, Settings::default());
 
@@ -122,11 +124,11 @@ mod tests {
             .expect("guardar");
 
         let reopened = SqliteSettingsRepository::open(&path).expect("abrir");
-        assert_eq!(reopened.load().expect("leer"), settings);
+        assert_eq!(reopened.get().expect("leer"), settings);
 
         settings.ai = AiSettings::default();
         reopened.save(&settings).expect("quitar modelo");
-        assert_eq!(reopened.load().expect("leer"), settings);
+        assert_eq!(reopened.get().expect("leer"), settings);
         std::fs::remove_file(path).expect("limpiar");
     }
 }
