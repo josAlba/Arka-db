@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Grafo ER de una base (F-04): pan, zoom y foco naranja sobre la tabla seleccionada.
+//!
+//! El núcleo entrega nodos, aristas, cardinalidad y coordenadas mediante `schema.graph`; esta
+//! vista solo se encarga de la cámara, la presentación y el estado de carga.
 
+use arka_db_contract::schema::{GraphNodeDto, SchemaGraphDto};
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::features::map::Workspace;
-use crate::features::schema::layout::{layout, Layout, NodeBox, VISIBLE_COLUMNS};
-use crate::features::schema::relations::{Cardinality, Focus, SchemaModel, TableEntry};
+use crate::features::schema::relations::{cardinality_modifier, edge_focus, focus, Focus};
 use crate::features::settings::Shell;
 use crate::features::tree::model::{DbRef, TableRef};
+
+const VISIBLE_COLUMNS: usize = 7;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Camera {
@@ -20,6 +25,25 @@ struct Camera {
 
 const MIN_SCALE: f64 = 0.12;
 const MAX_SCALE: f64 = 2.0;
+
+/// Estado de la vista según lo que haya en el workspace para la base abierta.
+#[derive(Debug)]
+enum GraphState<'a> {
+    Loading,
+    Error(&'a str),
+    Empty,
+    Ready(&'a SchemaGraphDto),
+}
+
+fn graph_state<'a>(graph: Option<&'a SchemaGraphDto>, error: Option<&'a str>) -> GraphState<'a> {
+    match (graph, error) {
+        // Un fallo al refrescar se muestra aunque quede una copia anterior en caché.
+        (_, Some(message)) => GraphState::Error(message),
+        (Some(graph), None) if graph.nodes.is_empty() => GraphState::Empty,
+        (Some(graph), None) => GraphState::Ready(graph),
+        (None, None) => GraphState::Loading,
+    }
+}
 
 /// Texto de frescura del catálogo sin depender del reloj del sistema (F-02.4).
 fn freshness_label(refreshed_at_unix_ms: i64, now_unix_ms: f64) -> String {
@@ -40,19 +64,19 @@ fn freshness_label(refreshed_at_unix_ms: i64, now_unix_ms: f64) -> String {
     }
 }
 
-fn fit(layout: &Layout, width: f64, height: f64) -> Camera {
-    let scale = ((width - 80.0) / layout.width.max(1.0))
-        .min((height - 80.0) / layout.height.max(1.0))
+fn fit(graph: &SchemaGraphDto, width: f64, height: f64) -> Camera {
+    let scale = ((width - 80.0) / graph.width.max(1.0))
+        .min((height - 80.0) / graph.height.max(1.0))
         .clamp(MIN_SCALE, 1.0);
     Camera {
-        x: (width - layout.width * scale) / 2.0,
-        y: ((height - layout.height * scale) / 2.0).max(24.0),
+        x: (width - graph.width * scale) / 2.0,
+        y: ((height - graph.height * scale) / 2.0).max(24.0),
         scale,
     }
 }
 
 /// Curva entre los bordes enfrentados de dos nodos, y su punto medio.
-fn edge_path(from: NodeBox, to: NodeBox) -> (String, f64, f64) {
+fn edge_path(from: &GraphNodeDto, to: &GraphNodeDto) -> (String, f64, f64) {
     let y1 = from.y + from.height / 2.0;
     let y2 = to.y + to.height / 2.0;
     let (x1, x2, bend) = if from.x + from.width <= to.x {
@@ -80,27 +104,33 @@ fn edge_path(from: NodeBox, to: NodeBox) -> (String, f64, f64) {
 fn table_node(
     workspace: Workspace,
     db: DbRef,
-    entry: TableEntry,
-    node: NodeBox,
-    focus: Memo<Focus>,
+    node: GraphNodeDto,
+    node_focus: Memo<Focus>,
     order: usize,
 ) -> impl IntoView {
+    let GraphNodeDto {
+        schema,
+        table,
+        x,
+        y,
+        width,
+        height,
+    } = node;
     let reference = TableRef {
         db,
-        schema: entry.schema.clone(),
-        table: entry.table.name.clone(),
+        schema,
+        table: table.name.clone(),
     };
-    let foreign: Vec<&String> = entry
-        .table
+    let foreign: Vec<&str> = table
         .foreign_keys
         .iter()
-        .flat_map(|key| &key.columns)
+        .flat_map(|key| key.columns.iter().map(String::as_str))
         .collect();
-    let mut columns = entry.table.columns.clone();
+    let mut columns = table.columns.clone();
     columns.sort_by_key(|column| {
         (
             !column.is_primary_key,
-            !foreign.contains(&&column.name),
+            !foreign.contains(&column.name.as_str()),
             column.ordinal,
         )
     });
@@ -111,7 +141,7 @@ fn table_node(
         .map(|column| {
             let badge = if column.is_primary_key {
                 "PK"
-            } else if foreign.contains(&&column.name) {
+            } else if foreign.contains(&column.name.as_str()) {
                 "FK"
             } else {
                 ""
@@ -125,29 +155,32 @@ fn table_node(
             }
         })
         .collect_view();
+    let label = format!("Tabla {}", table.name);
 
     view! {
         <button
             type="button"
-            class=move || format!("er-node er-node--{}", focus.get().class())
+            role="option"
+            class=move || format!("er-node er-node--{}", node_focus.get().class())
             style=format!(
-                "left:{}px;top:{}px;width:{}px;height:{}px;--order:{}",
-                node.x, node.y, node.width, node.height, order.min(30),
+                "left:{x}px;top:{y}px;width:{width}px;height:{height}px;--order:{}",
+                order.min(30),
             )
-            aria-pressed=move || (focus.get() == Focus::Selected).to_string()
+            aria-label=label
+            aria-selected=move || (node_focus.get() == Focus::Selected).to_string()
             on:click=move |event| {
                 event.stop_propagation();
                 workspace.select(reference.clone());
             }
         >
-            <span class="er-node__title">{entry.table.name}</span>
+            <span class="er-node__title">{table.name}</span>
             {rows}
             {(hidden > 0).then(|| view! { <span class="er-node__more">{format!("+{hidden} columnas")}</span> })}
         </button>
     }
 }
 
-fn graph(workspace: Workspace, db: DbRef, model: SchemaModel, plan: Layout) -> impl IntoView {
+fn graph_view(workspace: Workspace, db: DbRef, graph: SchemaGraphDto) -> impl IntoView {
     let viewport = NodeRef::<leptos::html::Div>::new();
     let camera = RwSignal::new(Camera {
         x: 40.0,
@@ -168,22 +201,23 @@ fn graph(workspace: Workspace, db: DbRef, model: SchemaModel, plan: Layout) -> i
             .unwrap_or((1000.0, 700.0))
     };
 
-    let model = StoredValue::new(model);
-    let plan = StoredValue::new(plan);
+    let model = StoredValue::new(graph);
     let selected = Memo::new({
         let db = db.clone();
         move |_| {
-            workspace
-                .selected
-                .get()
-                .filter(|table| table.db == db)
-                .and_then(|table| model.with_value(|m| m.find(&table.schema, &table.table)))
+            let table = workspace.selected.get().filter(|table| table.db == db)?;
+            model.with_value(|graph| {
+                graph
+                    .nodes
+                    .iter()
+                    .position(|node| node.schema == table.schema && node.table.name == table.table)
+            })
         }
     });
 
     let fit_all = move || {
         let (width, height) = size();
-        camera.set(plan.with_value(|plan| fit(plan, width, height)));
+        camera.set(model.with_value(|graph| fit(graph, width, height)));
     };
 
     // Primer encuadre; después, la cámara acompaña a la selección sin mover los nodos.
@@ -195,13 +229,20 @@ fn graph(workspace: Workspace, db: DbRef, model: SchemaModel, plan: Layout) -> i
                 fit_all();
             }
             if let Some(index) = target {
-                let node = plan.with_value(|plan| plan.nodes[index]);
-                let (width, height) = size();
-                camera.update(|camera| {
-                    camera.scale = camera.scale.max(0.75);
-                    camera.x = width / 2.0 - (node.x + node.width / 2.0) * camera.scale;
-                    camera.y = height / 2.0 - (node.y + node.height / 2.0) * camera.scale;
+                let center = model.with_value(|graph| {
+                    graph
+                        .nodes
+                        .get(index)
+                        .map(|node| (node.x + node.width / 2.0, node.y + node.height / 2.0))
                 });
+                if let Some((center_x, center_y)) = center {
+                    let (width, height) = size();
+                    camera.update(|camera| {
+                        camera.scale = camera.scale.max(0.75);
+                        camera.x = width / 2.0 - center_x * camera.scale;
+                        camera.y = height / 2.0 - center_y * camera.scale;
+                    });
+                }
             }
         });
     });
@@ -216,58 +257,66 @@ fn graph(workspace: Workspace, db: DbRef, model: SchemaModel, plan: Layout) -> i
         });
     };
 
-    let edges = model.with_value(|m| {
-        m.edges
-            .iter()
-            .map(|edge| {
-                let (from, to) = (edge.from, edge.to);
-                let (path, x, y) =
-                    plan.with_value(|plan| edge_path(plan.nodes[from], plan.nodes[to]));
-                let many = edge.cardinality == Cardinality::ManyToMany;
-                let class = move || {
-                    let state = match selected.get() {
-                        None => "neutral",
-                        Some(index) if index == from || index == to => "active",
-                        Some(_) => "muted",
-                    };
-                    let kind = if many { " er-edge--many" } else { "" };
-                    format!("er-edge er-edge--{state}{kind}")
-                };
-                view! {
-                    <g class=class>
-                        <title>{edge.label.clone()}</title>
-                        <path class="er-edge__line" d=path pathLength="1"></path>
-                        <rect class="er-edge__pill" x=x - 18.0 y=y - 10.0 width="36" height="20" rx="10"></rect>
-                        <text class="er-edge__text" x=x y=y + 4.0>{edge.cardinality.label()}</text>
-                    </g>
-                }
-            })
-            .collect_view()
-    });
+    let edges = move || {
+        // Con una tabla seleccionada solo se dibuja su vecindario directo.
+        let active = selected.get();
+        model.with_value(|graph| {
+            graph
+                .edges
+                .iter()
+                .filter(|edge| {
+                    active.is_none_or(|index| edge.from == index || edge.to == index)
+                })
+                .filter_map(|edge| {
+                    let from = graph.nodes.get(edge.from)?;
+                    let to = graph.nodes.get(edge.to)?;
+                    let (path, x, y) = edge_path(from, to);
+                    let many = cardinality_modifier(edge.cardinality);
+                    let label = edge.label.clone();
+                    let cardinality = edge.cardinality;
+                    let class = format!(
+                        "er-edge er-edge--{}{many}",
+                        edge_focus(active, edge.from, edge.to).class()
+                    );
+                    Some(view! {
+                        <g class=class>
+                            <title>{label}</title>
+                            <path class="er-edge__line" d=path pathLength="1"></path>
+                            <rect class="er-edge__pill" x=x - 18.0 y=y - 10.0 width="36" height="20" rx="10"></rect>
+                            <text class="er-edge__text" x=x y=y + 4.0>{cardinality.label()}</text>
+                        </g>
+                    })
+                })
+                .collect_view()
+        })
+    };
 
-    let nodes = model.with_value(|m| {
-        m.tables
+    let nodes = model.with_value(|graph| {
+        graph
+            .nodes
             .iter()
             .cloned()
             .enumerate()
-            .map(|(index, entry)| {
-                let focus = Memo::new(move |_| {
-                    let selected = selected.get();
-                    model.with_value(|m| m.focus(selected, index))
+            .map(|(index, node)| {
+                let node_focus = Memo::new(move |_| {
+                    model.with_value(|graph| focus(&graph.edges, selected.get(), index))
                 });
-                let node = plan.with_value(|plan| plan.nodes[index]);
-                table_node(workspace, db.clone(), entry, node, focus, index)
+                table_node(workspace, db.clone(), node, node_focus, index)
             })
             .collect_view()
     });
 
     let summary = move || {
-        model.with_value(|m| {
-            let totals = format!("{} tablas · {} relaciones", m.tables.len(), m.edges.len());
+        model.with_value(|graph| {
+            let totals = format!(
+                "{} tablas · {} relaciones",
+                graph.nodes.len(),
+                graph.edges.len()
+            );
             let Some(index) = selected.get() else {
                 return totals;
             };
-            let related: Vec<String> = m
+            let related: Vec<String> = graph
                 .edges
                 .iter()
                 .filter(|edge| edge.from == index || edge.to == index)
@@ -277,11 +326,11 @@ fn graph(workspace: Workspace, db: DbRef, model: SchemaModel, plan: Layout) -> i
                     } else {
                         edge.from
                     };
-                    format!(
-                        "{} {}",
-                        m.tables[other].table.name,
-                        edge.cardinality.label()
-                    )
+                    let name = graph
+                        .nodes
+                        .get(other)
+                        .map_or("?", |node| node.table.name.as_str());
+                    format!("{name} {}", edge.cardinality.label())
                 })
                 .collect();
             let related = if related.is_empty() {
@@ -291,7 +340,7 @@ fn graph(workspace: Workspace, db: DbRef, model: SchemaModel, plan: Layout) -> i
             };
             format!(
                 "Seleccionada: {} · {related} · {totals}",
-                m.tables[index].table.name
+                graph.nodes[index].table.name
             )
         })
     };
@@ -345,6 +394,8 @@ fn graph(workspace: Workspace, db: DbRef, model: SchemaModel, plan: Layout) -> i
         >
             <div
                 class="er-world"
+                role="listbox"
+                aria-label="Tablas del esquema"
                 style=move || {
                     let camera = camera.get();
                     format!("transform:translate({}px,{}px) scale({})", camera.x, camera.y, camera.scale)
@@ -389,18 +440,21 @@ pub fn SchemaView() -> impl IntoView {
     });
     on_cleanup(move || escape.remove());
 
-    // Solo se reconstruye al cambiar de base o llegar su catálogo.
+    // Entrar o cambiar de base dispara la lectura del grafo; el workspace deduplica.
+    Effect::new(move |_| {
+        if let Some(db) = workspace.open.get() {
+            workspace.load_graph(db);
+        }
+    });
+
+    // Solo se reconstruye al cambiar de base o llegar el grafo.
     let content = Memo::new(move |_| {
         let db = workspace.open.get()?;
-        let database = workspace.catalogs.with(|catalogs| {
-            catalogs
-                .get(&db.connection)?
-                .databases
-                .iter()
-                .find(|database| database.name == db.database)
-                .cloned()
-        });
-        Some((db, database))
+        let graph = workspace.graphs.with(|graphs| graphs.get(&db).cloned());
+        let error = workspace
+            .graph_errors
+            .with(|errors| errors.get(&db).cloned());
+        Some((db, graph, error))
     });
 
     let status = move || {
@@ -444,17 +498,34 @@ pub fn SchemaView() -> impl IntoView {
             <span class="er-status" role="status">{status}</span>
         </header>
         {move || {
-            content.get().map(|(db, database)| match database {
-                Some(database) => {
-                    let model = SchemaModel::new(&database);
-                    if model.tables.is_empty() {
+            content.get().map(|(db, graph, error)| {
+                match graph_state(graph.as_ref(), error.as_deref()) {
+                    GraphState::Loading => {
+                        view! { <p class="er-message">"Leyendo esquema…"</p> }.into_any()
+                    }
+                    GraphState::Empty => {
                         view! { <p class="er-message">"Esta base no tiene tablas."</p> }.into_any()
-                    } else {
-                        let plan = layout(&model);
-                        graph(workspace, db, model, plan).into_any()
+                    }
+                    GraphState::Error(message) => {
+                        let retry = db.clone();
+                        view! {
+                            <div class="er-message er-message--error" role="alert">
+                                <p>{message.to_owned()}</p>
+                                <button
+                                    type="button"
+                                    class="button"
+                                    on:click=move |_| workspace.refresh_graph(retry.clone())
+                                >
+                                    "Reintentar"
+                                </button>
+                            </div>
+                        }
+                        .into_any()
+                    }
+                    GraphState::Ready(graph) => {
+                        graph_view(workspace, db, graph.clone()).into_any()
                     }
                 }
-                None => view! { <p class="er-message">"Leyendo catálogo…"</p> }.into_any(),
             })
         }}
     }
@@ -462,7 +533,32 @@ pub fn SchemaView() -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
-    use super::freshness_label;
+    use arka_db_contract::schema::{GraphNodeDto, SchemaGraphDto};
+
+    use super::{freshness_label, graph_state, GraphState};
+    use crate::features::fixtures::table;
+
+    fn graph(nodes: Vec<GraphNodeDto>) -> SchemaGraphDto {
+        SchemaGraphDto {
+            connection: "pg".to_owned(),
+            database: "shop".to_owned(),
+            nodes,
+            edges: Vec::new(),
+            width: 220.0,
+            height: 64.0,
+        }
+    }
+
+    fn node() -> GraphNodeDto {
+        GraphNodeDto {
+            schema: "main".to_owned(),
+            table: table("customers", &["id"], &["id"], &[]),
+            x: 0.0,
+            y: 0.0,
+            width: 220.0,
+            height: 64.0,
+        }
+    }
 
     #[test]
     fn f_02_4_freshness_label_summarizes_elapsed_time() {
@@ -487,5 +583,27 @@ mod tests {
         );
         // Un reloj adelantado no produce una antigüedad negativa.
         assert_eq!(freshness_label(1_700_000_001_000, now), "Actualizado ahora");
+    }
+
+    #[test]
+    fn f_04_5_graph_state_covers_loading_error_empty_and_ready() {
+        let empty = graph(Vec::new());
+        let ready = graph(vec![node()]);
+
+        assert!(matches!(graph_state(None, None), GraphState::Loading));
+        assert!(matches!(
+            graph_state(None, Some("sin conexión")),
+            GraphState::Error("sin conexión")
+        ));
+        assert!(matches!(graph_state(Some(&empty), None), GraphState::Empty));
+        assert!(matches!(
+            graph_state(Some(&ready), None),
+            GraphState::Ready(_)
+        ));
+        // Un refresco fallido muestra el error aunque exista una copia anterior.
+        assert!(matches!(
+            graph_state(Some(&ready), Some("timeout")),
+            GraphState::Error("timeout")
+        ));
     }
 }

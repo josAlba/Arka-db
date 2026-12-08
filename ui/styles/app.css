@@ -920,6 +920,16 @@ strong {
   color: var(--fg-3);
 }
 
+.er-message--error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-5);
+  color: var(--fg-2);
+  text-align: center;
+}
+
 /* Tree ------------------------------------------------------------------ */
 
 .column-scroll.tree {

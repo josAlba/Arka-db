@@ -14,6 +14,7 @@ use arka_db_contract::connection::{
 };
 use arka_db_contract::map::{ServerMapDto, ServerMapQuery};
 use arka_db_contract::query::{ExecuteQuery, PreviewQuery, QueryConfirmationDto, QueryPreviewDto};
+use arka_db_contract::schema::{ReadSchemaGraph, SchemaGraphDto};
 use arka_db_contract::{
     DispatchRequest, ErrorDto, Message, MessageKind, MutationId, PingOutput, StreamEvent,
 };
@@ -163,6 +164,18 @@ pub async fn refresh_catalog(connection: String) -> Result<CatalogSnapshotDto, I
         .map_err(|error| IpcError::new("ipc.encode", error.to_string()))?;
     let request = DispatchRequest::new(MessageKind::Query, RefreshCatalog::TYPE, payload);
     invoke("dispatch", &request).await
+}
+
+/// Grafo ER de una base con nodos, aristas, cardinalidad y layout ya calculados por el núcleo.
+pub async fn schema_graph(
+    connection: String,
+    database: String,
+) -> Result<SchemaGraphDto, IpcError> {
+    send(ReadSchemaGraph {
+        connection,
+        database,
+    })
+    .await
 }
 
 fn command<M: Message + serde::Serialize>(message: &M) -> Result<DispatchRequest, IpcError> {

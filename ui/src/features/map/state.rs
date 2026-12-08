@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use arka_db_contract::catalog::CatalogSnapshotDto;
 use arka_db_contract::connection::{ConnectionSummaryDto, EnvironmentDto};
 use arka_db_contract::map::ServerMapDto;
+use arka_db_contract::schema::SchemaGraphDto;
 use leptos::prelude::*;
 
 use crate::features::tree::model::{self, DbRef, TableRef};
@@ -28,6 +29,10 @@ pub struct Workspace {
     pub map: RwSignal<Option<ServerMapDto>>,
     pub targets: RwSignal<HashMap<String, ConnectionSummaryDto>>,
     pub catalogs: RwSignal<HashMap<String, CatalogSnapshotDto>>,
+    /// Grafo ER ya calculado por el núcleo para cada base abierta.
+    pub graphs: RwSignal<HashMap<DbRef, SchemaGraphDto>>,
+    /// Último error al leer el grafo, por base; el grafo cacheado no se descarta.
+    pub graph_errors: RwSignal<HashMap<DbRef, String>>,
     /// Conexiones cuya introspección se está refrescando ahora mismo.
     pub refreshing: RwSignal<HashSet<String>>,
     pub expanded: RwSignal<HashSet<String>>,
@@ -38,6 +43,7 @@ pub struct Workspace {
     /// Punto (en % del lienzo) hacia el que se hace el zoom.
     pub origin: RwSignal<(f64, f64)>,
     loading: StoredValue<HashSet<String>>,
+    graph_loading: StoredValue<HashSet<DbRef>>,
 }
 
 impl Workspace {
@@ -47,6 +53,8 @@ impl Workspace {
             map: RwSignal::new(None),
             targets: RwSignal::new(HashMap::new()),
             catalogs: RwSignal::new(HashMap::new()),
+            graphs: RwSignal::new(HashMap::new()),
+            graph_errors: RwSignal::new(HashMap::new()),
             refreshing: RwSignal::new(HashSet::new()),
             expanded: RwSignal::new(HashSet::new()),
             error: RwSignal::new(None),
@@ -54,6 +62,7 @@ impl Workspace {
             selected: RwSignal::new(None),
             origin: RwSignal::new((50.0, 50.0)),
             loading: StoredValue::new(HashSet::new()),
+            graph_loading: StoredValue::new(HashSet::new()),
         }
     }
 
@@ -108,6 +117,74 @@ impl Workspace {
         });
     }
 
+    /// Carga el grafo de una base si aún no está en caché. Varias llamadas seguidas comparten
+    /// la misma petición: el núcleo calcula el layout y la UI solo lo pinta.
+    pub fn load_graph(self, db: DbRef) {
+        let cached = self
+            .graphs
+            .with_untracked(|graphs| graphs.contains_key(&db));
+        if cached || self.graph_loading.with_value(|set| set.contains(&db)) {
+            return;
+        }
+        self.fetch_graph(db, false);
+    }
+
+    /// Fuerza una lectura nueva del grafo (reintento o DDL) sin duplicar peticiones en vuelo.
+    pub fn refresh_graph(self, db: DbRef) {
+        if self.graph_loading.with_value(|set| set.contains(&db)) {
+            return;
+        }
+        self.fetch_graph(db, true);
+    }
+
+    fn fetch_graph(self, db: DbRef, refresh: bool) {
+        if !refresh
+            && self
+                .graphs
+                .with_untracked(|graphs| graphs.contains_key(&db))
+        {
+            return;
+        }
+        self.graph_loading.update_value(|set| {
+            set.insert(db.clone());
+        });
+        let previous_error = self
+            .graph_errors
+            .with_untracked(|errors| errors.get(&db).cloned());
+        self.graph_errors.update(|errors| {
+            errors.remove(&db);
+        });
+        let requested = db.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            match ipc::schema_graph(requested.connection.clone(), requested.database.clone()).await
+            {
+                Ok(graph) => {
+                    self.graphs.update(|graphs| {
+                        graphs.insert(requested.clone(), graph);
+                    });
+                    // Un reintento correcto retira el error que había dejado el fallo anterior.
+                    if let Some(previous) = previous_error {
+                        self.error.update(|error| {
+                            if error.as_ref() == Some(&previous) {
+                                *error = None;
+                            }
+                        });
+                    }
+                }
+                Err(error) => {
+                    let message = error.message().to_owned();
+                    self.graph_errors.update(|errors| {
+                        errors.insert(requested.clone(), message.clone());
+                    });
+                    self.error.set(Some(message));
+                }
+            }
+            self.graph_loading.update_value(|set| {
+                set.remove(&requested);
+            });
+        });
+    }
+
     /// `true` mientras hay una introspección en curso para esta conexión.
     pub fn is_refreshing(&self, connection: &str) -> bool {
         self.refreshing.with(|set| set.contains(connection))
@@ -131,6 +208,24 @@ impl Workspace {
                         catalogs.insert(connection.clone(), snapshot);
                     });
                     self.error.set(None);
+                    // El catálogo cambió: los grafos cacheados de la conexión ya no valen.
+                    let cached: Vec<DbRef> = self.graphs.with_untracked(|graphs| {
+                        graphs
+                            .keys()
+                            .filter(|db| db.connection == connection)
+                            .cloned()
+                            .collect()
+                    });
+                    for db in cached {
+                        self.refresh_graph(db);
+                    }
+                    if let Some(db) = self
+                        .open
+                        .get_untracked()
+                        .filter(|db| db.connection == connection)
+                    {
+                        self.load_graph(db);
+                    }
                 }
                 Err(error) => self.error.set(Some(error.message().to_owned())),
             }
@@ -157,6 +252,7 @@ impl Workspace {
 
     pub fn enter(self, db: DbRef) {
         self.load_catalog(db.connection.clone());
+        self.load_graph(db.clone());
         if self.open.get_untracked().as_ref() != Some(&db) {
             self.selected.set(None);
             self.open.set(Some(db));
