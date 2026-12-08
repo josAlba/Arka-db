@@ -340,8 +340,11 @@ fn deadline(ms: f64) -> js_sys::Promise {
 }
 
 /// Espera a que el canal termine de consumir sus mensajes, sin bloquear para siempre.
+///
+/// 30 s cubre el `fetch` de lotes grandes (10 000 filas) sin dejar la UI colgada si el
+/// `end` se pierde; la promesa no bloquea el hilo.
 async fn wait_for_channel(done: &js_sys::Promise) {
-    let limit = deadline(5_000.0);
+    let limit = deadline(30_000.0);
     let pending = js_sys::Array::of2(done.as_ref(), limit.as_ref());
     let _ = JsFuture::from(js_sys::Promise::race(pending.as_ref())).await;
 }

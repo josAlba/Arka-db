@@ -9,8 +9,105 @@ use arka_db_contract::query::{
 };
 use arka_db_contract::ErrorDto;
 
-/// Filas que se pintan como máximo en el grid; el resto solo vive en memoria.
-pub const MAX_RENDERED_ROWS: usize = 500;
+/// Alto fijo de una fila del grid, en píxeles. Debe coincidir con `.query-grid tbody td` en
+/// `styles/app.css`: la virtualización calcula el rango visible con este valor.
+pub const ROW_HEIGHT: f64 = 28.0;
+
+/// Filas extra que se pintan por encima y por debajo del área visible, para que un scroll
+/// rápido nunca muestre huecos antes de que llegue el siguiente frame.
+pub const OVERSCAN_ROWS: usize = 10;
+
+/// Rango de filas `[start, end)` que hay que montar para un scroll dado (F-07.1/F-07.4).
+///
+/// `scroll_top` y `viewport` llegan en píxeles, tal como los da el DOM; `row_height` debe ser el
+/// mismo alto real de las filas. El resultado se recorta a `total`, de modo que una lista vacía
+/// devuelve `(0, 0)` y un scroll más allá del final devuelve un rango vacío al final.
+pub fn visible_range(
+    total: usize,
+    scroll_top: f64,
+    viewport: f64,
+    row_height: f64,
+    overscan: usize,
+) -> (usize, usize) {
+    if total == 0 {
+        return (0, 0);
+    }
+    if !row_height.is_finite() || row_height <= 0.0 {
+        return (0, total);
+    }
+
+    let top = if scroll_top.is_finite() {
+        scroll_top.max(0.0)
+    } else {
+        0.0
+    };
+    let viewport = if viewport.is_finite() {
+        viewport.max(0.0)
+    } else {
+        0.0
+    };
+
+    let first = (top / row_height).floor() as usize;
+    // Una ventana más pequeña que una fila (o sin medir todavía) sigue pintando al menos una.
+    let visible_rows = ((viewport / row_height).ceil() as usize).max(1);
+
+    let start = first.saturating_sub(overscan).min(total);
+    let end = first
+        .saturating_add(visible_rows)
+        .saturating_add(overscan)
+        .min(total);
+    (start, end.max(start))
+}
+
+/// Acumulador de `RowBatch` entre frames (NFR-14/NFR-15).
+///
+/// El panel no vuelca cada lote a la signal del grid: los acumula aquí y un único
+/// `requestAnimationFrame` aplica todos los pendientes con una sola actualización reactiva.
+/// El orden de llegada se conserva y un cambio de consulta vacía el buffer con [`Self::clear`].
+#[derive(Debug, Default)]
+pub struct RowBuffer {
+    rows: Vec<Vec<CellValueDto>>,
+    schedule_pending: bool,
+}
+
+impl RowBuffer {
+    /// Añade un lote y devuelve `true` si el llamador debe programar el frame de volcado.
+    ///
+    /// Un lote vacío no programa nada; los siguientes se siguen acumulando bajo el mismo frame.
+    pub fn push(&mut self, batch: impl IntoIterator<Item = Vec<CellValueDto>>) -> bool {
+        let before = self.rows.len();
+        self.rows.extend(batch);
+        if self.rows.len() == before || self.schedule_pending {
+            return false;
+        }
+        self.schedule_pending = true;
+        true
+    }
+
+    /// Vacía el buffer y devuelve las filas en orden; desarma el flag de volcado programado.
+    pub fn drain(&mut self) -> Vec<Vec<CellValueDto>> {
+        self.schedule_pending = false;
+        std::mem::take(&mut self.rows)
+    }
+
+    /// Descarta lo pendiente sin pintarlo (consulta nueva, «Limpiar» o desmontaje).
+    pub fn clear(&mut self) {
+        self.rows.clear();
+        self.schedule_pending = false;
+    }
+
+    pub fn scheduled(&self) -> bool {
+        self.schedule_pending
+    }
+
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+}
 
 /// Sentencias que pueden destruir datos. La detección es conservadora: ante la duda, `true`.
 ///
@@ -785,5 +882,77 @@ mod tests {
         // Un preview no destructivo nunca produce confirmación ni permite ejecutar por esta vía.
         let nothing_to_confirm = preview(false, false, None);
         assert!(confirmation_for(&nothing_to_confirm, "Tienda", "").is_err());
+    }
+
+    #[test]
+    fn f_07_1_visible_range_covers_the_viewport_with_overscan() {
+        // Primera pantalla: 10 filas visibles + 10 de overscan por debajo.
+        assert_eq!(visible_range(10_000, 0.0, 280.0, 28.0, 10), (0, 20));
+
+        // En medio, el overscan se reparte arriba y abajo.
+        assert_eq!(
+            visible_range(10_000, 28.0 * 100.0, 280.0, 28.0, 10),
+            (90, 120)
+        );
+
+        // Cerca del final, el rango se recorta al total.
+        assert_eq!(visible_range(100, 28.0 * 90.0, 280.0, 28.0, 10), (80, 100));
+
+        // Sin overscan, solo las filas estrictamente visibles.
+        assert_eq!(visible_range(1_000, 28.0 * 3.0, 56.0, 28.0, 0), (3, 5));
+    }
+
+    #[test]
+    fn f_07_1_visible_range_handles_empty_lists_and_large_scrolls() {
+        assert_eq!(visible_range(0, 0.0, 400.0, 28.0, 10), (0, 0));
+        // Un scroll más allá del final no desborda ni pinta filas.
+        assert_eq!(
+            visible_range(100, 28.0 * 10_000.0, 400.0, 28.0, 10),
+            (100, 100)
+        );
+        // Valores no finitos o un alto inválido degradan a la lista completa, nunca a un panic.
+        assert_eq!(visible_range(5, f64::NAN, 400.0, 28.0, 10), (0, 5));
+        assert_eq!(visible_range(5, 0.0, -10.0, 28.0, 10), (0, 5));
+        assert_eq!(visible_range(5, 0.0, 400.0, 0.0, 10), (0, 5));
+    }
+
+    fn row(value: i64) -> Vec<CellValueDto> {
+        vec![CellValueDto::Int(value)]
+    }
+
+    #[test]
+    fn f_07_1_row_buffer_coalesces_batches_in_order_and_resets_between_queries() {
+        let mut buffer = RowBuffer::default();
+        assert!(buffer.is_empty());
+        assert!(!buffer.scheduled());
+
+        // El primer lote pide un frame; los siguientes se suman al mismo (un solo re-render).
+        assert!(buffer.push(vec![row(0), row(1)]));
+        assert!(!buffer.push(vec![row(2)]));
+        assert!(!buffer.push(vec![row(3)]));
+        assert_eq!(buffer.len(), 4);
+        assert!(buffer.scheduled());
+
+        // Un lote vacío nunca programa un frame por sí solo.
+        let mut empty = RowBuffer::default();
+        assert!(!empty.push(Vec::new()));
+        assert!(!empty.scheduled());
+
+        let drained = buffer.drain();
+        assert_eq!(
+            drained,
+            vec![row(0), row(1), row(2), row(3)],
+            "conserva el orden de llegada",
+        );
+        assert!(buffer.is_empty());
+        assert!(!buffer.scheduled(), "el frame queda desarmado al volcar");
+
+        // Cambio de consulta: lo pendiente se descarta y el siguiente lote vuelve a programar.
+        assert!(buffer.push(vec![row(4)]));
+        buffer.clear();
+        assert!(buffer.is_empty());
+        assert!(!buffer.scheduled());
+        assert!(buffer.push(vec![row(5)]));
+        assert_eq!(buffer.drain(), vec![row(5)]);
     }
 }

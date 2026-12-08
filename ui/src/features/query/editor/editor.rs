@@ -8,6 +8,7 @@
 use arka_db_contract::catalog::DatabaseDto;
 use leptos::html::{Pre, Textarea};
 use leptos::prelude::*;
+use std::time::Duration;
 
 use super::complete::{apply_suggestion, completion_prefix, suggest, Suggestion};
 use super::dialect::SqlDialect;
@@ -67,6 +68,19 @@ pub fn SqlEditor(
     // NFR-13: por encima de 20 000 caracteres se degrada a texto plano para no bloquear la UI.
     const HIGHLIGHT_LIMIT: usize = 20_000;
 
+    // Retardo del autocompletado automático: escribir rápido no recalcula sugerencias por
+    // tecla. `Ctrl/Cmd + Espacio` sigue abriéndolo al instante.
+    const COMPLETION_DELAY_MS: u64 = 120;
+    let completion_timer = StoredValue::new(None::<TimeoutHandle>);
+    let cancel_completion = move || {
+        if let Some(handle) = completion_timer.get_value() {
+            handle.clear();
+        }
+        completion_timer.set_value(None);
+    };
+
+    // El resaltado depende solo de texto, dialecto y marcas de sentencia: el caret no lo
+    // invalida, así que mover el cursor o seleccionar no re-tokeniza el SQL.
     let segments = Memo::new(move |_| {
         let text = state.text.get();
         let mut segments = if text.chars().count() > HIGHLIGHT_LIMIT {
@@ -121,6 +135,7 @@ pub fn SqlEditor(
     });
 
     let close_popup = move || {
+        cancel_completion();
         popup_open.set(false);
         suggestions.set(Vec::new());
         active.set(0);
@@ -172,6 +187,27 @@ pub fn SqlEditor(
         active.set(0);
         popup_open.set(true);
     };
+
+    // Programa la apertura automática con un debounce corto; el atajo manual no pasa por aquí.
+    let schedule_completion = move || {
+        cancel_completion();
+        if state.text.get_untracked().chars().count() > HIGHLIGHT_LIMIT {
+            close_popup();
+            return;
+        }
+        let Ok(handle) = set_timeout_with_handle(
+            move || {
+                completion_timer.set_value(None);
+                open_completion(false);
+            },
+            Duration::from_millis(COMPLETION_DELAY_MS),
+        ) else {
+            return;
+        };
+        completion_timer.set_value(Some(handle));
+    };
+
+    on_cleanup(cancel_completion);
 
     let insert_suggestion = move |suggestion: Suggestion| {
         let Some(textarea) = textarea_ref.get_untracked() else {
@@ -248,7 +284,7 @@ pub fn SqlEditor(
     let on_input = move |event: leptos::ev::Event| {
         state.text.set(event_target_value(&event));
         sync_selection();
-        open_completion(false);
+        schedule_completion();
     };
 
     let on_keydown = move |event: leptos::ev::KeyboardEvent| {
@@ -257,6 +293,7 @@ pub fn SqlEditor(
 
         if modifier && (key == " " || key == "Space" || key == "Spacebar") {
             event.prevent_default();
+            cancel_completion();
             open_completion(true);
             return;
         }
@@ -270,6 +307,7 @@ pub fn SqlEditor(
         if key == "Escape" {
             // Nunca deja que el atajo global cierre la base desde el editor.
             event.stop_propagation();
+            cancel_completion();
             if popup_open.get_untracked() {
                 event.prevent_default();
                 close_popup();

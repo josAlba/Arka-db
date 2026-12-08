@@ -19,7 +19,8 @@ use super::editor::{EditorState, SqlDialect, SqlEditor};
 use super::model::{
     cell_class, cell_text, confirmation_for, consolidate_statements, execution_sql,
     fail_current_statement, settle_cancelled_statements, statement_kind_label, statement_marks,
-    statement_status, unlock_confirmation, upsert_statement, StatementMark, MAX_RENDERED_ROWS,
+    statement_status, unlock_confirmation, upsert_statement, visible_range, RowBuffer,
+    StatementMark, OVERSCAN_ROWS, ROW_HEIGHT,
 };
 use super::timeline::{apply_phase, fail_running, finalize, PhaseView, QueryTimeline};
 use crate::features::map::Workspace;
@@ -39,6 +40,11 @@ struct QueryState {
     cancelling: RwSignal<bool>,
     columns: RwSignal<Vec<ColumnMetaDto>>,
     rows: RwSignal<Vec<Vec<CellValueDto>>>,
+    /// Filas recibidas que aún no se han volcado al grid: se aplican una vez por frame
+    /// para que 40 lotes no provoquen 40 re-render completos (NFR-14/NFR-15).
+    pending_rows: StoredValue<RowBuffer>,
+    /// `requestAnimationFrame` programado para volcar el buffer; se cancela al reiniciar.
+    flush_handle: StoredValue<Option<AnimationFrameRequestHandle>>,
     summary: RwSignal<Option<QuerySummaryDto>>,
     error: RwSignal<Option<String>>,
     request_id: RwSignal<Option<String>>,
@@ -89,6 +95,8 @@ impl QueryState {
             cancelling: RwSignal::new(false),
             columns: RwSignal::new(Vec::new()),
             rows: RwSignal::new(Vec::new()),
+            pending_rows: StoredValue::new(RowBuffer::default()),
+            flush_handle: StoredValue::new(None),
             summary: RwSignal::new(None),
             error: RwSignal::new(None),
             request_id: RwSignal::new(None),
@@ -115,6 +123,8 @@ impl QueryState {
     }
 
     fn reset_results(self) {
+        // Las filas pendientes de otra consulta nunca deben caer en esta.
+        self.discard_pending_rows();
         self.columns.set(Vec::new());
         self.rows.set(Vec::new());
         self.summary.set(None);
@@ -126,6 +136,52 @@ impl QueryState {
         self.preview.set(None);
         self.typed_confirmation.set(String::new());
         self.phases.set(Vec::new());
+    }
+
+    /// Acumula un lote y programa un único volcado por frame; el orden de llegada se conserva.
+    fn enqueue_rows(self, batch: Vec<Vec<CellValueDto>>) {
+        let should_schedule = self
+            .pending_rows
+            .try_update_value(|pending| pending.push(batch))
+            .unwrap_or(false);
+        if !should_schedule {
+            return;
+        }
+
+        let state = self;
+        match request_animation_frame_with_handle(move || state.flush_rows()) {
+            Ok(handle) => self.flush_handle.set_value(Some(handle)),
+            // Sin `requestAnimationFrame` (entorno raro) se pinta ya, sin perder filas.
+            Err(_) => self.flush_rows(),
+        }
+    }
+
+    /// Vuelca el buffer pendiente en una sola actualización reactiva del grid.
+    ///
+    /// También cancela el frame programado: se usa al cerrar la consulta para que el resumen y
+    /// las filas visibles coincidan aunque la ventana esté en segundo plano.
+    fn flush_rows(self) {
+        if let Some(handle) = self.flush_handle.get_value() {
+            handle.cancel();
+        }
+        self.flush_handle.set_value(None);
+        let rows = self
+            .pending_rows
+            .try_update_value(RowBuffer::drain)
+            .unwrap_or_default();
+        if rows.is_empty() {
+            return;
+        }
+        self.rows.update(|current| current.extend(rows));
+    }
+
+    /// Descarta las filas pendientes y cancela el frame de volcado.
+    fn discard_pending_rows(self) {
+        if let Some(handle) = self.flush_handle.get_value() {
+            handle.cancel();
+        }
+        self.flush_handle.set_value(None);
+        self.pending_rows.update_value(RowBuffer::clear);
     }
 
     /// Marcas UTF-16 del editor para las sentencias de la última ejecución.
@@ -289,13 +345,15 @@ impl QueryState {
         match event.kind.as_str() {
             QUERY_STARTED => {
                 if let Ok(started) = serde_json::from_value::<QueryStartedDto>(event.payload) {
+                    // Nueva ejecución: nada de lo pendiente de otra consulta puede colarse.
+                    self.discard_pending_rows();
                     self.columns.set(started.columns);
                     self.rows.set(Vec::new());
                 }
             }
             QUERY_ROWS => {
                 if let Ok(batch) = serde_json::from_value::<RowBatchDto>(event.payload) {
-                    self.rows.update(|rows| rows.extend(batch.rows));
+                    self.enqueue_rows(batch.rows);
                 }
             }
             QUERY_PHASE => {
@@ -313,6 +371,9 @@ impl QueryState {
                 }
             }
             QUERY_FINISHED => {
+                // El resumen cierra la consulta: lo pendiente se pinta ya para que sus filas
+                // no esperen a un frame que quizá no llegue (pestaña en segundo plano).
+                self.flush_rows();
                 if let Ok(summary) = serde_json::from_value::<QuerySummaryDto>(event.payload) {
                     // El resumen consolida las fases (F-07.7) y las sentencias (F-07.8).
                     self.phases.update(|phases| {
@@ -338,6 +399,8 @@ impl QueryState {
                 self.request_id.set(None);
             }
             QUERY_FAILED => {
+                // Las filas anteriores al error son válidas y deben quedar visibles.
+                self.flush_rows();
                 let message = match serde_json::from_value::<ErrorDto>(event.payload) {
                     // El token caducó o el dominio exige confirmación: nunca se reintenta a ciegas.
                     Ok(error) if error.code == "query.confirmation-required" => {
@@ -513,10 +576,55 @@ fn status_text(state: QueryState) -> String {
     }
 }
 
+/// Ancho estable de una columna del grid, en píxeles (F-07.4).
+///
+/// Con `table-layout: fixed` el ancho no depende de las filas montadas: si dependiera del
+/// contenido, la tabla saltaría en cada scroll al entrar filas más largas.
+fn column_width(column: &ColumnMetaDto) -> usize {
+    let name = column.name.chars().count();
+    let data_type = column.data_type.chars().count().min(18);
+    (name.max(data_type) * 8 + 48).clamp(96, 280)
+}
+
+/// Fila hueco del grid virtualizado: reserva la altura de las filas que no se montan.
+///
+/// Se usa una fila por encima y otra por debajo del rango visible; así la barra de scroll
+/// representa las 10 000 filas aunque el DOM solo contenga unas decenas (F-07.1).
+fn spacer_row(rows: usize, columns: usize) -> AnyView {
+    if rows == 0 {
+        return ().into_any();
+    }
+    let height = rows as f64 * ROW_HEIGHT;
+    let colspan = columns.max(1);
+    view! {
+        <tr class="query-grid__spacer" aria-hidden="true">
+            <td colspan=colspan style=format!("height: {height}px")></td>
+        </tr>
+    }
+    .into_any()
+}
+
 #[component]
 pub fn QueryPanel() -> impl IntoView {
     let workspace = expect_context::<Workspace>();
     let state = QueryState::new();
+
+    // Grid virtualizado (F-07.1/F-07.4): solo se montan las filas del viewport más el overscan.
+    // `ROW_HEIGHT` debe coincidir con el CSS o el rango visible se desalinearía del scroll.
+    let grid_ref = NodeRef::<leptos::html::Div>::new();
+    let scroll_top = RwSignal::new(0.0_f64);
+    let viewport = RwSignal::new(400.0_f64);
+    let measure_grid = move || {
+        let Some(grid) = grid_ref.get_untracked() else {
+            return;
+        };
+        // Se lee el DOM en el propio evento de scroll: un solo signal por frame, sin bucles.
+        scroll_top.set(grid.scroll_top() as f64);
+        let height = grid.client_height() as f64;
+        if height > 0.0 {
+            viewport.set(height);
+        }
+    };
 
     // El dialecto del editor arranca en el motor de la conexión y deja de seguirla cuando la
     // persona lo cambia: solo afecta a resaltado y autocompletado, no a la ejecución.
@@ -599,6 +707,34 @@ pub fn QueryPanel() -> impl IntoView {
 
     let marks = Signal::derive(move || state.marks());
 
+    // El alto disponible cambia con la ventana y con el tamaño del panel.
+    let resized = window_event_listener(leptos::ev::resize, move |_| measure_grid());
+    on_cleanup(move || resized.remove());
+
+    // Al empezar una ejecución nueva el grid vuelve arriba; durante el streaming no se toca,
+    // así los lotes que llegan no mueven el scroll ni la selección.
+    Effect::new(move |_| {
+        let _ = state.columns.with(Vec::len);
+        request_animation_frame(move || {
+            if let Some(grid) = grid_ref.get_untracked() {
+                grid.set_scroll_top(0);
+            }
+            scroll_top.set(0.0);
+            measure_grid();
+        });
+    });
+
+    // Rango montado en cada frame; un scroll solo recalcula estas filas, no las 10 000.
+    let visible = Memo::new(move |_| {
+        visible_range(
+            state.rows.with(Vec::len),
+            scroll_top.get(),
+            viewport.get(),
+            ROW_HEIGHT,
+            OVERSCAN_ROWS,
+        )
+    });
+
     // Tras un DDL, el catálogo cacheado ya no sirve: se invalida y se vuelve a introspeccionar.
     Effect::new(move |_| {
         if let Some(connection) = state.catalog_dirty.get() {
@@ -609,6 +745,7 @@ pub fn QueryPanel() -> impl IntoView {
 
     // Al cerrar la base, no se deja una consulta huérfana consumiendo la conexión.
     on_cleanup(move || {
+        state.discard_pending_rows();
         if let Some(request_id) = state.request_id.get_untracked() {
             spawn_local(async move {
                 let _ = ipc::cancel_query(request_id).await;
@@ -986,8 +1123,18 @@ pub fn QueryPanel() -> impl IntoView {
 
             <div class="query-panel__results">
                 <Show when=move || !state.columns.with(Vec::is_empty)>
-                    <div class="query-grid__scroll">
+                    <div class="query-grid__scroll" node_ref=grid_ref on:scroll=move |_| measure_grid()>
                         <table class="query-grid">
+                            <colgroup>
+                                {move || state.columns.get().into_iter().map(|column| {
+                                    view! {
+                                        <col style=format!(
+                                            "width: {}px",
+                                            column_width(&column),
+                                        ) />
+                                    }
+                                }).collect_view()}
+                            </colgroup>
                             <thead>
                                 <tr>
                                     {move || state.columns.get().into_iter().map(|column| {
@@ -1004,33 +1151,67 @@ pub fn QueryPanel() -> impl IntoView {
                                 </tr>
                             </thead>
                             <tbody>
-                                {move || state.rows.with(|rows| {
-                                    rows.iter()
-                                        .take(MAX_RENDERED_ROWS)
-                                        .map(|row| view! {
-                                            <tr>
-                                                {row.iter().map(|cell| {
-                                                    let text = cell_text(cell);
-                                                    let title = text.clone();
-                                                    view! {
-                                                        <td class=cell_class(cell) title=title>{text}</td>
-                                                    }
-                                                }).collect_view()}
-                                            </tr>
-                                        })
-                                        .collect_view()
-                                })}
+                                // Hueco superior: conserva la altura real del scroll sin montar
+                                // las filas que quedan por encima del viewport.
+                                {move || {
+                                    let (start, _) = visible.get();
+                                    spacer_row(start, state.columns.with(Vec::len))
+                                }}
+                                {move || {
+                                    let total = state.rows.with(Vec::len);
+                                    let (start, end) = visible.get();
+                                    let start = start.min(total);
+                                    let end = end.min(total);
+                                    state.rows.with(|rows| {
+                                        rows[start..end]
+                                            .iter()
+                                            .enumerate()
+                                            .map(|(offset, row)| {
+                                                let index = start + offset;
+                                                view! {
+                                                    <tr class="query-grid__row" data-row=index>
+                                                        {row.iter().map(|cell| {
+                                                            let text = cell_text(cell);
+                                                            let title = text.clone();
+                                                            view! {
+                                                                <td class=cell_class(cell) title=title>{text}</td>
+                                                            }
+                                                        }).collect_view()}
+                                                    </tr>
+                                                }
+                                            })
+                                            .collect_view()
+                                    })
+                                }}
+                                // Hueco inferior con las filas que aún no se han montado.
+                                {move || {
+                                    let total = state.rows.with(Vec::len);
+                                    let (_, end) = visible.get();
+                                    let missing = total.saturating_sub(end.min(total));
+                                    spacer_row(missing, state.columns.with(Vec::len))
+                                }}
                             </tbody>
                         </table>
                     </div>
                 </Show>
 
-                <Show when=move || state.rows.with(|rows| rows.len() > MAX_RENDERED_ROWS)>
+                <Show when=move || !state.columns.with(Vec::is_empty)>
                     <p class="query-grid__notice">
-                        {move || format!(
-                            "Mostrando {MAX_RENDERED_ROWS} de {} filas",
-                            state.rows.with(Vec::len),
-                        )}
+                        {move || {
+                            let total = state.rows.with(Vec::len);
+                            let (start, end) = visible.get();
+                            if total == 0 {
+                                "0 filas".to_owned()
+                            } else if start == 0 && end >= total {
+                                format!("{total} filas")
+                            } else {
+                                format!(
+                                    "Mostrando {}–{} de {total} filas",
+                                    start.saturating_add(1),
+                                    end.min(total),
+                                )
+                            }
+                        }}
                     </p>
                 </Show>
 

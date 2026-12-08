@@ -2978,7 +2978,9 @@ kbd {
 
 .query-grid {
   width: 100%;
+  min-width: 100%;
   border-collapse: collapse;
+  table-layout: fixed;
   font-family: var(--font-mono);
   font-size: var(--text-12);
   font-variant-numeric: tabular-nums;
@@ -3001,15 +3003,28 @@ kbd {
 }
 
 .query-grid tbody td {
+  box-sizing: border-box;
   max-width: 260px;
-  padding: 6px 10px;
+  /* Debe coincidir con ROW_HEIGHT en src/features/query/model.rs. */
+  height: 28px;
+  padding: 0 10px;
   overflow: hidden;
   border-bottom: 1px solid var(--line);
+  vertical-align: middle;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.query-grid tbody tr:hover td {
+/* Filas hueco de la virtualización: solo reservan altura, no pintan celdas. */
+.query-grid tbody tr.query-grid__spacer td {
+  max-width: none;
+  height: auto;
+  padding: 0;
+  border: 0;
+  line-height: 0;
+}
+
+.query-grid tbody tr.query-grid__row:hover td {
   background: var(--bg-2);
 }
 
