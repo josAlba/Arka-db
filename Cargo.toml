@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 rust-version = "1.85"
 license = "GPL-3.0-or-later"
@@ -17,10 +17,10 @@ repository = "https://github.com/josAlba/Arka-db"
 authors = ["Arka DB contributors"]
 
 [workspace.dependencies]
-arka-db-contract = { path = "crates/arka-db-contract", version = "0.2.0" }
-arka-db-core = { path = "crates/arka-db-core", version = "0.2.0" }
-arka-db-infra = { path = "crates/arka-db-infra", version = "0.2.0" }
-arka-db-engines = { path = "crates/arka-db-engines", version = "0.2.0" }
+arka-db-contract = { path = "crates/arka-db-contract", version = "0.2.1" }
+arka-db-core = { path = "crates/arka-db-core", version = "0.2.1" }
+arka-db-infra = { path = "crates/arka-db-infra", version = "0.2.1" }
+arka-db-engines = { path = "crates/arka-db-engines", version = "0.2.1" }
 
 async-trait = "0.1"
 rusqlite = { version = "0.37", features = ["bundled"] }

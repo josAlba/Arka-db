@@ -1,0 +1,44 @@
+//! Empaquetado de macOS (docs/sdd/09-ci-cd-releases.md).
+
+use std::path::Path;
+
+fn read(file: &str) -> Vec<u8> {
+    std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).expect(file)
+}
+
+/// Sin firma, ni siquiera ad-hoc, macOS da la app descargada por «dañada».
+#[test]
+fn macos_bundle_is_at_least_adhoc_signed() {
+    let config: serde_json::Value = serde_json::from_slice(&read("tauri.conf.json")).unwrap();
+    assert_eq!(config["bundle"]["macOS"]["signingIdentity"], "-");
+}
+
+/// La rejilla de iconos de macOS deja 100 px transparentes por lado en un lienzo de 1024.
+#[test]
+fn macos_icon_keeps_the_system_margin() {
+    let icns = read("icons/icon.icns");
+    let mut offset = 8;
+    let data = loop {
+        let size = u32::from_be_bytes(icns[offset + 4..offset + 8].try_into().unwrap()) as usize;
+        if &icns[offset..offset + 4] == b"ic10" {
+            break &icns[offset + 8..offset + size];
+        }
+        offset += size;
+    };
+
+    let mut reader = png::Decoder::new(std::io::Cursor::new(data))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut pixels).unwrap();
+    assert_eq!((info.width, info.height), (1024, 1024));
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    let alpha = |x: usize, y: usize| pixels[(y * 1024 + x) * 4 + 3];
+
+    for (x, y) in [(512, 90), (512, 933), (90, 512), (933, 512)] {
+        assert_eq!(alpha(x, y), 0, "el margen ({x},{y}) debe ser transparente");
+    }
+    for (x, y) in [(512, 110), (512, 913), (110, 512), (913, 512)] {
+        assert_eq!(alpha(x, y), 255, "la forma ({x},{y}) debe ser opaca");
+    }
+}
