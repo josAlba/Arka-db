@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use arka_db_core::connections::application::ConnectionRepository;
+use arka_db_core::connections::application::ConnectionReader as ConnectionsReader;
 use arka_db_core::connections::domain::{ConnectionId, ConnectionProfile};
 use arka_db_core::query::{ConfirmationSigner, ConnectionReader};
 use arka_db_core::shared::{AppResult, Clock, DomainError};
@@ -139,13 +139,13 @@ fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
-/// Adaptador mínimo del repositorio de perfiles para las queries del contexto `query`.
+/// Adaptador mínimo del lector de perfiles para las queries del contexto `query`.
 pub struct RepositoryConnectionReader {
-    repository: Arc<dyn ConnectionRepository>,
+    repository: Arc<dyn ConnectionsReader>,
 }
 
 impl RepositoryConnectionReader {
-    pub fn new(repository: Arc<dyn ConnectionRepository>) -> Self {
+    pub fn new(repository: Arc<dyn ConnectionsReader>) -> Self {
         Self { repository }
     }
 }
