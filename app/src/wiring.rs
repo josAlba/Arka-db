@@ -12,6 +12,7 @@ use arka_db_contract::connection::{
     CreateConnection, CreateSqliteConnection, ListConnections, TestConnection, UpdateAppearance,
 };
 use arka_db_contract::map::ServerMapQuery;
+use arka_db_contract::query::ExecuteQuery;
 use arka_db_core::assistant::application::{
     AiProvider, ApiKeyStore, AskAssistantHandler, ForgetApiKeyHandler, GetSettingsHandler,
     ListModelsHandler, PreviewContextHandler, SaveAiSettingsHandler, SaveProfileHandler,
@@ -24,9 +25,10 @@ use arka_db_core::connections::application::{
     TestConnectionHandler, UpdateAppearanceHandler,
 };
 use arka_db_core::map::application::ServerMapHandler;
+use arka_db_core::query::{ExecuteQueryHandler, QueryExecutor};
 use arka_db_core::shared::{AppResult, Bus, Clock, IdGenerator};
 use arka_db_core::system::{PingHandler, PingQuery};
-use arka_db_engines::CatalogReaderRouter;
+use arka_db_engines::{CatalogReaderRouter, QueryExecutorRouter};
 use arka_db_infra::{
     KeyringSecretStore, OpenRouterProvider, SqliteProfileRepository, SqliteSettingsRepository,
     SystemClock, UuidIdGenerator,
@@ -40,10 +42,12 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
     let mut bus = Bus::new();
 
     let ids = UuidIdGenerator::new();
+    let instance_id = ids.next_id();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
     let repository: Arc<dyn ConnectionRepository> = Arc::new(SqliteProfileRepository::open(store)?);
     let catalog_reader: Arc<dyn CatalogReader> =
         Arc::new(CatalogReaderRouter::new(Arc::clone(&clock)));
+    let query_executor: Arc<dyn QueryExecutor> = Arc::new(QueryExecutorRouter::new());
     let secrets: Arc<dyn SecretStore> = Arc::new(KeyringSecretStore);
     let implemented_engines = arka_db_engines::IMPLEMENTED_ENGINES.len();
 
@@ -69,6 +73,13 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
         Arc::clone(&catalog_reader),
         Arc::clone(&secrets),
     ))?;
+    bus.register_command::<ExecuteQuery, _>(ExecuteQueryHandler::new(
+        Arc::clone(&repository),
+        Arc::clone(&secrets),
+        query_executor,
+        Arc::clone(&clock),
+        Arc::new(ids),
+    ))?;
     register_assistant(
         &mut bus,
         SchemaSource {
@@ -87,7 +98,7 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
     bus.register_query::<PingQuery, _>(PingHandler::new(
         "Arka DB",
         env!("CARGO_PKG_VERSION"),
-        ids.next_id(),
+        instance_id,
         implemented_engines,
         clock,
     ))?;

@@ -111,6 +111,7 @@ version = "0.2.2"
 dependencies = [
  "arka-db-core",
  "async-trait",
+ "futures-util",
  "mysql_async",
  "native-tls",
  "postgres-native-tls",

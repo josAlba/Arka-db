@@ -167,7 +167,7 @@ fn group_foreign_keys(rows: Vec<KeyRow>) -> AppResult<BTreeMap<String, Vec<Forei
 
 const SYSTEM_SCHEMAS: [&str; 4] = ["information_schema", "mysql", "performance_schema", "sys"];
 
-async fn connect(
+pub(crate) async fn connect(
     target: &ServerTarget,
     tls: TlsMode,
     secrets: &ConnectionSecrets,
@@ -199,7 +199,7 @@ async fn connect(
     Err(last.unwrap_or_else(|| DomainError::new("mysql.connection-failed", "Sin intentos")))
 }
 
-fn mysql_error(error: mysql_async::Error) -> DomainError {
+pub(crate) fn mysql_error(error: mysql_async::Error) -> DomainError {
     let rejected = matches!(&error, mysql_async::Error::Server(server) if server.code == 1045);
     let base = if rejected {
         DomainError::new("mysql.auth-failed", "Autenticación rechazada")

@@ -11,5 +11,6 @@ pub mod assistant;
 pub mod catalog;
 pub mod connections;
 pub mod map;
+pub mod query;
 pub mod shared;
 pub mod system;

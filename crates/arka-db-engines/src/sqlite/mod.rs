@@ -3,5 +3,7 @@
 //! Adaptador SQLite.
 
 mod catalog;
+mod query;
 
 pub use catalog::SqliteCatalogReader;
+pub use query::SqliteQueryExecutor;

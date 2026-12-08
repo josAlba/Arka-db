@@ -31,46 +31,67 @@ impl CatalogReader for PostgresCatalogReader {
         profile: &ConnectionProfile,
         secrets: &ConnectionSecrets,
     ) -> AppResult<CatalogSnapshot> {
-        let target = profile.location().server_target().ok_or_else(|| {
-            DomainError::new(
-                "pg.invalid-location",
-                "La conexión PostgreSQL no tiene destino",
-            )
-        })?;
-        let mut config = tokio_postgres::Config::new();
-        config.host(target.host()).port(target.port());
-        if let Some(user) = target.username() {
-            config.user(user);
-        }
-        config.dbname(target.database().unwrap_or("postgres"));
-        if let Some(password) = secrets.password.as_deref() {
-            config.password(password);
-        }
-        config
-            .connect_timeout(std::time::Duration::from_secs(10))
-            .ssl_mode(match profile.tls() {
-                TlsMode::Disable => SslMode::Disable,
-                TlsMode::Prefer => SslMode::Prefer,
-                TlsMode::Require | TlsMode::VerifyFull => SslMode::Require,
-            });
-        let verify = profile.tls() == TlsMode::VerifyFull;
-        let connector = native_tls::TlsConnector::builder()
-            .danger_accept_invalid_certs(!verify)
-            .danger_accept_invalid_hostnames(!verify)
-            .build()
-            .map_err(|error| {
-                DomainError::new("pg.tls_failed", "No se pudo preparar TLS")
-                    .with_detail("cause", error.to_string())
-            })?;
-        let (client, connection) = config
-            .connect(MakeTlsConnector::new(connector))
-            .await
-            .map_err(pg_error)?;
-        tokio::spawn(async move {
-            let _ = connection.await;
-        });
+        let client = connect(profile, secrets).await?;
         read_snapshot(&client, profile, self.clock.as_ref()).await
     }
+}
+
+/// Configuración de conexión compartida por catálogo y ejecución.
+pub(crate) fn config(
+    profile: &ConnectionProfile,
+    secrets: &ConnectionSecrets,
+) -> AppResult<tokio_postgres::Config> {
+    let target = profile.location().server_target().ok_or_else(|| {
+        DomainError::new(
+            "pg.invalid-location",
+            "La conexión PostgreSQL no tiene destino",
+        )
+    })?;
+    let mut config = tokio_postgres::Config::new();
+    config.host(target.host()).port(target.port());
+    if let Some(user) = target.username() {
+        config.user(user);
+    }
+    config.dbname(target.database().unwrap_or("postgres"));
+    if let Some(password) = secrets.password.as_deref() {
+        config.password(password);
+    }
+    config
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .ssl_mode(match profile.tls() {
+            TlsMode::Disable => SslMode::Disable,
+            TlsMode::Prefer => SslMode::Prefer,
+            TlsMode::Require | TlsMode::VerifyFull => SslMode::Require,
+        });
+    Ok(config)
+}
+
+/// Conector TLS con la verificación que pide el perfil.
+pub(crate) fn tls_connector(profile: &ConnectionProfile) -> AppResult<MakeTlsConnector> {
+    let verify = profile.tls() == TlsMode::VerifyFull;
+    let connector = native_tls::TlsConnector::builder()
+        .danger_accept_invalid_certs(!verify)
+        .danger_accept_invalid_hostnames(!verify)
+        .build()
+        .map_err(|error| {
+            DomainError::new("pg.tls_failed", "No se pudo preparar TLS")
+                .with_detail("cause", error.to_string())
+        })?;
+    Ok(MakeTlsConnector::new(connector))
+}
+
+/// Abre un cliente y deja el hilo de conexión corriendo en segundo plano.
+pub(crate) async fn connect(
+    profile: &ConnectionProfile,
+    secrets: &ConnectionSecrets,
+) -> AppResult<Client> {
+    let config = config(profile, secrets)?;
+    let connector = tls_connector(profile)?;
+    let (client, connection) = config.connect(connector).await.map_err(pg_error)?;
+    tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    Ok(client)
 }
 
 async fn read_snapshot(
@@ -233,7 +254,7 @@ async fn read_foreign_keys(
         .collect()
 }
 
-fn pg_error(error: tokio_postgres::Error) -> DomainError {
+pub(crate) fn pg_error(error: tokio_postgres::Error) -> DomainError {
     let code = error
         .as_db_error()
         .map(|db| match db.code().code() {
