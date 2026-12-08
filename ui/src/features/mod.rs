@@ -5,6 +5,7 @@ pub mod assistant;
 mod fixtures;
 pub mod icons;
 pub mod map;
+pub mod query;
 pub mod schema;
 pub mod settings;
 pub mod topbar;

@@ -11,10 +11,14 @@ use arka_db_contract::connection::{
     TestConnection, UpdateAppearance,
 };
 use arka_db_contract::map::{ServerMapDto, ServerMapQuery};
-use arka_db_contract::{DispatchRequest, ErrorDto, Message, MessageKind, MutationId, PingOutput};
+use arka_db_contract::query::ExecuteQuery;
+use arka_db_contract::{
+    DispatchRequest, ErrorDto, Message, MessageKind, MutationId, PingOutput, StreamEvent,
+};
 use serde::de::DeserializeOwned;
 use serde::Serialize as _;
 use serde_json::Value;
+use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
@@ -66,20 +70,11 @@ impl IpcError {
 
 /// `true` dentro de la webview de Tauri; `false` al abrir `trunk serve` en un navegador.
 pub fn is_tauri() -> bool {
-    let Some(window) = web_sys::window() else {
-        return false;
-    };
-
-    match js_sys::Reflect::get(&window, &JsValue::from_str("__TAURI_INTERNALS__")) {
-        Ok(internals) => !internals.is_undefined() && !internals.is_null(),
-        Err(_) => false,
-    }
+    internals().is_ok()
 }
 
-async fn invoke<T: DeserializeOwned>(
-    command: &str,
-    request: &DispatchRequest,
-) -> Result<T, IpcError> {
+/// `window.__TAURI_INTERNALS__`, el punto de entrada de Tauri 2 desde Rust/WASM.
+fn internals() -> Result<JsValue, IpcError> {
     let Some(window) = web_sys::window() else {
         return Err(IpcError::new("ipc.no-window", "No hay ventana disponible"));
     };
@@ -91,23 +86,26 @@ async fn invoke<T: DeserializeOwned>(
         return Err(IpcError::not_tauri());
     }
 
+    Ok(internals)
+}
+
+/// Invoca un comando de Tauri con los argumentos ya preparados.
+async fn invoke_args<T: DeserializeOwned>(
+    command: &str,
+    args: &js_sys::Object,
+) -> Result<T, IpcError> {
+    let internals = internals()?;
+
     let invoke_fn = js_sys::Reflect::get(&internals, &JsValue::from_str("invoke"))
         .map_err(|_| IpcError::not_tauri())?
         .dyn_into::<js_sys::Function>()
         .map_err(|_| IpcError::not_tauri())?;
 
-    let args = js_sys::Object::new();
-    let request_value = request
-        .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
-        .map_err(|error| IpcError::new("ipc.encode", error.to_string()))?;
-    js_sys::Reflect::set(&args, &JsValue::from_str("request"), &request_value)
-        .map_err(|_| IpcError::new("ipc.encode", "No se pudo preparar la petición"))?;
-
     let promise = invoke_fn
         .call3(
             &internals,
             &JsValue::from_str(command),
-            &args,
+            args.as_ref(),
             &JsValue::UNDEFINED,
         )
         .map_err(IpcError::from_js)?
@@ -118,6 +116,20 @@ async fn invoke<T: DeserializeOwned>(
 
     serde_wasm_bindgen::from_value(resolved)
         .map_err(|error| IpcError::new("ipc.decode", error.to_string()))
+}
+
+async fn invoke<T: DeserializeOwned>(
+    command: &str,
+    request: &DispatchRequest,
+) -> Result<T, IpcError> {
+    let args = js_sys::Object::new();
+    let request_value = request
+        .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
+        .map_err(|error| IpcError::new("ipc.encode", error.to_string()))?;
+    js_sys::Reflect::set(&args, &JsValue::from_str("request"), &request_value)
+        .map_err(|_| IpcError::new("ipc.encode", "No se pudo preparar la petición"))?;
+
+    invoke_args(command, &args).await
 }
 
 /// Consulta de vida del motor.
@@ -174,4 +186,283 @@ pub async fn update_appearance(
 /// Envía un mensaje del contrato (consulta o comando) y devuelve su salida tipada.
 pub async fn send<M: Message + serde::Serialize>(message: M) -> Result<M::Output, IpcError> {
     invoke("dispatch", &command(&message)?).await
+}
+
+/// Mantiene vivo el callback del canal mientras el comando escucha y lo da de baja al soltarlo.
+struct ChannelGuard {
+    id: u32,
+    _closure: Closure<dyn FnMut(JsValue)>,
+}
+
+/// Canal listo para pasarlo a Tauri y esperar a que se consuman todos sus mensajes.
+struct ChannelHandle {
+    id: String,
+    done: js_sys::Promise,
+    _guard: ChannelGuard,
+}
+
+/// Ordena los mensajes por `index`: los lotes grandes viajan por `fetch` y pueden llegar
+/// después del resumen. El `end` de Tauri marca el último índice que hay que consumir.
+#[derive(Default)]
+struct Feed {
+    next: u32,
+    last: Option<u32>,
+    buffered: std::collections::BTreeMap<u32, StreamEvent>,
+    finished: bool,
+}
+
+impl Feed {
+    fn push(&mut self, index: u32, event: StreamEvent) {
+        if index < self.next {
+            return;
+        }
+        self.buffered.insert(index, event);
+    }
+
+    fn finish(&mut self, last: u32) {
+        self.last = Some(last);
+    }
+
+    /// Eventos contiguos listos para entregar, en orden.
+    fn drain(&mut self) -> Vec<StreamEvent> {
+        let mut ready = Vec::new();
+        while let Some(event) = self.buffered.remove(&self.next) {
+            ready.push(event);
+            self.next = self.next.saturating_add(1);
+        }
+        self.finished = self.last.is_some_and(|last| self.next >= last);
+        ready
+    }
+}
+
+impl Drop for ChannelGuard {
+    fn drop(&mut self) {
+        let Ok(internals) = internals() else {
+            return;
+        };
+        let Ok(unregister) =
+            js_sys::Reflect::get(&internals, &JsValue::from_str("unregisterCallback"))
+        else {
+            return;
+        };
+        let Ok(function) = unregister.dyn_into::<js_sys::Function>() else {
+            return;
+        };
+        let _ = function.call1(&internals, &JsValue::from_f64(f64::from(self.id)));
+    }
+}
+
+/// Promesa que se resuelve pasado `ms`; red de seguridad si el canal no manda `end`.
+fn deadline(ms: f64) -> js_sys::Promise {
+    js_sys::Promise::new(&mut move |resolve, _reject| {
+        let global = js_sys::global();
+        let set_timeout = js_sys::Reflect::get(&global, &JsValue::from_str("setTimeout"))
+            .ok()
+            .and_then(|function| function.dyn_into::<js_sys::Function>().ok());
+        match set_timeout {
+            Some(set_timeout) => {
+                let _ = set_timeout.call2(&global, resolve.as_ref(), &JsValue::from_f64(ms));
+            }
+            None => {
+                let _ = resolve.call0(&JsValue::UNDEFINED);
+            }
+        }
+    })
+}
+
+/// Espera a que el canal termine de consumir sus mensajes, sin bloquear para siempre.
+async fn wait_for_channel(done: &js_sys::Promise) {
+    let limit = deadline(5_000.0);
+    let pending = js_sys::Array::of2(done.as_ref(), limit.as_ref());
+    let _ = JsFuture::from(js_sys::Promise::race(pending.as_ref())).await;
+}
+
+/// Crea un `Channel` de Tauri sin JavaScript y devuelve su identificador serializable.
+fn channel<F>(mut on_event: F) -> Result<ChannelHandle, IpcError>
+where
+    F: FnMut(StreamEvent) + 'static,
+{
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let internals = internals()?;
+
+    let transform = js_sys::Reflect::get(&internals, &JsValue::from_str("transformCallback"))
+        .map_err(|_| IpcError::not_tauri())?
+        .dyn_into::<js_sys::Function>()
+        .map_err(|_| IpcError::not_tauri())?;
+
+    let feed = Rc::new(RefCell::new(Feed::default()));
+    let resolve: Rc<RefCell<Option<js_sys::Function>>> = Rc::new(RefCell::new(None));
+    let done = {
+        let resolve = Rc::clone(&resolve);
+        js_sys::Promise::new(&mut move |resolve_fn, _reject| {
+            *resolve.borrow_mut() = Some(resolve_fn);
+        })
+    };
+
+    let callback_feed = Rc::clone(&feed);
+    let callback_resolve = Rc::clone(&resolve);
+    let closure = Closure::<dyn FnMut(JsValue)>::new(move |value: JsValue| {
+        let index = js_sys::Reflect::get(&value, &JsValue::from_str("index"))
+            .ok()
+            .and_then(|index| index.as_f64())
+            .map(|index| index as u32);
+        let end = js_sys::Reflect::get(&value, &JsValue::from_str("end"))
+            .ok()
+            .and_then(|end| end.as_bool())
+            .unwrap_or(false);
+
+        let (events, finished) = {
+            let mut feed = callback_feed.borrow_mut();
+            let mut immediate = None;
+            if end {
+                if let Some(index) = index {
+                    feed.finish(index);
+                }
+            } else if let Ok(message) = js_sys::Reflect::get(&value, &JsValue::from_str("message"))
+            {
+                if let Ok(event) = serde_wasm_bindgen::from_value::<StreamEvent>(message) {
+                    match index {
+                        Some(index) => feed.push(index, event),
+                        None => immediate = Some(event),
+                    }
+                }
+            }
+            let mut events = feed.drain();
+            if let Some(event) = immediate {
+                events.push(event);
+            }
+            (events, feed.finished)
+        };
+
+        for event in events {
+            on_event(event);
+        }
+        if finished {
+            if let Some(resolve) = callback_resolve.borrow_mut().take() {
+                let _ = resolve.call0(&JsValue::UNDEFINED);
+            }
+        }
+    });
+
+    let id = transform
+        .call1(&internals, closure.as_ref())
+        .map_err(IpcError::from_js)?
+        .as_f64()
+        .ok_or_else(|| {
+            IpcError::new("ipc.channel", "Tauri no devolvió un identificador de canal")
+        })?;
+    let id = id as u32;
+
+    Ok(ChannelHandle {
+        id: format!("__CHANNEL__:{id}"),
+        done,
+        _guard: ChannelGuard {
+            id,
+            _closure: closure,
+        },
+    })
+}
+
+/// Ejecuta `query.execute` con streaming: cada evento del motor llega a `on_event`.
+pub async fn execute_query_stream<F>(
+    request_id: String,
+    connection: String,
+    sql: String,
+    max_rows: Option<u32>,
+    confirm_destructive: bool,
+    on_event: F,
+) -> Result<(), IpcError>
+where
+    F: FnMut(StreamEvent) + 'static,
+{
+    let handle = channel(on_event)?;
+    let request = command(&ExecuteQuery {
+        connection,
+        sql,
+        max_rows,
+        confirm_destructive,
+    })?;
+
+    let args = js_sys::Object::new();
+    js_sys::Reflect::set(
+        &args,
+        &JsValue::from_str("requestId"),
+        &JsValue::from_str(&request_id),
+    )
+    .map_err(|_| IpcError::new("ipc.encode", "No se pudo preparar la petición"))?;
+    let request_value = request
+        .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
+        .map_err(|error| IpcError::new("ipc.encode", error.to_string()))?;
+    js_sys::Reflect::set(&args, &JsValue::from_str("request"), &request_value)
+        .map_err(|_| IpcError::new("ipc.encode", "No se pudo preparar la petición"))?;
+    js_sys::Reflect::set(
+        &args,
+        &JsValue::from_str("onEvent"),
+        &JsValue::from_str(&handle.id),
+    )
+    .map_err(|_| IpcError::new("ipc.encode", "No se pudo preparar la petición"))?;
+
+    let result = invoke_args::<Value>("dispatch_stream", &args).await;
+
+    // Los lotes grandes viajan por `fetch`: espera al `end` para no perder mensajes en vuelo.
+    wait_for_channel(&handle.done).await;
+    drop(handle);
+
+    result.map(|_| ())
+}
+
+/// Cancela una ejecución en curso. Devuelve `false` si ya había terminado.
+pub async fn cancel_query(request_id: String) -> Result<bool, IpcError> {
+    let args = js_sys::Object::new();
+    js_sys::Reflect::set(
+        &args,
+        &JsValue::from_str("requestId"),
+        &JsValue::from_str(&request_id),
+    )
+    .map_err(|_| IpcError::new("ipc.encode", "No se pudo preparar la petición"))?;
+
+    invoke_args("cancel", &args).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn batch(index: u64) -> StreamEvent {
+        StreamEvent::new(
+            "query.rows",
+            serde_json::json!({ "index": index, "rows": [] }),
+        )
+    }
+
+    fn indexes(events: &[StreamEvent]) -> Vec<u64> {
+        events
+            .iter()
+            .filter_map(|event| event.payload["index"].as_u64())
+            .collect()
+    }
+
+    #[test]
+    fn f_07_1_rows_arrive_in_order_even_when_a_large_batch_is_fetched_late() {
+        let mut feed = Feed::default();
+
+        // El lote 1 llega antes que el 0; se retiene hasta poder entregarlos en orden.
+        feed.push(1, batch(1));
+        assert!(feed.drain().is_empty());
+
+        // El `end` puede adelantar al lote pendiente sin cerrar el canal.
+        feed.finish(3);
+        assert!(feed.drain().is_empty());
+        assert!(!feed.finished);
+
+        feed.push(0, batch(0));
+        assert_eq!(indexes(&feed.drain()), [0, 1]);
+
+        feed.push(2, batch(2));
+        let last = feed.drain();
+        assert_eq!(indexes(&last), [2]);
+        assert!(feed.finished);
+    }
 }

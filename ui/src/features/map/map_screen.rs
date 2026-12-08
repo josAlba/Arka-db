@@ -6,6 +6,7 @@ use super::constellation::Constellation;
 use crate::brand;
 use crate::features::assistant::AssistantPanel;
 use crate::features::map::{Dialog, Workspace};
+use crate::features::query::QueryPanel;
 use crate::features::schema::SchemaView;
 use crate::features::settings::{SettingsDialog, Shell};
 use crate::features::topbar::TopBar;
@@ -89,7 +90,7 @@ pub fn MapScreen() -> impl IntoView {
 
             <div class="main-column">
             <TopBar />
-            <div class="main-row">
+            <div class="main-row" class:main-row--query=move || is_open.get()>
             <main class="stage arka-canvas" style=origin>
                 <div
                     class="stage__layer stage__map"
@@ -121,6 +122,9 @@ pub fn MapScreen() -> impl IntoView {
                     <p class="stage__error" role="alert">{message}</p>
                 })}
             </main>
+            <Show when=move || is_open.get()>
+                <QueryPanel />
+            </Show>
             <AssistantPanel />
             </div>
             </div>

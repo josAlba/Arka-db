@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Editor SQL y resultados con streaming (F-06 y F-07).
+
+pub mod model;
+mod panel;
+
+pub use panel::QueryPanel;
