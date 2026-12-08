@@ -21,6 +21,7 @@ pub mod mysql;
 pub mod postgres;
 mod query_router;
 pub mod redis;
+mod session_cache;
 pub mod sqlite;
 pub mod tunnel;
 

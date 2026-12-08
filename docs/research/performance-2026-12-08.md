@@ -27,6 +27,17 @@ Medición local con contenedores Docker (PostgreSQL 17.12, MySQL 8.4.13, MariaDB
 
 Cumple el presupuesto de < 500 ms y la conexión se descarta sin dejar la sesión colgada.
 
+## Reutilización de sesión (NFR-15)
+
+| Motor | `Connect` nueva | `Connect` reutilizada | Total nueva | Total reutilizada |
+|---|---:|---:|---:|---:|
+| PostgreSQL | 149 ms | **0 ms** | 149 ms | 0 ms |
+| MySQL | 1 ms | **1 ms** | 1 ms | 1 ms |
+
+- Un `SELECT 1` concurrente esperó 378 ms al gate de la sesión PostgreSQL mientras se cancelaba
+  `pg_sleep(2)`; la cancelación no alcanzó a la otra consulta.
+- Los perfiles con túnel SSH no se cachean.
+
 ## Conclusiones y deuda (issue #32)
 
 - El streaming por lotes y las fases no añaden un coste apreciable.

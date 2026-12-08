@@ -7,7 +7,7 @@
 //! cuando la política de la conexión está bloqueada.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use arka_db_core::connections::{ConnectionProfile, ConnectionSecrets};
@@ -19,14 +19,23 @@ use arka_db_core::shared::{AppResult, Ctx, DomainError};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
 
+use crate::session_cache::{session_key, SessionCache};
+
 const BATCH_SIZE: usize = 256;
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 
-pub struct SqliteQueryExecutor;
+/// Una conexión SQLite reutilizable; el mutex serializa el acceso a la misma base.
+type SqliteSession = Arc<Mutex<Connection>>;
+
+pub struct SqliteQueryExecutor {
+    sessions: Arc<SessionCache<SqliteSession>>,
+}
 
 impl SqliteQueryExecutor {
     pub fn new() -> Self {
-        Self
+        Self {
+            sessions: Arc::new(SessionCache::new()),
+        }
     }
 }
 
@@ -60,23 +69,30 @@ impl QueryExecutor for SqliteQueryExecutor {
             .as_str()
             .to_owned();
         let read_only = profile.read_only().is_locked();
+        let key = session_key(profile);
+        let sessions = Arc::clone(&self.sessions);
         let sql = statement.text().to_owned();
         let kind = statement.kind();
         let ctx = ctx.clone();
 
-        tokio::task::spawn_blocking(move || run(&path, read_only, &sql, kind, options, &ctx))
-            .await
-            .map_err(|error| {
-                DomainError::new(
-                    "sqlite.query-failed",
-                    "La ejecución de SQLite se interrumpió",
-                )
-                .with_detail("cause", error.to_string())
-            })?
+        tokio::task::spawn_blocking(move || {
+            run(&sessions, key, &path, read_only, &sql, kind, options, &ctx)
+        })
+        .await
+        .map_err(|error| {
+            DomainError::new(
+                "sqlite.query-failed",
+                "La ejecución de SQLite se interrumpió",
+            )
+            .with_detail("cause", error.to_string())
+        })?
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
+    sessions: &SessionCache<SqliteSession>,
+    key: Option<String>,
     path: &str,
     read_only: bool,
     sql: &str,
@@ -88,43 +104,60 @@ fn run(
 
     timeline.start(QueryPhase::Connect)?;
     let connect_started = Instant::now();
-    let flags = if read_only {
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
-    } else {
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
-    };
-    let connection = match Connection::open_with_flags(path, flags) {
-        Ok(connection) => connection,
-        Err(error) => {
-            let _ = timeline.failed(
-                QueryPhase::Connect,
-                connect_started,
-                Some(error.to_string()),
-            );
-            let _ = timeline.skip_remaining(
-                &[
-                    QueryPhase::Prepare,
-                    QueryPhase::Execute,
-                    QueryPhase::FirstRow,
-                    QueryPhase::Stream,
-                    QueryPhase::Finish,
-                ],
-                "la conexión falló",
-            );
-            return Err(sqlite_query_error(error));
+    let (session, reused) = match key.as_deref().and_then(|key| sessions.get(key)) {
+        Some(session) => (session, true),
+        None => {
+            let flags = if read_only {
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            } else {
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            };
+            let connection = match Connection::open_with_flags(path, flags) {
+                Ok(connection) => connection,
+                Err(error) => {
+                    let _ = timeline.failed(
+                        QueryPhase::Connect,
+                        connect_started,
+                        Some(error.to_string()),
+                    );
+                    let _ = timeline.skip_remaining(
+                        &[
+                            QueryPhase::Prepare,
+                            QueryPhase::Execute,
+                            QueryPhase::FirstRow,
+                            QueryPhase::Stream,
+                            QueryPhase::Finish,
+                        ],
+                        "la conexión falló",
+                    );
+                    return Err(sqlite_query_error(error));
+                }
+            };
+            let session = Arc::new(Mutex::new(connection));
+            if let Some(key) = &key {
+                sessions.insert(key.clone(), Arc::clone(&session));
+            }
+            (session, false)
         }
     };
-    timeline.done(
-        QueryPhase::Connect,
-        connect_started,
-        Some(format!("SQLite {}", rusqlite::version())),
-    )?;
+    let detail = if reused {
+        "sesión reutilizada".to_owned()
+    } else {
+        format!("nueva sesión · SQLite {}", rusqlite::version())
+    };
+    timeline.done(QueryPhase::Connect, connect_started, Some(detail))?;
+
+    // El guard serializa el uso de la conexión y se libera al terminar (sin cerrarla).
+    let connection = session
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
 
     timeline.start(QueryPhase::Prepare)?;
     let prepare_started = Instant::now();
     let mut statement = match connection.prepare(sql) {
         Ok(statement) => statement,
         Err(error) => {
+            evict_if_connection_failed(sessions, key.as_deref(), &error);
             let _ = timeline.failed(
                 QueryPhase::Prepare,
                 prepare_started,
@@ -150,6 +183,7 @@ fn run(
         let affected_rows = match statement.execute([]) {
             Ok(rows) => rows,
             Err(error) => {
+                evict_if_connection_failed(sessions, key.as_deref(), &error);
                 let _ = timeline.failed(
                     QueryPhase::Execute,
                     execute_started,
@@ -198,6 +232,7 @@ fn run(
     let mut rows = match statement.query([]) {
         Ok(rows) => rows,
         Err(error) => {
+            evict_if_connection_failed(sessions, key.as_deref(), &error);
             let _ = timeline.failed(
                 QueryPhase::Execute,
                 execute_started,
@@ -252,6 +287,7 @@ fn run(
                 if ctx.is_cancelled() {
                     cancelled = true;
                 } else {
+                    evict_if_connection_failed(sessions, key.as_deref(), &error);
                     failure = Some(sqlite_query_error(error));
                 }
             }
@@ -285,6 +321,7 @@ fn run(
                 if ctx.is_cancelled() {
                     cancelled = true;
                 } else {
+                    evict_if_connection_failed(sessions, key.as_deref(), &error);
                     failure = Some(sqlite_query_error(error));
                 }
                 break;
@@ -376,6 +413,33 @@ fn sqlite_query_error(error: rusqlite::Error) -> DomainError {
         "No se pudo ejecutar la consulta SQLite",
     )
     .with_detail("cause", error.to_string())
+}
+
+fn evict_if_connection_failed(
+    sessions: &SessionCache<SqliteSession>,
+    key: Option<&str>,
+    error: &rusqlite::Error,
+) {
+    if let Some(key) = key {
+        if is_connection_failure(error) {
+            sessions.remove(key);
+        }
+    }
+}
+
+/// Solo los errores que dejan la conexión inservible invalidan la entrada. `Busy`,
+/// `OperationInterrupted` y los errores de SQL no cierran la sesión.
+fn is_connection_failure(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(
+            rusqlite::ErrorCode::DatabaseCorrupt
+                | rusqlite::ErrorCode::SystemIoFailure
+                | rusqlite::ErrorCode::NotADatabase
+                | rusqlite::ErrorCode::DiskFull
+                | rusqlite::ErrorCode::CannotOpen
+        )
+    )
 }
 
 /// Hilo que llama a `sqlite3_interrupt` mientras el contexto siga cancelado.
@@ -502,6 +566,60 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0][0], json!({ "kind": "int", "value": 1 }));
         assert_eq!(rows[0][1], json!({ "kind": "text", "value": "Ana" }));
+    }
+
+    #[tokio::test]
+    async fn nfr_15_repeated_queries_reuse_the_sqlite_connection() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let path = directory.path().join("query.db");
+        seed(&path);
+
+        let executor = SqliteQueryExecutor::new();
+        let profile = profile(&path, Environment::Dev);
+        let statement = SqlStatement::new("SELECT 1 AS uno").expect("SQL");
+        let secrets = ConnectionSecrets::default();
+
+        let first = executor
+            .execute(
+                &profile,
+                &secrets,
+                &statement,
+                QueryOptions::default(),
+                &Ctx::new(),
+            )
+            .await
+            .expect("primera consulta");
+        let second = executor
+            .execute(
+                &profile,
+                &secrets,
+                &statement,
+                QueryOptions::default(),
+                &Ctx::new(),
+            )
+            .await
+            .expect("segunda consulta");
+
+        let first_connect = first
+            .phases()
+            .iter()
+            .find(|phase| phase.phase() == QueryPhase::Connect)
+            .expect("fase connect");
+        let second_connect = second
+            .phases()
+            .iter()
+            .find(|phase| phase.phase() == QueryPhase::Connect)
+            .expect("fase connect");
+        assert!(first_connect
+            .detail()
+            .is_some_and(|detail| detail.starts_with("nueva sesión")));
+        assert_eq!(second_connect.detail(), Some("sesión reutilizada"));
+        assert_eq!(second_connect.status(), PhaseStatus::Done);
+        assert!(
+            second_connect.duration_ms().unwrap_or(u64::MAX) < 50,
+            "la reutilización no debe pagar apertura: {second_connect:?}"
+        );
+        assert_eq!(second.rows(), 1);
     }
 
     #[tokio::test]

@@ -16,7 +16,7 @@ use arka_db_core::connections::{
 use arka_db_core::query::{
     PhaseStatus, QueryExecutor, QueryOptions, QueryOutcome, QueryPhase, SqlStatement,
 };
-use arka_db_core::query::{QUERY_ROWS, StreamEvent};
+use arka_db_core::query::{StreamEvent, QUERY_PHASE, QUERY_ROWS};
 use arka_db_core::shared::{CancelToken, Clock, Ctx, EventSink, Timestamp};
 use arka_db_engines::tunnel::TunnelSettings;
 use arka_db_engines::{CatalogReaderRouter, MySqlQueryExecutor, PostgresQueryExecutor};
@@ -179,6 +179,239 @@ fn assert_phase_timeline(outcome: &QueryOutcome) {
     assert_eq!(finish.status(), PhaseStatus::Done);
 }
 
+fn assert_session_reused(label: &str, first: &QueryOutcome, second: &QueryOutcome) {
+    let first_connect = first
+        .phases()
+        .iter()
+        .find(|phase| phase.phase() == QueryPhase::Connect)
+        .expect("fase connect");
+    let second_connect = second
+        .phases()
+        .iter()
+        .find(|phase| phase.phase() == QueryPhase::Connect)
+        .expect("fase connect");
+    println!(
+        "{label} connect: primera {:?} ({:?}), segunda {:?} ({:?})",
+        first_connect.detail(),
+        first_connect.duration_ms(),
+        second_connect.detail(),
+        second_connect.duration_ms(),
+    );
+
+    assert!(
+        first_connect
+            .detail()
+            .is_some_and(|detail| detail.starts_with("nueva sesión")),
+        "{label}: la primera consulta debe abrir sesión: {first_connect:?}"
+    );
+    assert_eq!(
+        second_connect.detail(),
+        Some("sesión reutilizada"),
+        "{label}: la segunda consulta debe reutilizar la sesión"
+    );
+    assert_eq!(second_connect.status(), PhaseStatus::Done);
+    assert!(
+        second_connect.duration_ms().unwrap_or(u64::MAX) < 50,
+        "{label}: reutilizar no debe pagar apertura: {second_connect:?}"
+    );
+
+    let total = |outcome: &QueryOutcome| {
+        outcome
+            .phases()
+            .iter()
+            .filter_map(|phase| phase.duration_ms())
+            .sum::<u64>()
+    };
+    let first_total = total(first);
+    let second_total = total(second);
+    println!("{label}: total nueva {first_total} ms, reutilizada {second_total} ms");
+    assert!(
+        second_total <= first_total + 100,
+        "{label}: el total no es estable ({first_total} ms → {second_total} ms)"
+    );
+}
+
+/// Sink que reenvía los eventos de fase para saber cuándo la consulta lenta ya tiene el gate.
+struct PhaseSignalSink {
+    sender: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+}
+
+impl EventSink for PhaseSignalSink {
+    fn emit(&self, event: StreamEvent) {
+        let _ = self.sender.send(event);
+    }
+}
+
+#[test]
+#[ignore = "necesita servidores reales"]
+fn nfr_15_live_cancellation_does_not_reach_a_concurrent_query() {
+    let Some(postgres_port) = port("ARKA_LIVE_POSTGRES") else {
+        return;
+    };
+    runtime().block_on(async {
+        let executor = Arc::new(PostgresQueryExecutor::new());
+        let profile = profile(
+            ConnectionProfile::postgres,
+            postgres_port,
+            Some("shop"),
+            Some("arka"),
+        );
+        let secret = password("arka-secret");
+
+        let slow_token = CancelToken::new();
+        let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let slow_ctx =
+            Ctx::with_cancel_and_sink(slow_token.clone(), Arc::new(PhaseSignalSink { sender }));
+        let slow_statement = SqlStatement::new("SELECT pg_sleep(2)").expect("SQL");
+        let slow = tokio::spawn({
+            let executor = Arc::clone(&executor);
+            let profile = profile.clone();
+            let secret = secret.clone();
+            async move {
+                executor
+                    .execute(
+                        &profile,
+                        &secret,
+                        &slow_statement,
+                        QueryOptions::default(),
+                        &slow_ctx,
+                    )
+                    .await
+            }
+        });
+
+        // La fase `send` en ejecución prueba que la consulta lenta ya tiene el gate de la sesión.
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+                .await
+                .expect("la consulta lenta no arrancó")
+                .expect("canal de eventos cerrado");
+            if event.kind == QUERY_PHASE
+                && event.payload.get("phase").and_then(|value| value.as_str()) == Some("send")
+                && event.payload.get("status").and_then(|value| value.as_str()) == Some("running")
+            {
+                break;
+            }
+        }
+
+        // La segunda consulta usa el mismo perfil y la misma sesión cacheada.
+        let fast_statement = SqlStatement::new("SELECT 1 AS uno").expect("SQL");
+        let fast_started = Instant::now();
+        let fast = tokio::spawn({
+            let executor = Arc::clone(&executor);
+            let profile = profile.clone();
+            let secret = secret.clone();
+            async move {
+                executor
+                    .execute(
+                        &profile,
+                        &secret,
+                        &fast_statement,
+                        QueryOptions::default(),
+                        &Ctx::new(),
+                    )
+                    .await
+            }
+        });
+
+        // Si el gate no serializara, `SELECT 1` terminaría antes de este instante.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        slow_token.cancel();
+
+        let fast_outcome = fast.await.expect("tarea rápida");
+        let fast_elapsed = fast_started.elapsed();
+        let slow_outcome = slow.await.expect("tarea lenta");
+
+        match slow_outcome {
+            Ok(outcome) => assert!(outcome.cancelled(), "la consulta lenta debía cancelarse"),
+            Err(error) => assert!(
+                error.code().contains("cancel")
+                    || error.code() == "pg.query-failed"
+                    || error.code() == "pg.connection-failed",
+                "código inesperado al cancelar: {}",
+                error.code()
+            ),
+        }
+
+        let fast_outcome = fast_outcome.expect("la consulta concurrente no debe fallar");
+        assert!(
+            !fast_outcome.cancelled(),
+            "la cancelación de otra consulta no debe tocar la segunda"
+        );
+        assert_eq!(fast_outcome.rows(), 1);
+        assert!(
+            fast_elapsed >= Duration::from_millis(250),
+            "la segunda consulta no esperó al gate: {fast_elapsed:?}"
+        );
+        println!(
+            "cancelación aislada: SELECT 1 esperó {fast_elapsed:?} al gate y devolvió {} fila",
+            fast_outcome.rows()
+        );
+    });
+}
+
+#[test]
+#[ignore = "necesita servidores reales"]
+fn nfr_15_live_repeated_queries_reuse_the_session() {
+    runtime().block_on(async {
+        let secret = password("arka-secret");
+
+        if let Some(p) = port("ARKA_LIVE_POSTGRES") {
+            let executor = PostgresQueryExecutor::new();
+            let profile = profile(ConnectionProfile::postgres, p, Some("shop"), Some("arka"));
+            let statement = SqlStatement::new("SELECT 1 AS uno").expect("SQL");
+            let first = executor
+                .execute(
+                    &profile,
+                    &secret,
+                    &statement,
+                    QueryOptions::default(),
+                    &Ctx::new(),
+                )
+                .await
+                .expect("consulta PostgreSQL nueva");
+            let second = executor
+                .execute(
+                    &profile,
+                    &secret,
+                    &statement,
+                    QueryOptions::default(),
+                    &Ctx::new(),
+                )
+                .await
+                .expect("consulta PostgreSQL reutilizada");
+            assert_session_reused("PostgreSQL", &first, &second);
+        }
+
+        if let Some(p) = port("ARKA_LIVE_MYSQL") {
+            let executor = MySqlQueryExecutor::new();
+            let profile = profile(ConnectionProfile::mysql, p, None, Some("arka"));
+            let statement = SqlStatement::new("SELECT 1 AS uno").expect("SQL");
+            let first = executor
+                .execute(
+                    &profile,
+                    &secret,
+                    &statement,
+                    QueryOptions::default(),
+                    &Ctx::new(),
+                )
+                .await
+                .expect("consulta MySQL nueva");
+            let second = executor
+                .execute(
+                    &profile,
+                    &secret,
+                    &statement,
+                    QueryOptions::default(),
+                    &Ctx::new(),
+                )
+                .await
+                .expect("consulta MySQL reutilizada");
+            assert_session_reused("MySQL", &first, &second);
+        }
+    });
+}
+
 #[test]
 #[ignore = "necesita servidores reales"]
 fn f_07_7_live_query_timelines_reach_finish() {
@@ -279,13 +512,7 @@ fn f_07_1_live_large_results_stream_and_large_sql_executes() {
             let ctx = Ctx::with_sink(sink.clone());
             let started = Instant::now();
             let outcome = PostgresQueryExecutor::new()
-                .execute(
-                    &profile,
-                    &secret,
-                    &statement,
-                    QueryOptions::default(),
-                    &ctx,
-                )
+                .execute(&profile, &secret, &statement, QueryOptions::default(), &ctx)
                 .await
                 .expect("10k PostgreSQL");
             sink.report("PostgreSQL 10k", started.elapsed());
@@ -318,13 +545,7 @@ fn f_07_1_live_large_results_stream_and_large_sql_executes() {
             let ctx = Ctx::with_sink(sink.clone());
             let started = Instant::now();
             let outcome = MySqlQueryExecutor::new()
-                .execute(
-                    &profile,
-                    &secret,
-                    &statement,
-                    QueryOptions::default(),
-                    &ctx,
-                )
+                .execute(&profile, &secret, &statement, QueryOptions::default(), &ctx)
                 .await
                 .expect("10k MySQL");
             sink.report("MySQL 10k", started.elapsed());
@@ -365,13 +586,7 @@ fn f_07_2_live_cancellation_stops_a_long_query() {
             });
             let started = Instant::now();
             let outcome = PostgresQueryExecutor::new()
-                .execute(
-                    &profile,
-                    &secret,
-                    &statement,
-                    QueryOptions::default(),
-                    &ctx,
-                )
+                .execute(&profile, &secret, &statement, QueryOptions::default(), &ctx)
                 .await;
             let elapsed = started.elapsed();
             println!("PostgreSQL cancelación: {elapsed:?}");
@@ -400,13 +615,7 @@ fn f_07_2_live_cancellation_stops_a_long_query() {
             });
             let started = Instant::now();
             let outcome = MySqlQueryExecutor::new()
-                .execute(
-                    &profile,
-                    &secret,
-                    &statement,
-                    QueryOptions::default(),
-                    &ctx,
-                )
+                .execute(&profile, &secret, &statement, QueryOptions::default(), &ctx)
                 .await;
             let elapsed = started.elapsed();
             println!("MySQL cancelación: {elapsed:?}");

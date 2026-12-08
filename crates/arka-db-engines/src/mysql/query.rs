@@ -18,16 +18,22 @@ use arka_db_core::shared::{AppResult, Ctx, DomainError};
 use mysql_async::{prelude::Queryable, Pool, Value};
 
 use super::catalog::{connect, mysql_error};
+use crate::session_cache::{connect_detail, session_key, SessionCache};
 
 const BATCH_SIZE: usize = 256;
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub struct MySqlQueryExecutor;
+pub struct MySqlQueryExecutor {
+    // El pool cacheado se reutiliza entre consultas; solo se desconecta si no hay clave (SSH).
+    sessions: SessionCache<Pool>,
+}
 
 impl MySqlQueryExecutor {
     pub fn new() -> Self {
-        Self
+        Self {
+            sessions: SessionCache::new(),
+        }
     }
 }
 
@@ -78,32 +84,67 @@ impl QueryExecutor for MySqlQueryExecutor {
                 return Err(error);
             }
         };
-        let (pool, mut connection) = match connect(target, profile.tls(), secrets).await {
-            Ok(pair) => pair,
-            Err(error) => {
-                let _ = timeline.failed(
-                    QueryPhase::Connect,
-                    connect_started,
-                    Some(error.message().to_owned()),
-                );
-                let _ = timeline.skip_remaining(
-                    &[
-                        QueryPhase::Prepare,
-                        QueryPhase::Send,
-                        QueryPhase::Execute,
-                        QueryPhase::FirstRow,
-                        QueryPhase::Stream,
-                        QueryPhase::Finish,
-                    ],
-                    "la conexión falló",
-                );
-                return Err(error);
-            }
-        };
+        let key = session_key(profile);
+        let (pool, mut connection, reused) =
+            match key.as_deref().and_then(|key| self.sessions.get(key)) {
+                Some(pool) => match pool.get_conn().await {
+                    Ok(connection) => (pool, connection, true),
+                    Err(error) => {
+                        if let Some(key) = &key {
+                            self.sessions.remove(key);
+                        }
+                        let error = mysql_error(error);
+                        let _ = timeline.failed(
+                            QueryPhase::Connect,
+                            connect_started,
+                            Some(error.message().to_owned()),
+                        );
+                        let _ = timeline.skip_remaining(
+                            &[
+                                QueryPhase::Prepare,
+                                QueryPhase::Send,
+                                QueryPhase::Execute,
+                                QueryPhase::FirstRow,
+                                QueryPhase::Stream,
+                                QueryPhase::Finish,
+                            ],
+                            "la conexión falló",
+                        );
+                        return Err(error);
+                    }
+                },
+                None => match connect(target, profile.tls(), secrets).await {
+                    Ok((pool, connection)) => {
+                        if let Some(key) = &key {
+                            self.sessions.insert(key.clone(), pool.clone());
+                        }
+                        (pool, connection, false)
+                    }
+                    Err(error) => {
+                        let _ = timeline.failed(
+                            QueryPhase::Connect,
+                            connect_started,
+                            Some(error.message().to_owned()),
+                        );
+                        let _ = timeline.skip_remaining(
+                            &[
+                                QueryPhase::Prepare,
+                                QueryPhase::Send,
+                                QueryPhase::Execute,
+                                QueryPhase::FirstRow,
+                                QueryPhase::Stream,
+                                QueryPhase::Finish,
+                            ],
+                            "la conexión falló",
+                        );
+                        return Err(error);
+                    }
+                },
+            };
         timeline.done(
             QueryPhase::Connect,
             connect_started,
-            Some("MySQL/MariaDB".to_owned()),
+            Some(connect_detail(profile.engine(), reused)),
         )?;
         timeline.skipped(QueryPhase::Prepare, "sin preparación (text protocol)")?;
 
@@ -117,10 +158,19 @@ impl QueryExecutor for MySqlQueryExecutor {
         stop.store(true, Ordering::SeqCst);
         let _ = cancel_task.await;
 
+        if let (Some(key), Err(error)) = (&key, &outcome) {
+            if is_connection_failure(error) {
+                self.sessions.remove(key);
+            }
+        }
+
         timeline.start(QueryPhase::Finish)?;
         let finish_started = Instant::now();
         drop(connection);
-        let _ = pool.disconnect().await;
+        if key.is_none() {
+            // Sin caché (túnel SSH) el pool es efímero: se cierra al terminar.
+            let _ = pool.disconnect().await;
+        }
         match outcome {
             Ok(outcome) => {
                 timeline.done(QueryPhase::Finish, finish_started, None)?;
@@ -132,6 +182,15 @@ impl QueryExecutor for MySqlQueryExecutor {
             }
         }
     }
+}
+
+/// `mysql_query_error` pliega los fallos de driver/conexión en `mysql.query-failed`; cualquiera
+/// de esos códigos invalida el pool para que la siguiente consulta reconecte.
+fn is_connection_failure(error: &DomainError) -> bool {
+    matches!(
+        error.code(),
+        "mysql.connection-failed" | "mysql.auth-failed" | "mysql.query-failed"
+    )
 }
 
 fn spawn_cancel_watcher(

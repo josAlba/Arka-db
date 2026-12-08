@@ -19,16 +19,33 @@ use futures_util::TryStreamExt;
 use tokio_postgres::{Client, SimpleQueryMessage};
 
 use super::catalog::{connect, pg_error, tls_connector};
+use crate::session_cache::{connect_detail, session_key, SessionCache};
 
 const BATCH_SIZE: usize = 256;
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub struct PostgresQueryExecutor;
+/// Sesión PostgreSQL cacheada.
+///
+/// `Client` admite varias consultas concurrentes, pero `CancelToken` cancela la consulta en
+/// curso de la conexión: compartir el cliente sin un gate podría cancelar la consulta equivocada.
+/// El gate serializa el uso de la sesión; los clientes de perfiles distintos siguen en paralelo.
+struct PostgresSession {
+    client: Client,
+    gate: tokio::sync::Mutex<()>,
+}
+
+pub struct PostgresQueryExecutor {
+    // `tokio_postgres::Client` no implementa `Clone`: se comparte la sesión con `Arc` para
+    // clonarla dentro del lock de la caché y soltarlo antes de esperar el gate.
+    sessions: SessionCache<Arc<PostgresSession>>,
+}
 
 impl PostgresQueryExecutor {
     pub fn new() -> Self {
-        Self
+        Self {
+            sessions: SessionCache::new(),
+        }
     }
 }
 
@@ -51,38 +68,55 @@ impl QueryExecutor for PostgresQueryExecutor {
         crate::ensure_writable(profile, statement)?;
         let mut timeline = crate::PhaseTimeline::new(ctx);
 
+        let key = session_key(profile);
         timeline.start(QueryPhase::Connect)?;
         let connect_started = Instant::now();
-        let client = match connect(profile, secrets).await {
-            Ok(client) => client,
-            Err(error) => {
-                let _ = timeline.failed(
-                    QueryPhase::Connect,
-                    connect_started,
-                    Some(error.message().to_owned()),
-                );
-                let _ = timeline.skip_remaining(
-                    &[
-                        QueryPhase::Prepare,
-                        QueryPhase::Send,
-                        QueryPhase::Execute,
-                        QueryPhase::FirstRow,
-                        QueryPhase::Stream,
-                        QueryPhase::Finish,
-                    ],
-                    "la conexión falló",
-                );
-                return Err(error);
-            }
+        let (session, reused) = match key.as_deref().and_then(|key| self.sessions.get(key)) {
+            Some(session) => (session, true),
+            None => match connect(profile, secrets).await {
+                Ok(client) => {
+                    let session = Arc::new(PostgresSession {
+                        client,
+                        gate: tokio::sync::Mutex::new(()),
+                    });
+                    if let Some(key) = &key {
+                        self.sessions.insert(key.clone(), Arc::clone(&session));
+                    }
+                    (session, false)
+                }
+                Err(error) => {
+                    let _ = timeline.failed(
+                        QueryPhase::Connect,
+                        connect_started,
+                        Some(error.message().to_owned()),
+                    );
+                    let _ = timeline.skip_remaining(
+                        &[
+                            QueryPhase::Prepare,
+                            QueryPhase::Send,
+                            QueryPhase::Execute,
+                            QueryPhase::FirstRow,
+                            QueryPhase::Stream,
+                            QueryPhase::Finish,
+                        ],
+                        "la conexión falló",
+                    );
+                    return Err(error);
+                }
+            },
         };
         timeline.done(
             QueryPhase::Connect,
             connect_started,
-            Some("PostgreSQL".to_owned()),
+            Some(connect_detail(profile.engine(), reused)),
         )?;
         timeline.skipped(QueryPhase::Prepare, "sin preparación (protocolo simple)")?;
 
-        let cancel_token = client.cancel_token();
+        // Serializa el uso del cliente: el `CancelToken` pertenece a la conexión, no a una
+        // consulta concreta. El guard se libera al terminar `execute`.
+        let _gate = session.gate.lock().await;
+
+        let cancel_token = session.client.cancel_token();
         let connector = match tls_connector(profile) {
             Ok(connector) => connector,
             Err(error) => {
@@ -109,14 +143,27 @@ impl QueryExecutor for PostgresQueryExecutor {
             Arc::clone(&cancel_now),
         );
 
-        let outcome = run_query(&client, statement, options, ctx, &cancel_now, &mut timeline).await;
+        let outcome = run_query(
+            &session.client,
+            statement,
+            options,
+            ctx,
+            &cancel_now,
+            &mut timeline,
+        )
+        .await;
 
         stop.store(true, Ordering::SeqCst);
         let _ = cancel_task.await;
 
+        if let (Some(key), Err(error)) = (&key, &outcome) {
+            if is_connection_failure(error) {
+                self.sessions.remove(key);
+            }
+        }
+
         timeline.start(QueryPhase::Finish)?;
         let finish_started = Instant::now();
-        drop(client);
         match outcome {
             Ok(outcome) => {
                 timeline.done(QueryPhase::Finish, finish_started, None)?;
@@ -128,6 +175,11 @@ impl QueryExecutor for PostgresQueryExecutor {
             }
         }
     }
+}
+
+/// Una conexión cacheada puede morir entre consultas; la siguiente debe reconectar.
+fn is_connection_failure(error: &DomainError) -> bool {
+    matches!(error.code(), "pg.connection_failed" | "pg.auth_failed")
 }
 
 fn spawn_cancel_watcher(
