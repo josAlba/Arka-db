@@ -17,6 +17,7 @@ use arka_db_contract::connection::{
 use arka_db_contract::health::{ReadHealth, ReadQueryStats};
 use arka_db_contract::map::ServerMapQuery;
 use arka_db_contract::query::{ExecuteQuery, PreviewQuery};
+use arka_db_contract::redis::{ReadRedisKey, RedisScan, RunRedisCommand};
 use arka_db_contract::schema::ReadSchemaGraph;
 use arka_db_core::advisor::application::OptimizeDatabaseHandler;
 use arka_db_core::assistant::application::{
@@ -36,6 +37,10 @@ use arka_db_core::connections::application::{
 use arka_db_core::health::application::{
     HealthReader, QueryStatsReader, ReadHealthHandler, ReadQueryStatsHandler,
 };
+use arka_db_core::keyvalue::application::{
+    KeyValueReader, ReadRedisKeyHandler, RedisCommandExecutor, RunRedisCommandHandler,
+    ScanRedisKeysHandler,
+};
 use arka_db_core::map::application::ServerMapHandler;
 use arka_db_core::query::{
     ConfirmationSigner, ConnectionReader as QueryConnectionReader, ExecuteQueryHandler,
@@ -44,7 +49,7 @@ use arka_db_core::query::{
 use arka_db_core::schema::application::ReadSchemaGraphHandler;
 use arka_db_core::shared::{AppResult, Bus, Clock, IdGenerator};
 use arka_db_core::system::{PingHandler, PingQuery};
-use arka_db_engines::{CatalogReaderRouter, HealthRouter, QueryExecutorRouter};
+use arka_db_engines::{CatalogReaderRouter, HealthRouter, KeyValueRouter, QueryExecutorRouter};
 use arka_db_infra::{
     KeyringSecretStore, OpenRouterProvider, SqliteProfileRepository, SqliteSettingsRepository,
     SystemClock, UuidIdGenerator,
@@ -71,6 +76,9 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
     let catalog_reader: Arc<dyn CatalogReader> =
         Arc::new(CatalogReaderRouter::new(Arc::clone(&clock)));
     let query_executor: Arc<dyn QueryExecutor> = Arc::new(QueryExecutorRouter::new());
+    let keyvalue_router = Arc::new(KeyValueRouter::new());
+    let keyvalue_reader: Arc<dyn KeyValueReader> = keyvalue_router.clone();
+    let redis_commands: Arc<dyn RedisCommandExecutor> = keyvalue_router;
     let health = Arc::new(HealthRouter::new(Arc::clone(&clock)));
     let health_reader: Arc<dyn HealthReader> = health.clone();
     let stats_reader: Arc<dyn QueryStatsReader> = health;
@@ -156,6 +164,21 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
         Arc::clone(&connections_reader),
         Arc::clone(&secrets_reader),
         Arc::clone(&stats_reader),
+    ))?;
+    bus.register_query::<RedisScan, _>(ScanRedisKeysHandler::new(
+        Arc::clone(&connections_reader),
+        Arc::clone(&secrets_reader),
+        Arc::clone(&keyvalue_reader),
+    ))?;
+    bus.register_query::<ReadRedisKey, _>(ReadRedisKeyHandler::new(
+        Arc::clone(&connections_reader),
+        Arc::clone(&secrets_reader),
+        Arc::clone(&keyvalue_reader),
+    ))?;
+    bus.register_command::<RunRedisCommand, _>(RunRedisCommandHandler::new(
+        Arc::clone(&connections_reader),
+        Arc::clone(&secrets_reader),
+        redis_commands,
     ))?;
     bus.register_query::<OptimizeDatabase, _>(OptimizeDatabaseHandler::new(
         Arc::clone(&connections_reader),

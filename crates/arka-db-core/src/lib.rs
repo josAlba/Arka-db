@@ -12,6 +12,7 @@ pub mod assistant;
 pub mod catalog;
 pub mod connections;
 pub mod health;
+pub mod keyvalue;
 pub mod map;
 pub mod query;
 pub mod schema;

@@ -17,6 +17,8 @@ use arka_db_core::connections::{
 use arka_db_core::health::{
     HealthReader, HealthStatus, QueryStatOrder, QueryStatPage, QueryStatsFilter, QueryStatsReader,
 };
+use arka_db_core::keyvalue::application::{KeyValueReader, RedisCommandExecutor};
+use arka_db_core::keyvalue::domain::{KeyKind, KeyScan, KeyValue, RedisCommand};
 use arka_db_core::query::{
     PhaseStatus, QueryExecutor, QueryOptions, QueryOutcome, QueryPhase, SqlStatement,
 };
@@ -24,7 +26,7 @@ use arka_db_core::query::{StreamEvent, QUERY_PHASE, QUERY_ROWS};
 use arka_db_core::shared::{CancelToken, Clock, Ctx, EventSink, Timestamp};
 use arka_db_engines::tunnel::TunnelSettings;
 use arka_db_engines::{
-    CatalogReaderRouter, HealthRouter, MySqlQueryExecutor, PostgresQueryExecutor,
+    CatalogReaderRouter, HealthRouter, KeyValueRouter, MySqlQueryExecutor, PostgresQueryExecutor,
 };
 
 struct FixedClock;
@@ -1130,5 +1132,277 @@ fn f_21_2_live_mysql_advisor_reports_a_table_without_primary_key() {
                 .any(|finding| finding.kind() == FindingKind::MissingPrimaryKey),
             "falta el hallazgo de tabla sin PK: {findings:?}"
         );
+    });
+}
+
+/// F-10.1/F-10.2/F-10.3: keyspace real, inspector por tipo y consola con guardias.
+#[test]
+#[ignore = "necesita servidores reales"]
+fn f_10_1_2_3_live_redis_keyspace_inspector_and_console() {
+    let Some(p) = port("ARKA_LIVE_REDIS") else {
+        return;
+    };
+    runtime().block_on(async {
+        let profile = profile(ConnectionProfile::redis, p, None, None);
+        let secret = password("arka-secret");
+        let router = KeyValueRouter::new();
+        let ctx = Ctx::new();
+        let command = |text: &str| RedisCommand::parse(text).expect("comando válido");
+        let cleanup = "DEL arka:test:string arka:test:hash arka:test:list \
+                       arka:test:set arka:test:zset arka:test:stream arka:test:missing";
+
+        router
+            .run(&profile, &secret, &command(cleanup), false, &ctx)
+            .await
+            .expect("limpieza previa");
+
+        // Consola: PING y SET/GET.
+        let pong = router
+            .run(&profile, &secret, &command("PING"), false, &ctx)
+            .await
+            .expect("PING");
+        assert_eq!(pong, "PONG");
+
+        router
+            .run(
+                &profile,
+                &secret,
+                &command("SET arka:test:string hola"),
+                false,
+                &ctx,
+            )
+            .await
+            .expect("SET");
+
+        let string = router
+            .key(&profile, &secret, "arka:test:string", &ctx)
+            .await
+            .expect("inspector string");
+        assert_eq!(string.key().kind(), KeyKind::String);
+        assert_eq!(string.value(), &KeyValue::String("hola".to_owned()));
+
+        // TTL real en milisegundos.
+        router
+            .run(
+                &profile,
+                &secret,
+                &command("EXPIRE arka:test:string 120"),
+                false,
+                &ctx,
+            )
+            .await
+            .expect("EXPIRE");
+        let expiring = router
+            .key(&profile, &secret, "arka:test:string", &ctx)
+            .await
+            .expect("inspector con TTL");
+        let ttl = expiring.key().ttl_ms().expect("TTL presente");
+        assert!((1..=120_000).contains(&ttl), "TTL inesperado: {ttl}");
+
+        // Hash, list, set, zset y stream.
+        router
+            .run(
+                &profile,
+                &secret,
+                &command("HSET arka:test:hash name Arka version 1"),
+                false,
+                &ctx,
+            )
+            .await
+            .expect("HSET");
+        let hash = router
+            .key(&profile, &secret, "arka:test:hash", &ctx)
+            .await
+            .expect("inspector hash");
+        let KeyValue::Hash(fields) = hash.value() else {
+            panic!("se esperaba un hash: {:?}", hash.value());
+        };
+        assert_eq!(fields.len(), 2);
+        assert!(fields.iter().any(|field| field.field() == "name"));
+
+        router
+            .run(
+                &profile,
+                &secret,
+                &command("RPUSH arka:test:list a b c"),
+                false,
+                &ctx,
+            )
+            .await
+            .expect("RPUSH");
+        let list = router
+            .key(&profile, &secret, "arka:test:list", &ctx)
+            .await
+            .expect("inspector list");
+        let KeyValue::List(items) = list.value() else {
+            panic!("se esperaba una lista: {:?}", list.value());
+        };
+        assert_eq!(items, &["a".to_owned(), "b".to_owned(), "c".to_owned()]);
+
+        router
+            .run(
+                &profile,
+                &secret,
+                &command("SADD arka:test:set x y"),
+                false,
+                &ctx,
+            )
+            .await
+            .expect("SADD");
+        let set = router
+            .key(&profile, &secret, "arka:test:set", &ctx)
+            .await
+            .expect("inspector set");
+        let KeyValue::Set(members) = set.value() else {
+            panic!("se esperaba un set: {:?}", set.value());
+        };
+        assert_eq!(members.len(), 2);
+
+        router
+            .run(
+                &profile,
+                &secret,
+                &command("ZADD arka:test:zset 1.5 alice 2 bob"),
+                false,
+                &ctx,
+            )
+            .await
+            .expect("ZADD");
+        let zset = router
+            .key(&profile, &secret, "arka:test:zset", &ctx)
+            .await
+            .expect("inspector zset");
+        let KeyValue::ZSet(scores) = zset.value() else {
+            panic!("se esperaba un zset: {:?}", zset.value());
+        };
+        assert_eq!(scores.len(), 2);
+        assert!(scores.iter().any(|score| score.member() == "alice"));
+
+        router
+            .run(
+                &profile,
+                &secret,
+                &command("XADD arka:test:stream * kind click"),
+                false,
+                &ctx,
+            )
+            .await
+            .expect("XADD");
+        let stream = router
+            .key(&profile, &secret, "arka:test:stream", &ctx)
+            .await
+            .expect("inspector stream");
+        let KeyValue::Stream(entries) = stream.value() else {
+            panic!("se esperaba un stream: {:?}", stream.value());
+        };
+        assert!(!entries.is_empty());
+        assert!(entries[0]
+            .fields()
+            .iter()
+            .any(|field| field.field() == "kind"));
+
+        // SCAN por cursor con patrón, nunca KEYS *.
+        let scan = KeyScan::new(0, Some("arka:test:*".to_owned()), 100);
+        let page = router
+            .scan(&profile, &secret, &scan, &ctx)
+            .await
+            .expect("SCAN");
+        assert!(page.scanned() > 0);
+        let names: Vec<&str> = page.keys().iter().map(|key| key.name()).collect();
+        for expected in [
+            "arka:test:string",
+            "arka:test:hash",
+            "arka:test:list",
+            "arka:test:set",
+            "arka:test:zset",
+            "arka:test:stream",
+        ] {
+            assert!(
+                names.contains(&expected),
+                "SCAN no devolvió {expected}: {names:?}"
+            );
+        }
+        let string_key = page
+            .keys()
+            .iter()
+            .find(|key| key.name() == "arka:test:string")
+            .expect("clave string");
+        assert_eq!(string_key.kind(), KeyKind::String);
+        assert!(string_key.size_bytes().is_some());
+
+        // Solo lectura: la escritura se bloquea antes de tocar el servidor.
+        let locked = profile.clone().with_read_only(ReadOnlyPolicy::Locked);
+        let error = router
+            .run(
+                &locked,
+                &secret,
+                &command("SET arka:test:locked 1"),
+                false,
+                &ctx,
+            )
+            .await
+            .expect_err("perfil bloqueado");
+        assert_eq!(error.code(), "redis.read-only");
+        assert!(
+            router
+                .run(
+                    &locked,
+                    &secret,
+                    &command("GET arka:test:string"),
+                    false,
+                    &ctx
+                )
+                .await
+                .is_ok(),
+            "solo lectura permite leer"
+        );
+
+        // Destructivo sin confirmación: rechazado; el keyspace sigue intacto.
+        let error = router
+            .run(&profile, &secret, &command("FLUSHALL"), false, &ctx)
+            .await
+            .expect_err("FLUSHALL sin confirmación");
+        assert_eq!(error.code(), "redis.confirmation-required");
+        assert!(router
+            .key(&profile, &secret, "arka:test:string", &ctx)
+            .await
+            .is_ok());
+
+        // Clave inexistente y tipo incorrecto en la consola.
+        let error = router
+            .key(&profile, &secret, "arka:test:nope", &ctx)
+            .await
+            .expect_err("clave inexistente");
+        assert_eq!(error.code(), "redis.key-not-found");
+        let error = router
+            .run(
+                &profile,
+                &secret,
+                &command("LPUSH arka:test:string x"),
+                false,
+                &ctx,
+            )
+            .await
+            .expect_err("tipo incorrecto");
+        assert_eq!(error.code(), "redis.wrong-type");
+
+        // Cancelación cooperativa antes de conectar.
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let error = router
+            .scan(
+                &profile,
+                &secret,
+                &KeyScan::new(0, None, 100),
+                &Ctx::with_cancel(cancel),
+            )
+            .await
+            .expect_err("cancelado");
+        assert_eq!(error.code(), "redis.cancelled");
+
+        router
+            .run(&profile, &secret, &command(cleanup), false, &ctx)
+            .await
+            .expect("limpieza final");
     });
 }

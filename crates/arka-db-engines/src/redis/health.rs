@@ -20,7 +20,7 @@ use arka_db_core::health::{
 use arka_db_core::shared::{AppResult, Clock, Ctx, DomainError, Timestamp};
 use redis::Value;
 
-use super::catalog::{connect, redis_error};
+use super::connect::{connect, redis_error};
 use crate::health_util::{
     as_u64, connect_timeout, elapsed_ms, ensure_active, metric, query_timeout,
 };

@@ -18,6 +18,7 @@ pub mod connection;
 pub mod health;
 pub mod map;
 pub mod query;
+pub mod redis;
 pub mod schema;
 
 /// Versión del contrato IPC. Cambia cuando un mensaje o DTO rompe compatibilidad.
@@ -42,7 +43,8 @@ impl MessageKind {
     }
 }
 
-/// Salidas admitidas para un comando: nada o el id de lo creado.
+/// Salidas admitidas para un comando: nada, el id de lo creado o el resultado declarado de una
+/// consola (la respuesta textual de un comando Redis, que no se puede obtener con una query).
 pub trait CommandOutput: Serialize + DeserializeOwned {}
 
 impl CommandOutput for () {}
@@ -79,7 +81,8 @@ pub trait Message: Serialize + DeserializeOwned + Send + 'static {
     type Output: Serialize + DeserializeOwned;
 }
 
-/// Marca un [`Message`] como comando: su salida solo puede ser `()` o [`MutationId`].
+/// Marca un [`Message`] como comando: su salida solo puede ser `()`, [`MutationId`] o un tipo que
+/// implemente [`CommandOutput`] explícitamente (la respuesta de una consola).
 pub trait CommandMessage: Message<Output: CommandOutput> {}
 
 /// Marca un [`Message`] como consulta: no muta y devuelve un DTO plano.
