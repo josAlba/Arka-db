@@ -12,6 +12,9 @@ use arka_db_contract::connection::{
     SetConnectionGroup, SetFavorite, TestConnection, UnlockConnection, UpdateAppearance,
     UpdateConnection,
 };
+use arka_db_contract::health::{
+    HealthSnapshotDto, QueryStatOrderDto, QueryStatPageDto, ReadHealth, ReadQueryStats,
+};
 use arka_db_contract::map::{ServerMapDto, ServerMapQuery};
 use arka_db_contract::query::{ExecuteQuery, PreviewQuery, QueryConfirmationDto, QueryPreviewDto};
 use arka_db_contract::schema::{ReadSchemaGraph, SchemaGraphDto};
@@ -174,6 +177,29 @@ pub async fn schema_graph(
     send(ReadSchemaGraph {
         connection,
         database,
+    })
+    .await
+}
+
+/// Snapshot de salud de una conexión (F-15.1): estado, latencia, métricas y huecos.
+pub async fn health(connection: String) -> Result<HealthSnapshotDto, IpcError> {
+    send(ReadHealth { connection }).await
+}
+
+/// Página de consultas del motor (F-15.2), ordenada y acotada por la ventana pedida.
+pub async fn query_stats(
+    connection: String,
+    window_minutes: u32,
+    order: QueryStatOrderDto,
+    limit: u32,
+    offset: u32,
+) -> Result<QueryStatPageDto, IpcError> {
+    send(ReadQueryStats {
+        connection,
+        window_minutes,
+        order,
+        limit,
+        offset,
     })
     .await
 }

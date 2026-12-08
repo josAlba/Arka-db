@@ -5,6 +5,7 @@ use leptos::prelude::*;
 use super::constellation::Constellation;
 use crate::brand;
 use crate::features::assistant::AssistantPanel;
+use crate::features::health::HealthDialog;
 use crate::features::map::{Dialog, Workspace};
 use crate::features::query::QueryPanel;
 use crate::features::schema::SchemaView;
@@ -130,6 +131,9 @@ pub fn MapScreen() -> impl IntoView {
             </div>
             <Show when=move || settings_open.get()>
                 <SettingsDialog />
+            </Show>
+            <Show when=move || workspace.health_open.get()>
+                <HealthDialog />
             </Show>
             {move || workspace.dialog.get().map(|dialog| view! { <ConnectionDialog dialog=dialog /> })}
         </div>

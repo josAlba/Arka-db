@@ -39,6 +39,8 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
 ### Added
 - Exportación de resultados a CSV, JSON, NDJSON y SQL `INSERT`, y del ERD a Mermaid, DBML y SVG, con nombre de archivo por conexión/base/fecha.
 
+- Panel de salud y consultas del motor: conexiones, tamaño, actividad, bloqueos, caché, sparklines y SQL redactado, con «No disponible» honesto y refresco cada 15 s.
+
 ### Performance
 - Sesiones/pool reutilizables por conexión (PG con gate para cancelación segura, MySQL Pool, SQLite local).
   `Connect` reutilizada ~0 ms; 10k filas en 104–292 ms según motor; cancelación 157–310 ms.

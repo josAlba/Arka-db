@@ -610,6 +610,15 @@ pub fn QueryPanel() -> impl IntoView {
     let workspace = expect_context::<Workspace>();
     let state = QueryState::new();
 
+    // «Abrir en el editor» (salud y consultas) deja el SQL pendiente: se copia una vez, no se
+    // ejecuta y el panel lo retira para que un remontaje no lo vuelva a aplicar.
+    Effect::new(move |_| {
+        if let Some(sql) = workspace.editor_sql.get() {
+            state.sql.set(sql);
+            workspace.editor_sql.set(None);
+        }
+    });
+
     // Grid virtualizado (F-07.1/F-07.4): solo se montan las filas del viewport más el overscan.
     // `ROW_HEIGHT` debe coincidir con el CSS o el rango visible se desalinearía del scroll.
     let grid_ref = NodeRef::<leptos::html::Div>::new();

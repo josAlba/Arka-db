@@ -3166,3 +3166,400 @@ kbd {
   color: var(--fg-3);
   font-size: var(--text-12);
 }
+
+/* Salud y consultas del motor (F-15.1/F-15.2) ---------------------------- */
+
+.icon-button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.icon-button:disabled:hover {
+  background: none;
+  color: var(--fg-2);
+}
+
+.health-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(980px, 100%);
+  max-height: 100%;
+  border: 1px solid var(--line-strong);
+  border-radius: 20px;
+  background: var(--bg-1);
+  box-shadow: var(--shadow-3);
+  animation: node-in 220ms ease-out;
+}
+
+.health-header {
+  gap: var(--space-4);
+  align-items: flex-start;
+  border-bottom: 1px solid var(--line);
+}
+
+.health-header h2 {
+  font-size: var(--text-20);
+}
+
+.health-header__connection {
+  color: var(--brand-300);
+}
+
+.health-header__actions {
+  display: flex;
+  flex: none;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.health-subtitle {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin-top: var(--space-1);
+  color: var(--fg-3);
+  font-size: var(--text-12);
+}
+
+.health-subtitle__item {
+  border-left: 1px solid var(--line);
+  padding-left: var(--space-3);
+}
+
+.health-status {
+  display: inline-flex;
+  gap: var(--space-1);
+  align-items: center;
+  font-weight: 600;
+}
+
+.health-status__symbol {
+  font-size: 12px;
+}
+
+.health-dot--online {
+  color: var(--ok);
+}
+
+.health-dot--error {
+  color: var(--danger);
+}
+
+.health-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-height: 0;
+  padding: var(--space-4);
+  overflow: auto;
+}
+
+.health-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: var(--space-3);
+}
+
+.health-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-12);
+  background: var(--bg-2);
+}
+
+.health-card--wide {
+  grid-column: 1 / -1;
+}
+
+.health-card__title {
+  color: var(--fg-2);
+  font-size: var(--text-13);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.health-card__value {
+  color: var(--fg-1);
+  font-size: var(--text-28);
+  font-weight: 600;
+  line-height: 1.1;
+}
+
+.health-card__value--gap {
+  color: var(--fg-3);
+}
+
+.health-card__meta {
+  color: var(--fg-3);
+  font-size: var(--text-12);
+}
+
+.health-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2) var(--space-3);
+}
+
+.health-metric {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.health-metric__label {
+  color: var(--fg-3);
+  font-size: var(--text-12);
+}
+
+.health-metric__value {
+  overflow: hidden;
+  color: var(--fg-1);
+  font-size: var(--text-16);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.health-gap {
+  color: var(--fg-3);
+  font-size: var(--text-13);
+  cursor: help;
+}
+
+.health-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.health-list li {
+  display: flex;
+  gap: var(--space-2);
+  justify-content: space-between;
+  min-width: 0;
+  color: var(--fg-2);
+  font-size: var(--text-12);
+}
+
+.health-list__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.health-list__value {
+  flex: none;
+  color: var(--fg-1);
+}
+
+.health-list--locks li {
+  display: block;
+  padding: 3px 0;
+  border-bottom: 1px dashed var(--line);
+}
+
+.health-sparks {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.health-spark {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.health-spark__head {
+  display: flex;
+  gap: var(--space-2);
+  justify-content: space-between;
+  color: var(--fg-3);
+  font-size: var(--text-12);
+}
+
+.health-spark__last {
+  color: var(--fg-2);
+}
+
+.sparkline {
+  display: block;
+  width: 100%;
+  height: 40px;
+  overflow: visible;
+}
+
+.sparkline path {
+  fill: none;
+  stroke: var(--accent);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.health-empty {
+  padding: var(--space-4);
+  color: var(--fg-3);
+  font-size: var(--text-13);
+}
+
+.health-unavailable {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid color-mix(in oklab, var(--warn) 45%, transparent);
+  border-radius: var(--radius-12);
+  background: var(--warn-soft);
+  color: var(--fg-1);
+  font-size: var(--text-13);
+}
+
+.health-unavailable strong {
+  color: var(--warn);
+}
+
+.health-unavailable__hint {
+  color: var(--fg-3);
+  font-size: var(--text-12);
+}
+
+.health-queries {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-height: 0;
+}
+
+.health-query-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: flex-end;
+}
+
+.health-window {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.health-window__label {
+  color: var(--fg-3);
+  font-size: var(--text-12);
+}
+
+.health-window__select {
+  width: auto;
+  min-width: 96px;
+}
+
+.health-order-tabs {
+  padding: 0;
+  border-bottom: 0;
+}
+
+.health-order-tabs .settings-tab[aria-pressed="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--fg-1);
+}
+
+.health-table__wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-height: 0;
+}
+
+.health-table__scroll {
+  max-height: 46vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-12);
+}
+
+.health-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-12);
+}
+
+.health-table th,
+.health-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.health-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-2);
+  color: var(--fg-3);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.health-table tbody tr:hover {
+  background: var(--bg-2);
+}
+
+.health-table__sql {
+  max-width: 420px;
+}
+
+.health-table__sql code {
+  display: block;
+  overflow: hidden;
+  color: var(--fg-1);
+  font-family: var(--font-mono);
+  font-size: var(--text-12);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.health-table__actions {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.health-table__actions .button {
+  padding: 4px 10px;
+  font-size: var(--text-12);
+}
+
+@media (max-width: 760px) {
+  .health-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .health-sparks {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .health-subtitle__item {
+    border-left: 0;
+    padding-left: 0;
+  }
+
+  .health-table__scroll {
+    max-height: 40vh;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .health-dialog {
+    animation: none;
+  }
+}

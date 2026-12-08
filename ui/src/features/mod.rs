@@ -4,6 +4,7 @@ pub mod assistant;
 mod download;
 #[cfg(test)]
 mod fixtures;
+pub mod health;
 pub mod icons;
 pub mod map;
 pub mod query;

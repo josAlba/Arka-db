@@ -239,6 +239,18 @@ pub fn TopBar() -> impl IntoView {
             <div class="topbar__actions">
                 <button
                     type="button"
+                    class="icon-button"
+                    title="Salud y consultas del motor"
+                    aria-label="Salud del motor"
+                    disabled=move || workspace.open.with(Option::is_none)
+                    on:click=move |_| workspace.health_open.set(true)
+                >
+                    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                        <path d="M3 12h4l3-8 4 16 3-8h4" />
+                    </svg>
+                </button>
+                <button
+                    type="button"
                     class="icon-button icon-button--ai"
                     title="Asistente IA"
                     aria-label="Asistente IA"

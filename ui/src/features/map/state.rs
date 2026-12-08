@@ -39,6 +39,10 @@ pub struct Workspace {
     pub error: RwSignal<Option<String>>,
     /// Base abierta en el grafo; `None` es el mapa de inicio.
     pub open: RwSignal<Option<DbRef>>,
+    /// Diálogo de salud y consultas del motor (F-15.1/F-15.2).
+    pub health_open: RwSignal<bool>,
+    /// SQL que «Abrir en el editor» deja pendiente; el panel lo consume y lo limpia.
+    pub editor_sql: RwSignal<Option<String>>,
     pub selected: RwSignal<Option<TableRef>>,
     /// Punto (en % del lienzo) hacia el que se hace el zoom.
     pub origin: RwSignal<(f64, f64)>,
@@ -59,6 +63,8 @@ impl Workspace {
             expanded: RwSignal::new(HashSet::new()),
             error: RwSignal::new(None),
             open: RwSignal::new(None),
+            health_open: RwSignal::new(false),
+            editor_sql: RwSignal::new(None),
             selected: RwSignal::new(None),
             origin: RwSignal::new((50.0, 50.0)),
             loading: StoredValue::new(HashSet::new()),
