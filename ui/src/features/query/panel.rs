@@ -7,8 +7,8 @@
 
 use arka_db_contract::catalog::DatabaseDto;
 use arka_db_contract::query::{
-    CellValueDto, ColumnMetaDto, QueryStartedDto, QuerySummaryDto, RowBatchDto, StatementKindDto,
-    QUERY_FAILED, QUERY_FINISHED, QUERY_ROWS, QUERY_STARTED,
+    CellValueDto, ColumnMetaDto, QueryPhaseDto, QueryStartedDto, QuerySummaryDto, RowBatchDto,
+    StatementKindDto, QUERY_FAILED, QUERY_FINISHED, QUERY_PHASE, QUERY_ROWS, QUERY_STARTED,
 };
 use arka_db_contract::{ErrorDto, StreamEvent};
 use leptos::prelude::*;
@@ -18,6 +18,7 @@ use super::editor::{EditorState, SqlDialect, SqlEditor};
 use super::model::{
     cell_class, cell_text, execution_sql, is_destructive, unlock_confirmation, MAX_RENDERED_ROWS,
 };
+use super::timeline::{apply_phase, fail_running, finalize, PhaseView, QueryTimeline};
 use crate::features::map::Workspace;
 use crate::features::tree::model::DbRef;
 use crate::ipc;
@@ -39,6 +40,10 @@ struct QueryState {
     error: RwSignal<Option<String>>,
     request_id: RwSignal<Option<String>>,
     confirm_pending: RwSignal<bool>,
+    /// Fases de la línea de tiempo (F-07.7), en orden canónico.
+    phases: RwSignal<Vec<PhaseView>>,
+    /// Preferencia local de plegado; se abre al iniciar cada consulta.
+    timeline_open: RwSignal<bool>,
     /// `Ctrl/Cmd+Shift+Enter` ejecuta todo; se conserva al confirmar un SQL destructivo.
     pending_all: RwSignal<bool>,
     /// Conexión cuyo catálogo quedó obsoleto tras un DDL; el panel la refresca y la limpia.
@@ -66,6 +71,8 @@ impl QueryState {
             error: RwSignal::new(None),
             request_id: RwSignal::new(None),
             confirm_pending: RwSignal::new(false),
+            phases: RwSignal::new(Vec::new()),
+            timeline_open: RwSignal::new(true),
             pending_all: RwSignal::new(false),
             catalog_dirty: RwSignal::new(None),
             unlock_open: RwSignal::new(false),
@@ -81,6 +88,7 @@ impl QueryState {
         self.summary.set(None);
         self.error.set(None);
         self.confirm_pending.set(false);
+        self.phases.set(Vec::new());
     }
 
     /// Arranca `query.execute`. Si el SQL es destructivo y no hay confirmación, solo avisa.
@@ -110,6 +118,7 @@ impl QueryState {
         self.scope.set(Some(scope));
         self.running.set(true);
         self.cancelling.set(false);
+        self.timeline_open.set(true);
 
         let request_id = format!("q-{}", js_sys::Date::now() as u64);
         self.request_id.set(Some(request_id.clone()));
@@ -134,7 +143,11 @@ impl QueryState {
                 state.cancelling.set(false);
                 state.request_id.set(None);
                 if let Err(error) = result {
-                    state.error.set(Some(error.message().to_owned()));
+                    let message = error.message().to_owned();
+                    state.phases.update(|phases| {
+                        *phases = fail_running(phases, Some(message.clone()));
+                    });
+                    state.error.set(Some(message));
                 }
             }
         });
@@ -153,8 +166,19 @@ impl QueryState {
                     self.rows.update(|rows| rows.extend(batch.rows));
                 }
             }
+            QUERY_PHASE => {
+                if let Ok(phase) = serde_json::from_value::<QueryPhaseDto>(event.payload) {
+                    self.phases.update(|phases| {
+                        *phases = apply_phase(phases, phase);
+                    });
+                }
+            }
             QUERY_FINISHED => {
                 if let Ok(summary) = serde_json::from_value::<QuerySummaryDto>(event.payload) {
+                    // El resumen consolida las fases (F-07.7); las que falten quedan omitidas.
+                    self.phases.update(|phases| {
+                        *phases = finalize(phases, &summary);
+                    });
                     if self.columns.with(Vec::is_empty) {
                         self.columns.set(summary.columns.clone());
                     }
@@ -169,13 +193,26 @@ impl QueryState {
                 self.request_id.set(None);
             }
             QUERY_FAILED => {
-                match serde_json::from_value::<ErrorDto>(event.payload) {
+                let message = match serde_json::from_value::<ErrorDto>(event.payload) {
                     // El dominio tiene la última palabra: si detectó destructivo, se confirma aquí.
                     Ok(error) if error.code == "query.confirmation-required" => {
-                        self.confirm_pending.set(true)
+                        self.confirm_pending.set(true);
+                        None
                     }
-                    Ok(error) => self.error.set(Some(error.message)),
-                    Err(_) => self.error.set(Some("La consulta falló".to_owned())),
+                    Ok(error) => {
+                        self.error.set(Some(error.message.clone()));
+                        Some(error.message)
+                    }
+                    Err(_) => {
+                        let message = "La consulta falló".to_owned();
+                        self.error.set(Some(message.clone()));
+                        Some(message)
+                    }
+                };
+                if let Some(message) = message {
+                    self.phases.update(|phases| {
+                        *phases = fail_running(phases, Some(message));
+                    });
                 }
                 self.running.set(false);
                 self.cancelling.set(false);
@@ -565,6 +602,14 @@ pub fn QueryPanel() -> impl IntoView {
                     "Ctrl/Cmd + Intro ejecuta · Ctrl/Cmd + Mayús + Intro todo · Esc cancela"
                 </span>
             </div>
+
+            <QueryTimeline
+                phases=Signal::derive(move || state.phases.get())
+                total_ms=Signal::derive(move || {
+                    state.summary.get().map(|summary| summary.duration_ms)
+                })
+                open=state.timeline_open
+            />
 
             <Show when=move || state.confirm_pending.get()>
                 <div class="query-warning" role="alert">

@@ -427,7 +427,7 @@ pub async fn execute_query_stream<F>(
     connection: String,
     sql: String,
     max_rows: Option<u32>,
-    confirm_destructive: bool,
+    _confirm_destructive: bool,
     on_event: F,
 ) -> Result<(), IpcError>
 where
@@ -438,7 +438,9 @@ where
         connection,
         sql,
         max_rows,
-        confirm_destructive,
+        // F-07.8 sustituye la confirmación booleana por un token de `query.preview`.
+        continue_on_error: false,
+        confirmation: None,
     })?;
 
     let args = js_sys::Object::new();

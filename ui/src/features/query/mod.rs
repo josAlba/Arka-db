@@ -5,5 +5,6 @@
 pub mod editor;
 pub mod model;
 mod panel;
+pub mod timeline;
 
 pub use panel::QueryPanel;
