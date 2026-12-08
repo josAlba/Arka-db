@@ -97,7 +97,8 @@ jobs:
       - name: Checksums
         working-directory: artifacts
         run: |
-          # Los nombres de los instaladores llevan espacios ("Arka DB_…").
+          # GitHub cambia los espacios por puntos al subir: se renombra antes de sumar.
+          for file in *\ *; do if [ -e "$file" ]; then mv "$file" "${file// /.}"; fi; done
           find . -type f -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/SHA256SUMS"
           mv "$RUNNER_TEMP/SHA256SUMS" .
       - name: Create draft (never publish)
