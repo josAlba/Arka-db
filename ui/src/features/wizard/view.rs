@@ -303,10 +303,26 @@ const ENVIRONMENTS: &[(EnvironmentDto, &str)] = &[
 fn look_step(form: RwSignal<Form>) -> impl IntoView {
     view! {
         {input(form, "Nombre", "text", "Mi tienda", |f| &f.name, |f, v| f.name = v)}
-        <div class="wz-field">
-            <span>"Entorno"</span>
-            {choice(form, ENVIRONMENTS, |f| f.environment, |f, v| f.environment = v)}
+        <div class="wz-row">
+            <div class="wz-field">
+                <span>"Entorno"</span>
+                {choice(form, ENVIRONMENTS, |f| f.environment, |f, v| f.environment = v)}
+            </div>
+            {input(form, "Grupo (opcional)", "text", "Equipo, proyecto…", |f| &f.group, |f, v| {
+                f.group = v;
+            })}
         </div>
+        <label class="wz-toggle">
+            <input
+                type="checkbox"
+                prop:checked=move || form.with(|form| form.favorite)
+                on:change=move |event| {
+                    let on = event_target_checked(&event);
+                    form.update(|form| form.favorite = on);
+                }
+            />
+            <span>"Marcar como favorito"</span>
+        </label>
         <Show when=move || form.with(|form| form.environment == EnvironmentDto::Prod)>
             <p class="wz-hint wz-hint--warn">"Producción se guarda en solo lectura."</p>
         </Show>
@@ -352,25 +368,50 @@ enum Outcome {
 #[component]
 pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
     let workspace = expect_context::<Workspace>();
-    let editing = match &dialog {
-        Dialog::New => None,
+    let appearance = match &dialog {
         Dialog::Appearance(id) => Some(id.clone()),
+        _ => None,
     };
-    let initial = editing
+    let editing = match &dialog {
+        Dialog::Edit(id) => Some(id.clone()),
+        _ => None,
+    };
+    let initial = appearance
         .as_ref()
+        .or(editing.as_ref())
         .and_then(|id| workspace.targets.with_untracked(|map| map.get(id).cloned()))
         .map(|summary| Form {
             engine: summary.engine,
             name: summary.name,
             color: summary.color,
             icon: summary.icon,
+            group: summary.group.unwrap_or_default(),
+            favorite: summary.favorite,
             ..Form::default()
         })
         .unwrap_or_default();
     let form = RwSignal::new(initial);
     let step = RwSignal::new(Step::Engine);
     let outcome = RwSignal::new(None::<Outcome>);
+    // El detalle seguro llega por IPC: hasta entonces no se puede guardar.
+    let loading = RwSignal::new(editing.is_some());
+    let loaded = RwSignal::new(editing.is_none());
     let close = move || workspace.dialog.set(None);
+
+    if let Some(id) = editing.clone() {
+        wasm_bindgen_futures::spawn_local(async move {
+            match ipc::read_connection(id).await {
+                Ok(detail) => {
+                    form.set(Form::from_detail(&detail));
+                    loaded.set(true);
+                }
+                Err(error) => {
+                    let _ = outcome.try_set(Some(Outcome::Bad(error.message().to_owned())));
+                }
+            }
+            loading.set(false);
+        });
+    }
 
     // Un cambio en el formulario deja obsoleto el resultado de la prueba.
     Effect::new(move |previous: Option<()>| {
@@ -398,15 +439,18 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
     };
 
     let save = {
+        let appearance = appearance.clone();
         let editing = editing.clone();
         move |_| {
+            let appearance = appearance.clone();
             let editing = editing.clone();
             let draft = form.with_untracked(Form::draft);
             outcome.set(Some(Outcome::Busy("Guardando…")));
             wasm_bindgen_futures::spawn_local(async move {
-                let result = match editing {
-                    Some(id) => ipc::update_appearance(id, draft.color, draft.icon).await,
-                    None => ipc::create_connection(draft).await,
+                let result = match (appearance, editing) {
+                    (Some(id), _) => ipc::update_appearance(id, draft.color, draft.icon).await,
+                    (None, Some(id)) => ipc::update_connection(id, draft).await,
+                    (None, None) => ipc::create_connection(draft).await,
                 };
                 match result {
                     Ok(()) => {
@@ -428,8 +472,11 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
     });
     on_cleanup(move || escape.remove());
 
-    let busy = move || matches!(outcome.get(), Some(Outcome::Busy(_)));
+    let busy = move || loading.get() || matches!(outcome.get(), Some(Outcome::Busy(_)));
     let status = move || {
+        if loading.get() {
+            return Some(view! { <p class="wz-status">"Cargando conexión…"</p> }.into_any());
+        }
         outcome.get().map(|outcome| match outcome {
             Outcome::Busy(text) => view! { <p class="wz-status">{text}</p> }.into_any(),
             Outcome::Good(text) => {
@@ -441,7 +488,7 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
         })
     };
 
-    let body = if editing.is_some() {
+    let body = if appearance.is_some() {
         view! {
             <header class="wz-header"><h2>{move || format!("Color e icono de {}", form.with(|f| f.name.clone()))}</h2></header>
             <div class="wz-body">{look_fields(form)} {status}</div>
@@ -453,9 +500,19 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
         .into_any()
     } else {
         let problem = move || form.with(|form| form.problem(step.get()));
+        let title = if editing.is_some() {
+            "Editar conexión"
+        } else {
+            "Nueva conexión"
+        };
+        let save_label = if editing.is_some() {
+            "Guardar cambios"
+        } else {
+            "Guardar"
+        };
         view! {
             <header class="wz-header">
-                <h2>"Nueva conexión"</h2>
+                <h2>{title}</h2>
                 <ol class="wz-steps">
                     {Step::ALL
                         .into_iter()
@@ -492,8 +549,8 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
                     let save = save.clone();
                     move || if step.get() == Step::Summary {
                         view! {
-                            <button type="button" class="button" disabled=busy on:click=test>"Probar conexión"</button>
-                            <button type="button" class="button button--primary" disabled=busy on:click=save.clone()>"Guardar"</button>
+                            <button type="button" class="button" disabled=move || busy() || !loaded.get() on:click=test>"Probar conexión"</button>
+                            <button type="button" class="button button--primary" disabled=move || busy() || !loaded.get() || problem().is_some() on:click=save.clone()>{save_label}</button>
                         }
                         .into_any()
                     } else {
@@ -501,7 +558,7 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
                             <button
                                 type="button"
                                 class="button button--primary"
-                                disabled=move || problem().is_some()
+                                disabled=move || problem().is_some() || !loaded.get()
                                 on:click=move |_| step.set(Step::ALL[step.get_untracked().index() + 1])
                             >
                                 "Siguiente →"

@@ -125,6 +125,20 @@ pub fn cell_class(value: &CellValueDto) -> &'static str {
     }
 }
 
+/// Valida la confirmación del desbloqueo de escritura: debe ser el nombre exacto de la conexión.
+///
+/// Se ignoran los espacios de los extremos, pero no mayúsculas ni el interior del nombre.
+pub fn unlock_confirmation(connection_name: &str, input: &str) -> Result<(), &'static str> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Err("Escribe el nombre exacto de la conexión");
+    }
+    if input != connection_name {
+        return Err("El nombre no coincide exactamente con el de la conexión");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,5 +213,16 @@ mod tests {
             cell_class(&CellValueDto::Text("x".to_owned())),
             "query-cell"
         );
+    }
+
+    #[test]
+    fn f_01_3_unlock_requires_the_exact_connection_name() {
+        assert!(unlock_confirmation("Tienda", "Tienda").is_ok());
+        // Espacios accidentales en los extremos no cuentan.
+        assert!(unlock_confirmation("Tienda", "  Tienda ").is_ok());
+        // Mayúsculas y nombre parcial no valen.
+        assert!(unlock_confirmation("Tienda", "tienda").is_err());
+        assert!(unlock_confirmation("Tienda", "Tiend").is_err());
+        assert!(unlock_confirmation("Tienda", "   ").is_err());
     }
 }

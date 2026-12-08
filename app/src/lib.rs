@@ -6,6 +6,7 @@
 
 mod events;
 mod ipc;
+pub mod session_unlocks;
 mod state;
 mod store;
 mod wiring;

@@ -78,6 +78,14 @@ mod tests {
                 .find(|profile| profile.id() == id)
                 .cloned())
         }
+
+        fn delete(&self, id: &ConnectionId) -> AppResult<()> {
+            self.profiles
+                .lock()
+                .map_err(|_| crate::shared::DomainError::new("test.lock", "lock envenenado"))?
+                .retain(|profile| profile.id() != id);
+            Ok(())
+        }
     }
 
     struct FixedIds;

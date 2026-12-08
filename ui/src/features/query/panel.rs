@@ -13,7 +13,7 @@ use arka_db_contract::{ErrorDto, StreamEvent};
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
-use super::model::{cell_class, cell_text, is_destructive, MAX_RENDERED_ROWS};
+use super::model::{cell_class, cell_text, is_destructive, unlock_confirmation, MAX_RENDERED_ROWS};
 use crate::features::map::Workspace;
 use crate::features::tree::model::DbRef;
 use crate::ipc;
@@ -32,6 +32,12 @@ struct QueryState {
     confirm_pending: RwSignal<bool>,
     /// Conexión cuyo catálogo quedó obsoleto tras un DDL; el panel la refresca y la limpia.
     catalog_dirty: RwSignal<Option<String>>,
+    /// Desbloqueo de escritura de esta sesión: diálogo, texto y error.
+    unlock_open: RwSignal<bool>,
+    unlock_name: RwSignal<String>,
+    unlock_error: RwSignal<Option<String>>,
+    /// Conexión desbloqueada desde esta UI; el banner solo se muestra en ella.
+    unlocked: RwSignal<Option<String>>,
 }
 
 impl QueryState {
@@ -47,6 +53,10 @@ impl QueryState {
             request_id: RwSignal::new(None),
             confirm_pending: RwSignal::new(false),
             catalog_dirty: RwSignal::new(None),
+            unlock_open: RwSignal::new(false),
+            unlock_name: RwSignal::new(String::new()),
+            unlock_error: RwSignal::new(None),
+            unlocked: RwSignal::new(None),
         }
     }
 
@@ -253,6 +263,80 @@ pub fn QueryPanel() -> impl IntoView {
         }
     });
 
+    // El desbloqueo se recuerda por conexión: el banner solo se pinta en la suya. Al cambiar
+    // de base se cierra el diálogo y se limpia el texto, pero no el desbloqueo ya logrado.
+    Effect::new(move |_| {
+        let _ = workspace.open.get();
+        state.unlock_open.set(false);
+        state.unlock_name.set(String::new());
+        state.unlock_error.set(None);
+    });
+
+    let connection_name = Memo::new(move |_| {
+        let db = workspace.open.get()?;
+        workspace.targets.with(|targets| {
+            targets
+                .get(&db.connection)
+                .map(|target| target.name.clone())
+        })
+    });
+
+    // Solo las conexiones de producción (solo lectura) necesitan desbloqueo.
+    let locked = move || {
+        let Some(db) = workspace.open.get() else {
+            return false;
+        };
+        let read_only = workspace.targets.with(|targets| {
+            targets
+                .get(&db.connection)
+                .is_some_and(|target| target.read_only)
+        });
+        read_only && state.unlocked.get().as_deref() != Some(db.connection.as_str())
+    };
+    let unlocked_here = move || {
+        let Some(db) = workspace.open.get() else {
+            return false;
+        };
+        state.unlocked.get().as_deref() == Some(db.connection.as_str())
+    };
+
+    let submit_unlock = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let Some(db) = workspace.open.get_untracked() else {
+            return;
+        };
+        let Some(name) = workspace.targets.with_untracked(|targets| {
+            targets
+                .get(&db.connection)
+                .map(|target| target.name.clone())
+        }) else {
+            return;
+        };
+        let input = state.unlock_name.get_untracked();
+        if let Err(message) = unlock_confirmation(&name, &input) {
+            state.unlock_error.set(Some(message.to_owned()));
+            return;
+        }
+        state.unlock_error.set(None);
+        let connection = db.connection;
+        spawn_local(async move {
+            match ipc::unlock_connection(connection.clone(), input.trim().to_owned()).await {
+                Ok(()) => {
+                    state.unlocked.set(Some(connection));
+                    state.unlock_open.set(false);
+                    state.unlock_name.set(String::new());
+                }
+                Err(error) => state.unlock_error.set(Some(error.message().to_owned())),
+            }
+        });
+    };
+
+    let valid_confirmation = move || {
+        connection_name
+            .get()
+            .is_some_and(|name| unlock_confirmation(&name, &state.unlock_name.get()).is_ok())
+    };
+
     let db_label = Memo::new(move |_| {
         let db = workspace.open.get()?;
         let connection = workspace
@@ -281,6 +365,72 @@ pub fn QueryPanel() -> impl IntoView {
                     .into_any()
                 })}
             </header>
+
+            <Show when=move || unlocked_here()>
+                <p class="query-unlock-banner" role="status">
+                    <span class="query-unlock-banner__icon" aria-hidden="true">"⚠"</span>
+                    <span>"Escritura desbloqueada solo en esta sesión"</span>
+                </p>
+            </Show>
+
+            <Show when=move || locked() && !state.unlock_open.get()>
+                <div class="query-unlock">
+                    <button
+                        type="button"
+                        class="button button--ghost query-unlock__open"
+                        aria-haspopup="dialog"
+                        on:click=move |_| {
+                            state.unlock_error.set(None);
+                            state.unlock_open.set(true);
+                        }
+                    >
+                        "Desbloquear escritura"
+                    </button>
+                </div>
+            </Show>
+
+            <Show when=move || locked() && state.unlock_open.get()>
+                <form class="query-unlock" on:submit=submit_unlock>
+                    <label class="query-unlock__label" for="query-unlock-name">
+                        {move || format!(
+                            "Escribe el nombre exacto de «{}» para habilitar escrituras en esta sesión.",
+                            connection_name.get().unwrap_or_default(),
+                        )}
+                    </label>
+                    <div class="query-unlock__row">
+                        <input
+                            id="query-unlock-name"
+                            class="field"
+                            type="text"
+                            autocomplete="off"
+                            spellcheck="false"
+                            prop:value=move || state.unlock_name.get()
+                            on:input=move |event| state.unlock_name.set(event_target_value(&event))
+                        />
+                        <button
+                            type="submit"
+                            class="button button--danger"
+                            disabled=move || !valid_confirmation()
+                        >
+                            "Desbloquear"
+                        </button>
+                        <button
+                            type="button"
+                            class="button"
+                            on:click=move |_| {
+                                state.unlock_open.set(false);
+                                state.unlock_error.set(None);
+                                state.unlock_name.set(String::new());
+                            }
+                        >
+                            "Cancelar"
+                        </button>
+                    </div>
+                    {move || state.unlock_error.get().map(|message| view! {
+                        <p class="query-unlock__error" role="alert">{message}</p>
+                    })}
+                </form>
+            </Show>
 
             <div class="query-panel__editor">
                 <textarea

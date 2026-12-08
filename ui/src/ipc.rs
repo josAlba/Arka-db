@@ -7,8 +7,10 @@
 
 use arka_db_contract::catalog::{CatalogSnapshotDto, ReadCatalog, RefreshCatalog};
 use arka_db_contract::connection::{
-    ConnectionDraft, ConnectionSummaryDto, ConnectionTestDto, CreateConnection, ListConnections,
-    TestConnection, UpdateAppearance,
+    ConnectionDetailDto, ConnectionDraft, ConnectionSummaryDto, ConnectionTestDto,
+    CreateConnection, DeleteConnection, DuplicateConnection, ListConnections, ReadConnection,
+    SetConnectionGroup, SetFavorite, TestConnection, UnlockConnection, UpdateAppearance,
+    UpdateConnection,
 };
 use arka_db_contract::map::{ServerMapDto, ServerMapQuery};
 use arka_db_contract::query::ExecuteQuery;
@@ -189,6 +191,52 @@ pub async fn update_appearance(
         icon,
     };
     invoke("dispatch", &command(&message)?).await
+}
+
+/// Detalle seguro de una conexión guardada; nunca incluye secretos.
+pub async fn read_connection(connection: String) -> Result<ConnectionDetailDto, IpcError> {
+    send(ReadConnection { connection }).await
+}
+
+pub async fn update_connection(connection: String, draft: ConnectionDraft) -> Result<(), IpcError> {
+    send(UpdateConnection { connection, draft }).await
+}
+
+/// Borra una conexión y sus secretos. No se puede deshacer.
+pub async fn delete_connection(connection: String) -> Result<(), IpcError> {
+    send(DeleteConnection { connection }).await
+}
+
+/// Duplica una conexión; devuelve el id de la copia.
+pub async fn duplicate_connection(
+    connection: String,
+    name: String,
+) -> Result<MutationId, IpcError> {
+    send(DuplicateConnection { connection, name }).await
+}
+
+pub async fn set_favorite(connection: String, favorite: bool) -> Result<(), IpcError> {
+    send(SetFavorite {
+        connection,
+        favorite,
+    })
+    .await
+}
+
+pub async fn set_connection_group(
+    connection: String,
+    group: Option<String>,
+) -> Result<(), IpcError> {
+    send(SetConnectionGroup { connection, group }).await
+}
+
+/// Desbloquea la escritura de una conexión solo para esta sesión.
+pub async fn unlock_connection(connection: String, confirmation: String) -> Result<(), IpcError> {
+    send(UnlockConnection {
+        connection,
+        confirmation,
+    })
+    .await
 }
 
 /// Envía un mensaje del contrato (consulta o comando) y devuelve su salida tipada.

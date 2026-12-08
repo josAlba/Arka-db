@@ -5,8 +5,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use arka_db_core::connections::application::ConnectionRepository;
 use arka_db_core::connections::{
-    Appearance, ConnectionId, ConnectionLocation, ConnectionName, ConnectionProfile, EngineKind,
-    Environment, ReadOnlyPolicy, ServerTarget, SqlitePath, SshAuth, SshTunnel, TlsMode,
+    Appearance, ConnectionGroup, ConnectionId, ConnectionLocation, ConnectionName,
+    ConnectionProfile, EngineKind, Environment, ReadOnlyPolicy, ServerTarget, SqlitePath, SshAuth,
+    SshTunnel, TlsMode,
 };
 use arka_db_core::shared::{AppResult, DomainError};
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension};
@@ -60,7 +61,7 @@ impl SqliteProfileRepository {
 }
 
 /// Columnas añadidas después de la primera versión del almacén.
-const ADDED_COLUMNS: [(&str, &str); 8] = [
+const ADDED_COLUMNS: [(&str, &str); 10] = [
     ("tls", "TEXT"),
     ("ssh_host", "TEXT"),
     ("ssh_port", "INTEGER"),
@@ -69,6 +70,8 @@ const ADDED_COLUMNS: [(&str, &str); 8] = [
     ("ssh_key", "TEXT"),
     ("color", "TEXT"),
     ("icon", "TEXT"),
+    ("group_name", "TEXT"),
+    ("favorite", "INTEGER NOT NULL DEFAULT 0"),
 ];
 
 fn add_missing_columns(connection: &Connection) -> AppResult<()> {
@@ -141,10 +144,13 @@ fn read_options(
         Option<String>,
         Option<String>,
         Option<String>,
+        Option<String>,
+        i64,
     );
-    let (tls, host, port, user, auth, key, color, icon): Options = connection
+    let (tls, host, port, user, auth, key, color, icon, group, favorite): Options = connection
         .query_row(
-            "SELECT tls, ssh_host, ssh_port, ssh_user, ssh_auth, ssh_key, color, icon
+            "SELECT tls, ssh_host, ssh_port, ssh_user, ssh_auth, ssh_key, color, icon,
+                    group_name, favorite
              FROM connection_profiles WHERE id = ?1",
             [profile.id().as_str()],
             |row| {
@@ -157,6 +163,8 @@ fn read_options(
                     row.get(5)?,
                     row.get(6)?,
                     row.get(7)?,
+                    row.get(8)?,
+                    row.get(9)?,
                 ))
             },
         )
@@ -179,25 +187,25 @@ fn read_options(
         Some("verify-full") => TlsMode::VerifyFull,
         _ => TlsMode::Disable,
     };
+    let group = group.map(ConnectionGroup::new).transpose()?;
     Ok(profile
         .with_tls(tls)
         .with_ssh(ssh)
-        .with_appearance(Appearance::new(color, icon)?))
+        .with_appearance(Appearance::new(color, icon)?)
+        .with_group(group)
+        .with_favorite(favorite != 0))
 }
 
 impl ConnectionRepository for SqliteProfileRepository {
     fn update(&self, profile: &ConnectionProfile) -> AppResult<()> {
-        write_options(&*self.lock()?, profile)
-    }
-
-    fn save(&self, profile: &ConnectionProfile) -> AppResult<()> {
         let connection = self.lock()?;
         let target = profile.location().display_target();
 
         let result = connection.execute(
-            "INSERT INTO connection_profiles
-                 (id, name, engine, location, username, environment, read_only)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "UPDATE connection_profiles
+             SET name = ?2, engine = ?3, location = ?4, username = ?5,
+                 environment = ?6, read_only = ?7, group_name = ?8, favorite = ?9
+             WHERE id = ?1",
             params![
                 profile.id().as_str(),
                 profile.name().as_str(),
@@ -209,6 +217,48 @@ impl ConnectionRepository for SqliteProfileRepository {
                     .and_then(|target| target.username()),
                 environment_to_str(profile.environment()),
                 i64::from(profile.read_only().is_locked()),
+                profile.group().map(ConnectionGroup::as_str),
+                i64::from(profile.favorite()),
+            ],
+        );
+
+        match result {
+            Ok(_) => write_options(&connection, profile),
+            Err(rusqlite::Error::SqliteFailure(inner, _))
+                if inner.code == ErrorCode::ConstraintViolation =>
+            {
+                Err(DomainError::new(
+                    "connections.duplicate-name",
+                    "Ya existe una conexión con ese nombre",
+                )
+                .with_detail("name", profile.name().as_str()))
+            }
+            Err(error) => Err(storage("update", error)),
+        }
+    }
+
+    fn save(&self, profile: &ConnectionProfile) -> AppResult<()> {
+        let connection = self.lock()?;
+        let target = profile.location().display_target();
+
+        let result = connection.execute(
+            "INSERT INTO connection_profiles
+                 (id, name, engine, location, username, environment, read_only,
+                  group_name, favorite)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                profile.id().as_str(),
+                profile.name().as_str(),
+                engine_to_str(profile.engine()),
+                target,
+                profile
+                    .location()
+                    .server_target()
+                    .and_then(|target| target.username()),
+                environment_to_str(profile.environment()),
+                i64::from(profile.read_only().is_locked()),
+                profile.group().map(ConnectionGroup::as_str),
+                i64::from(profile.favorite()),
             ],
         );
 
@@ -233,7 +283,7 @@ impl ConnectionRepository for SqliteProfileRepository {
             .prepare(
                 "SELECT id, name, engine, location, username, environment, read_only
                  FROM connection_profiles
-                 ORDER BY name COLLATE NOCASE",
+                 ORDER BY favorite DESC, name COLLATE NOCASE",
             )
             .map_err(|error| storage("list", error))?;
 
@@ -269,6 +319,17 @@ impl ConnectionRepository for SqliteProfileRepository {
             .transpose()?
             .map(|profile| read_options(&connection, profile))
             .transpose()
+    }
+
+    fn delete(&self, id: &ConnectionId) -> AppResult<()> {
+        let connection = self.lock()?;
+        connection
+            .execute(
+                "DELETE FROM connection_profiles WHERE id = ?1",
+                [id.as_str()],
+            )
+            .map_err(|error| storage("delete", error))?;
+        Ok(())
     }
 }
 
@@ -470,5 +531,102 @@ mod tests {
             .expect_err("duplicado");
 
         assert_eq!(error.code(), "connections.duplicate-name");
+    }
+
+    #[test]
+    fn f_01_3_repository_round_trips_group_and_favorite() {
+        let repository = SqliteProfileRepository::in_memory().expect("repo");
+        let saved = profile("conn-1", "Tienda")
+            .with_group(Some(ConnectionGroup::new("Clientes").expect("grupo")))
+            .with_favorite(true);
+        repository.save(&saved).expect("save");
+
+        let found = repository
+            .find(&ConnectionId::new("conn-1").expect("id"))
+            .expect("find")
+            .expect("existe");
+        assert_eq!(found.group().map(ConnectionGroup::as_str), Some("Clientes"));
+        assert!(found.favorite());
+        assert_eq!(repository.list().expect("list"), [saved]);
+    }
+
+    #[test]
+    fn f_01_3_repository_lists_favorites_first() {
+        let repository = SqliteProfileRepository::in_memory().expect("repo");
+        repository.save(&profile("conn-1", "Alfa")).expect("save");
+        repository
+            .save(&profile("conn-2", "Zeta").with_favorite(true))
+            .expect("save");
+
+        let profiles = repository.list().expect("list");
+        assert_eq!(profiles[0].name().as_str(), "Zeta");
+        assert_eq!(profiles[1].name().as_str(), "Alfa");
+    }
+
+    #[test]
+    fn f_01_1_repository_update_replaces_the_whole_profile() {
+        let repository = SqliteProfileRepository::in_memory().expect("repo");
+        let saved = ConnectionProfile::postgres(
+            ConnectionId::new("conn-1").expect("id"),
+            ConnectionName::new("Tienda").expect("name"),
+            ServerTarget::new(
+                "db.local",
+                5432,
+                Some("app".to_owned()),
+                Some("ana".to_owned()),
+            )
+            .expect("target"),
+            Environment::Dev,
+        )
+        .expect("perfil");
+        repository.save(&saved).expect("save");
+
+        let updated = ConnectionProfile::postgres(
+            ConnectionId::new("conn-1").expect("id"),
+            ConnectionName::new("Tienda nueva").expect("name"),
+            ServerTarget::new(
+                "db2.local",
+                5433,
+                Some("app2".to_owned()),
+                Some("luis".to_owned()),
+            )
+            .expect("target"),
+            Environment::Staging,
+        )
+        .expect("perfil")
+        .with_group(Some(ConnectionGroup::new("Clientes").expect("grupo")))
+        .with_favorite(true)
+        .with_read_only(ReadOnlyPolicy::Locked);
+        repository.update(&updated).expect("update");
+
+        let found = repository
+            .find(&ConnectionId::new("conn-1").expect("id"))
+            .expect("find")
+            .expect("existe");
+        assert_eq!(found.name().as_str(), "Tienda nueva");
+        assert_eq!(
+            found.location().server_target().map(ServerTarget::host),
+            Some("db2.local")
+        );
+        assert_eq!(found.environment(), Environment::Staging);
+        assert!(found.read_only().is_locked());
+        assert_eq!(found.group().map(ConnectionGroup::as_str), Some("Clientes"));
+        assert!(found.favorite());
+    }
+
+    #[test]
+    fn f_01_3_repository_delete_removes_the_row() {
+        let repository = SqliteProfileRepository::in_memory().expect("repo");
+        repository.save(&profile("conn-1", "Tienda")).expect("save");
+
+        repository
+            .delete(&ConnectionId::new("conn-1").expect("id"))
+            .expect("delete");
+
+        assert!(repository
+            .find(&ConnectionId::new("conn-1").expect("id"))
+            .expect("find")
+            .is_none());
+        assert!(repository.list().expect("list").is_empty());
     }
 }

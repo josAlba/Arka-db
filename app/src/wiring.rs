@@ -9,7 +9,9 @@ use arka_db_contract::assistant::{
 };
 use arka_db_contract::catalog::{ReadCatalog, RefreshCatalog};
 use arka_db_contract::connection::{
-    CreateConnection, CreateSqliteConnection, ListConnections, TestConnection, UpdateAppearance,
+    CreateConnection, CreateSqliteConnection, DeleteConnection, DuplicateConnection,
+    ListConnections, ReadConnection, SetConnectionGroup, SetFavorite, TestConnection,
+    UnlockConnection, UpdateAppearance, UpdateConnection,
 };
 use arka_db_contract::map::ServerMapQuery;
 use arka_db_contract::query::ExecuteQuery;
@@ -21,8 +23,10 @@ use arka_db_core::assistant::application::{
 use arka_db_core::catalog::application::{CatalogReader, ReadCatalogHandler};
 use arka_db_core::connections::application::ConnectionRepository;
 use arka_db_core::connections::application::{
-    CreateConnectionHandler, CreateSqliteConnectionHandler, ListConnectionsHandler, SecretStore,
-    TestConnectionHandler, UpdateAppearanceHandler,
+    CreateConnectionHandler, CreateSqliteConnectionHandler, DeleteConnectionHandler,
+    DuplicateConnectionHandler, ListConnectionsHandler, ReadConnectionHandler, SecretStore,
+    SessionUnlocks, SetConnectionGroupHandler, SetFavoriteHandler, TestConnectionHandler,
+    UnlockConnectionHandler, UpdateAppearanceHandler, UpdateConnectionHandler,
 };
 use arka_db_core::map::application::ServerMapHandler;
 use arka_db_core::query::{ExecuteQueryHandler, QueryExecutor};
@@ -33,6 +37,8 @@ use arka_db_infra::{
     KeyringSecretStore, OpenRouterProvider, SqliteProfileRepository, SqliteSettingsRepository,
     SystemClock, UuidIdGenerator,
 };
+
+use crate::session_unlocks::InMemorySessionUnlocks;
 
 /// Construye el bus CQRS y registra los handlers disponibles.
 ///
@@ -49,6 +55,7 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
         Arc::new(CatalogReaderRouter::new(Arc::clone(&clock)));
     let query_executor: Arc<dyn QueryExecutor> = Arc::new(QueryExecutorRouter::new());
     let secrets: Arc<dyn SecretStore> = Arc::new(KeyringSecretStore);
+    let session: Arc<dyn SessionUnlocks> = Arc::new(InMemorySessionUnlocks::default());
     let implemented_engines = arka_db_engines::IMPLEMENTED_ENGINES.len();
 
     bus.register_command::<CreateSqliteConnection, _>(CreateSqliteConnectionHandler::new(
@@ -63,6 +70,32 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
     bus.register_command::<UpdateAppearance, _>(UpdateAppearanceHandler::new(Arc::clone(
         &repository,
     )))?;
+    bus.register_query::<ReadConnection, _>(ReadConnectionHandler::new(
+        Arc::clone(&repository),
+        Arc::clone(&secrets),
+    ))?;
+    bus.register_command::<UpdateConnection, _>(UpdateConnectionHandler::new(
+        Arc::clone(&repository),
+        Arc::clone(&secrets),
+    ))?;
+    bus.register_command::<DeleteConnection, _>(DeleteConnectionHandler::new(
+        Arc::clone(&repository),
+        Arc::clone(&secrets),
+        Arc::clone(&session),
+    ))?;
+    bus.register_command::<DuplicateConnection, _>(DuplicateConnectionHandler::new(
+        Arc::clone(&repository),
+        Arc::clone(&secrets),
+        Arc::new(UuidIdGenerator::new()),
+    ))?;
+    bus.register_command::<SetFavorite, _>(SetFavoriteHandler::new(Arc::clone(&repository)))?;
+    bus.register_command::<SetConnectionGroup, _>(SetConnectionGroupHandler::new(Arc::clone(
+        &repository,
+    )))?;
+    bus.register_command::<UnlockConnection, _>(UnlockConnectionHandler::new(
+        Arc::clone(&repository),
+        Arc::clone(&session),
+    ))?;
     bus.register_query::<TestConnection, _>(TestConnectionHandler::new(
         Arc::clone(&catalog_reader),
         Arc::clone(&clock),
@@ -84,6 +117,7 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
         query_executor,
         Arc::clone(&clock),
         Arc::new(ids),
+        Arc::clone(&session),
     ))?;
     register_assistant(
         &mut bus,

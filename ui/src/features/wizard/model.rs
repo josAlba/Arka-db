@@ -3,7 +3,8 @@
 //! Estado del wizard de conexión (F-01.1): qué pide cada motor y qué falta en cada paso.
 
 use arka_db_contract::connection::{
-    ConnectionDraft, EngineKindDto, EnvironmentDto, Secret, SshAuthDto, SshTunnelDto, TlsModeDto,
+    ConnectionDetailDto, ConnectionDraft, EngineKindDto, EnvironmentDto, Secret, SshAuthDto,
+    SshTunnelDto, TlsModeDto,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,11 +32,21 @@ impl Step {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SshMethod {
+    #[default]
     Agent,
     Key,
     Password,
+}
+
+/// Método SSH tal como lo serializa el contrato (`agent`, `key`, `password`).
+fn ssh_method(value: &str) -> SshMethod {
+    match value {
+        "key" => SshMethod::Key,
+        "password" => SshMethod::Password,
+        _ => SshMethod::Agent,
+    }
 }
 
 pub const ENGINES: [EngineKindDto; 6] = [
@@ -77,6 +88,8 @@ pub struct Form {
     pub ssh_secret: Secret,
     pub color: Option<String>,
     pub icon: Option<String>,
+    pub group: String,
+    pub favorite: bool,
 }
 
 impl Default for Form {
@@ -101,6 +114,8 @@ impl Default for Form {
             ssh_secret: Secret::default(),
             color: None,
             icon: None,
+            group: String::new(),
+            favorite: false,
         }
     }
 }
@@ -121,6 +136,42 @@ impl Form {
     pub fn choose(&mut self, engine: EngineKindDto) {
         self.engine = engine;
         self.port = default_port(engine).to_string();
+    }
+
+    /// Rellena el formulario con el detalle seguro de una conexión guardada.
+    ///
+    /// Los secretos no viajan en el detalle: `password` y `ssh_secret` quedan vacíos y el motor
+    /// conserva los del llavero si no se envían de nuevo.
+    pub fn from_detail(detail: &ConnectionDetailDto) -> Self {
+        let ssh = detail.ssh.as_ref();
+        Self {
+            engine: detail.engine,
+            name: detail.name.clone(),
+            environment: detail.environment,
+            path: detail.path.clone().unwrap_or_default(),
+            host: detail.host.clone().unwrap_or_default(),
+            port: detail
+                .port
+                .map(|port| port.to_string())
+                .unwrap_or_else(|| default_port(detail.engine).to_string()),
+            database: detail.database.clone().unwrap_or_default(),
+            username: detail.username.clone().unwrap_or_default(),
+            password: Secret::default(),
+            tls: detail.tls,
+            ssh: ssh.is_some(),
+            ssh_host: ssh.map(|ssh| ssh.host.clone()).unwrap_or_default(),
+            ssh_port: ssh
+                .map(|ssh| ssh.port.to_string())
+                .unwrap_or_else(|| "22".to_owned()),
+            ssh_user: ssh.map(|ssh| ssh.user.clone()).unwrap_or_default(),
+            ssh_method: ssh.map(|ssh| ssh_method(&ssh.method)).unwrap_or_default(),
+            ssh_key: ssh.and_then(|ssh| ssh.key_path.clone()).unwrap_or_default(),
+            ssh_secret: Secret::default(),
+            color: detail.color.clone(),
+            icon: detail.icon.clone(),
+            group: detail.group.clone().unwrap_or_default(),
+            favorite: detail.favorite,
+        }
     }
 
     pub fn is_file(&self) -> bool {
@@ -188,6 +239,8 @@ impl Form {
             ssh,
             color: self.color.clone(),
             icon: self.icon.clone(),
+            group: optional(&self.group),
+            favorite: self.favorite,
         }
     }
 }
@@ -239,5 +292,73 @@ mod tests {
         assert!(form.problem(Step::Server).is_some(), "falta el usuario SSH");
         form.ssh_user = "ana".to_owned();
         assert_eq!(form.draft().ssh.expect("túnel").port, 22);
+    }
+
+    fn detail() -> arka_db_contract::connection::ConnectionDetailDto {
+        use arka_db_contract::connection::SshSummaryDto;
+
+        arka_db_contract::connection::ConnectionDetailDto {
+            id: "c1".to_owned(),
+            name: "Tienda".to_owned(),
+            engine: EngineKindDto::Postgres,
+            environment: EnvironmentDto::Staging,
+            read_only: false,
+            path: None,
+            host: Some("db.local".to_owned()),
+            port: Some(5433),
+            database: Some("shop".to_owned()),
+            username: Some("ana".to_owned()),
+            has_password: true,
+            tls: TlsModeDto::Require,
+            ssh: Some(SshSummaryDto {
+                host: "bastion".to_owned(),
+                port: 2222,
+                user: "salto".to_owned(),
+                method: "key".to_owned(),
+                key_path: Some("/home/ana/.ssh/id".to_owned()),
+                has_secret: true,
+            }),
+            color: Some("#FF7A18".to_owned()),
+            icon: Some("boxes".to_owned()),
+            group: Some("Equipo".to_owned()),
+            favorite: true,
+        }
+    }
+
+    #[test]
+    fn f_01_1_from_detail_fills_every_field_without_secrets() {
+        let form = Form::from_detail(&detail());
+
+        assert_eq!(form.name, "Tienda");
+        assert_eq!(form.engine, EngineKindDto::Postgres);
+        assert_eq!(form.environment, EnvironmentDto::Staging);
+        assert_eq!(form.host, "db.local");
+        assert_eq!(form.port, "5433");
+        assert_eq!(form.database, "shop");
+        assert_eq!(form.username, "ana");
+        assert_eq!(form.tls, TlsModeDto::Require);
+        assert!(form.ssh);
+        assert_eq!(form.ssh_host, "bastion");
+        assert_eq!(form.ssh_port, "2222");
+        assert_eq!(form.ssh_user, "salto");
+        assert_eq!(form.ssh_method, SshMethod::Key);
+        assert_eq!(form.ssh_key, "/home/ana/.ssh/id");
+        assert_eq!(form.group, "Equipo");
+        assert!(form.favorite);
+
+        // Los secretos nunca llegan a la UI: el formulario los deja vacíos.
+        assert!(form.password.0.is_empty());
+        assert!(form.ssh_secret.0.is_empty());
+
+        let draft = form.draft();
+        assert_eq!(draft.password, None);
+        let expected = SshAuthDto::Key {
+            path: "/home/ana/.ssh/id".to_owned(),
+            passphrase: None,
+        };
+        assert_eq!(draft.ssh.expect("túnel").auth, expected);
+        assert_eq!(draft.group.as_deref(), Some("Equipo"));
+        assert!(draft.favorite);
+        assert_eq!(draft.name, "Tienda");
     }
 }

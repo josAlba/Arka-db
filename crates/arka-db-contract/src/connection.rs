@@ -57,6 +57,48 @@ pub struct ConnectionSummaryDto {
     pub color: Option<String>,
     #[serde(default)]
     pub icon: Option<String>,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub favorite: bool,
+}
+
+/// Vista segura de un túnel SSH: nunca incluye contraseñas ni frases de paso.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshSummaryDto {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    /// `agent`, `key` o `password`.
+    pub method: String,
+    #[serde(default)]
+    pub key_path: Option<String>,
+    /// `true` si el llavero guarda el secreto que exige este método.
+    pub has_secret: bool,
+}
+
+/// Detalle seguro de una conexión guardada. No contiene credenciales.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionDetailDto {
+    pub id: String,
+    pub name: String,
+    pub engine: EngineKindDto,
+    pub environment: EnvironmentDto,
+    pub read_only: bool,
+    pub path: Option<String>,
+    pub host: Option<String>,
+    pub port: Option<u16>,
+    pub database: Option<String>,
+    pub username: Option<String>,
+    pub has_password: bool,
+    pub tls: TlsModeDto,
+    pub ssh: Option<SshSummaryDto>,
+    pub color: Option<String>,
+    pub icon: Option<String>,
+    pub group: Option<String>,
+    pub favorite: bool,
 }
 
 /// Crea una conexión SQLite a partir de un archivo local.
@@ -148,6 +190,10 @@ pub struct ConnectionDraft {
     pub ssh: Option<SshTunnelDto>,
     pub color: Option<String>,
     pub icon: Option<String>,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub favorite: bool,
 }
 
 /// Crea una conexión de cualquier motor; los secretos van al llavero.
@@ -198,3 +244,114 @@ impl Message for TestConnection {
 }
 
 impl QueryMessage for TestConnection {}
+
+/// Lee el detalle seguro de una conexión guardada.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadConnection {
+    pub connection: String,
+}
+
+impl Message for ReadConnection {
+    const TYPE: &'static str = "connections.read";
+    const KIND: MessageKind = MessageKind::Query;
+    type Output = ConnectionDetailDto;
+}
+
+impl QueryMessage for ReadConnection {}
+
+/// Actualiza todos los datos editables de una conexión existente.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateConnection {
+    pub connection: String,
+    pub draft: ConnectionDraft,
+}
+
+impl Message for UpdateConnection {
+    const TYPE: &'static str = "connections.update";
+    const KIND: MessageKind = MessageKind::Command;
+    type Output = ();
+}
+
+impl CommandMessage for UpdateConnection {}
+
+/// Borra una conexión, sus secretos y su desbloqueo de sesión.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteConnection {
+    pub connection: String,
+}
+
+impl Message for DeleteConnection {
+    const TYPE: &'static str = "connections.delete";
+    const KIND: MessageKind = MessageKind::Command;
+    type Output = ();
+}
+
+impl CommandMessage for DeleteConnection {}
+
+/// Duplica una conexión con un nombre nuevo, copiando sus secretos.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateConnection {
+    pub connection: String,
+    pub name: String,
+}
+
+impl Message for DuplicateConnection {
+    const TYPE: &'static str = "connections.duplicate";
+    const KIND: MessageKind = MessageKind::Command;
+    type Output = MutationId;
+}
+
+impl CommandMessage for DuplicateConnection {}
+
+/// Marca o desmarca una conexión como favorita.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetFavorite {
+    pub connection: String,
+    pub favorite: bool,
+}
+
+impl Message for SetFavorite {
+    const TYPE: &'static str = "connections.set_favorite";
+    const KIND: MessageKind = MessageKind::Command;
+    type Output = ();
+}
+
+impl CommandMessage for SetFavorite {}
+
+/// Asigna o quita el grupo de una conexión.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetConnectionGroup {
+    pub connection: String,
+    pub group: Option<String>,
+}
+
+impl Message for SetConnectionGroup {
+    const TYPE: &'static str = "connections.set_group";
+    const KIND: MessageKind = MessageKind::Command;
+    type Output = ();
+}
+
+impl CommandMessage for SetConnectionGroup {}
+
+/// Desbloquea la escritura de una conexión de producción en esta sesión.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnlockConnection {
+    pub connection: String,
+    /// Debe coincidir exactamente con el nombre de la conexión.
+    pub confirmation: String,
+}
+
+impl Message for UnlockConnection {
+    const TYPE: &'static str = "connections.unlock";
+    const KIND: MessageKind = MessageKind::Command;
+    type Output = ();
+}
+
+impl CommandMessage for UnlockConnection {}

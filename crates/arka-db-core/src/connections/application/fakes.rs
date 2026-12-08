@@ -2,10 +2,10 @@
 
 //! Dobles en memoria de los puertos de conexiones, solo para tests.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
-use super::{ConnectionRepository, SecretStore};
+use super::{ConnectionRepository, SecretStore, SessionUnlocks};
 use crate::connections::domain::{ConnectionId, ConnectionProfile, SecretKind};
 use crate::shared::{AppResult, DomainError};
 
@@ -39,6 +39,34 @@ impl ConnectionRepository for FakeRepository {
 
     fn find(&self, id: &ConnectionId) -> AppResult<Option<ConnectionProfile>> {
         Ok(self.list()?.into_iter().find(|profile| profile.id() == id))
+    }
+
+    fn delete(&self, id: &ConnectionId) -> AppResult<()> {
+        self.profiles
+            .lock()
+            .expect("lock")
+            .retain(|profile| profile.id() != id);
+        Ok(())
+    }
+}
+
+/// Desbloqueos de sesión en memoria para los tests.
+#[derive(Default)]
+pub struct FakeSessionUnlocks(pub Mutex<HashSet<String>>);
+
+impl SessionUnlocks for FakeSessionUnlocks {
+    fn unlock(&self, id: &ConnectionId) -> AppResult<()> {
+        self.0.lock().expect("lock").insert(id.as_str().to_owned());
+        Ok(())
+    }
+
+    fn is_unlocked(&self, id: &ConnectionId) -> bool {
+        self.0.lock().expect("lock").contains(id.as_str())
+    }
+
+    fn clear(&self, id: &ConnectionId) -> AppResult<()> {
+        self.0.lock().expect("lock").remove(id.as_str());
+        Ok(())
     }
 }
 

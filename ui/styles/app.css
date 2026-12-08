@@ -927,6 +927,7 @@ strong {
 }
 
 .tree-row {
+  position: relative;
   display: flex;
   align-items: center;
   height: 22px;
@@ -1130,6 +1131,75 @@ strong {
 .cluster__edit:focus-visible,
 .tree-row__edit:focus-visible {
   opacity: 1;
+}
+
+/* Acciones de una fila de conexión: visibles al pasar el ratón o al enfocar. */
+.tree-row__actions {
+  position: absolute;
+  top: 1px;
+  right: 4px;
+  bottom: 1px;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 0 2px;
+  border-radius: var(--radius-8);
+  background: var(--bg-3);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-quick);
+}
+
+.tree-row:hover .tree-row__actions,
+.tree-row:focus-within .tree-row__actions,
+.tree-row__actions.is-active {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.tree-row__action {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 18px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg-2);
+  font-size: var(--text-13);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.tree-row__action:hover {
+  background: var(--bg-2);
+  color: var(--fg-1);
+}
+
+.tree-row__action:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+
+.tree-row__star {
+  font-size: var(--text-14);
+}
+
+.tree-row__action--on {
+  color: var(--brand-300);
+}
+
+.tree-row__action--danger:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+/* Sin hover (táctil), las acciones quedan siempre disponibles. */
+@media (hover: none) {
+  .tree-row__actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 /* Muchas conexiones: tarjetas compactas ---------------------------------- */
@@ -2253,6 +2323,67 @@ kbd {
   border-radius: var(--radius-8);
   background: var(--danger-soft);
   font-size: var(--text-12);
+}
+
+/* Desbloqueo de escritura (solo lectura → escritura por sesión) ---------- */
+
+.query-unlock {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: var(--space-3) var(--space-4) 0;
+  padding: var(--space-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-8);
+  background: var(--bg-2);
+}
+
+.query-unlock__open {
+  align-self: flex-start;
+  padding: 5px 10px;
+  font-size: var(--text-12);
+}
+
+.query-unlock__label {
+  color: var(--fg-2);
+  font-size: var(--text-12);
+  overflow-wrap: anywhere;
+}
+
+.query-unlock__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.query-unlock__row .field {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.query-unlock__error {
+  color: var(--danger);
+  font-size: var(--text-12);
+}
+
+.query-unlock-banner {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-3) var(--space-4) 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--warn);
+  border-radius: var(--radius-8);
+  background: var(--warn-soft);
+  color: var(--fg-1);
+  font-size: var(--text-12);
+  font-weight: 600;
+}
+
+.query-unlock-banner__icon {
+  color: var(--warn);
 }
 
 .query-panel__results {

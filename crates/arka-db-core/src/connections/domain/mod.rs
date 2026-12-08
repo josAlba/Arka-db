@@ -2,6 +2,7 @@
 
 //! Dominio de conexiones. Rust puro: sin E/S, async, serde ni reloj del sistema.
 
+mod connection_group;
 mod connection_id;
 mod connection_location;
 mod connection_name;
@@ -13,6 +14,7 @@ mod read_only_policy;
 mod server_target;
 mod sqlite_path;
 
+pub use connection_group::ConnectionGroup;
 pub use connection_id::ConnectionId;
 pub use connection_location::ConnectionLocation;
 pub use connection_name::ConnectionName;

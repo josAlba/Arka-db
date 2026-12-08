@@ -5,90 +5,17 @@
 use std::sync::Arc;
 
 use arka_db_contract::connection::{
-    ConnectionDraft, ConnectionTestDto, CreateConnection, EngineKindDto, SshAuthDto,
-    TestConnection, TlsModeDto, UpdateAppearance,
+    ConnectionTestDto, CreateConnection, TestConnection, UpdateAppearance,
 };
 use arka_db_contract::MutationId;
 
 use crate::catalog::application::CatalogReader;
-use crate::connections::application::{environment_from_dto, ConnectionRepository, SecretStore};
+use crate::connections::application::assemble::{assemble, filled};
+use crate::connections::application::{ConnectionRepository, SecretStore};
 use crate::connections::domain::{
-    Appearance, ConnectionId, ConnectionName, ConnectionProfile, ConnectionSecrets, SecretKind,
-    ServerTarget, SqlitePath, SshAuth, SshTunnel, TlsMode,
+    Appearance, ConnectionId, ConnectionProfile, ConnectionSecrets, SecretKind,
 };
 use crate::shared::{AppResult, Clock, Ctx, DomainError, Handler, IdGenerator};
-
-fn filled(value: Option<String>) -> Option<String> {
-    value.filter(|text| !text.is_empty())
-}
-
-/// Traduce el borrador a perfil (sin secretos) y secretos (solo en memoria).
-fn assemble(
-    id: ConnectionId,
-    draft: ConnectionDraft,
-) -> AppResult<(ConnectionProfile, ConnectionSecrets)> {
-    let name = ConnectionName::new(draft.name)?;
-    let environment = environment_from_dto(draft.environment);
-    let appearance = Appearance::new(filled(draft.color), filled(draft.icon))?;
-    let mut secrets = ConnectionSecrets::default();
-
-    if draft.engine == EngineKindDto::Sqlite {
-        let path = SqlitePath::new(draft.path)?;
-        let profile = ConnectionProfile::sqlite(id, name, path, environment)?;
-        return Ok((profile.with_appearance(appearance), secrets));
-    }
-
-    let target = ServerTarget::new(
-        draft.host.trim(),
-        draft.port,
-        filled(draft.database),
-        filled(draft.username),
-    )?;
-    let build = match draft.engine {
-        EngineKindDto::Mysql => ConnectionProfile::mysql,
-        EngineKindDto::Mariadb => ConnectionProfile::mariadb,
-        EngineKindDto::Postgres => ConnectionProfile::postgres,
-        EngineKindDto::Redis => ConnectionProfile::redis,
-        EngineKindDto::Influxdb => ConnectionProfile::influxdb,
-        _ => {
-            return Err(DomainError::new(
-                "engine.not-implemented",
-                "Este motor todavía no está disponible",
-            ))
-        }
-    };
-
-    secrets.password = filled(draft.password.map(|secret| secret.0));
-    let ssh = match draft.ssh {
-        None => None,
-        Some(tunnel) => {
-            let auth = match tunnel.auth {
-                SshAuthDto::Agent => SshAuth::Agent,
-                SshAuthDto::Key { path, passphrase } => {
-                    secrets.ssh_passphrase = filled(passphrase.map(|secret| secret.0));
-                    SshAuth::KeyFile(path)
-                }
-                SshAuthDto::Password { password } => {
-                    secrets.ssh_password = filled(Some(password.0));
-                    SshAuth::Password
-                }
-            };
-            Some(SshTunnel::new(tunnel.host, tunnel.port, tunnel.user, auth)?)
-        }
-    };
-    let tls = match draft.tls {
-        TlsModeDto::Disable => TlsMode::Disable,
-        TlsModeDto::Prefer => TlsMode::Prefer,
-        TlsModeDto::Require => TlsMode::Require,
-        TlsModeDto::VerifyFull => TlsMode::VerifyFull,
-    };
-
-    let profile = build(id, name, target, environment)?
-        .with_tls(tls)
-        .with_ssh(ssh)
-        .with_appearance(appearance);
-    Ok((profile, secrets))
-}
 
 pub struct CreateConnectionHandler {
     repository: Arc<dyn ConnectionRepository>,
@@ -195,7 +122,9 @@ mod tests {
     use crate::connections::application::fakes::{FakeRepository, FakeSecrets};
     use crate::connections::domain::{ConnectionProfile, ConnectionSecrets};
     use crate::shared::Timestamp;
-    use arka_db_contract::connection::{EngineKindDto, EnvironmentDto, Secret, TlsModeDto};
+    use arka_db_contract::connection::{
+        ConnectionDraft, EngineKindDto, EnvironmentDto, Secret, TlsModeDto,
+    };
     use std::sync::Mutex;
 
     struct FixedIds;
@@ -248,6 +177,8 @@ mod tests {
             ssh: None,
             color: Some("#FF7A18".to_owned()),
             icon: Some("shop".to_owned()),
+            group: None,
+            favorite: false,
         }
     }
 

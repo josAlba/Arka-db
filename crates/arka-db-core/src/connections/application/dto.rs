@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use arka_db_contract::connection::{
-    ConnectionSummaryDto, ConnectionTargetDto, EngineKindDto, EnvironmentDto,
+    ConnectionSummaryDto, ConnectionTargetDto, EngineKindDto, EnvironmentDto, TlsModeDto,
 };
 
-use crate::connections::domain::{ConnectionLocation, ConnectionProfile, EngineKind, Environment};
+use crate::connections::domain::{
+    ConnectionLocation, ConnectionProfile, EngineKind, Environment, TlsMode,
+};
 
 pub fn engine_to_dto(engine: EngineKind) -> EngineKindDto {
     match engine {
@@ -35,6 +37,15 @@ pub fn environment_from_dto(environment: EnvironmentDto) -> Environment {
     }
 }
 
+pub fn tls_to_dto(tls: TlsMode) -> TlsModeDto {
+    match tls {
+        TlsMode::Disable => TlsModeDto::Disable,
+        TlsMode::Prefer => TlsModeDto::Prefer,
+        TlsMode::Require => TlsModeDto::Require,
+        TlsMode::VerifyFull => TlsModeDto::VerifyFull,
+    }
+}
+
 fn target_to_dto(location: &ConnectionLocation) -> ConnectionTargetDto {
     match location {
         ConnectionLocation::Sqlite { path } => ConnectionTargetDto::Sqlite {
@@ -62,5 +73,7 @@ pub fn summary_to_dto(profile: &ConnectionProfile) -> ConnectionSummaryDto {
         target: target_to_dto(profile.location()),
         color: profile.appearance().color().map(str::to_owned),
         icon: profile.appearance().icon().map(str::to_owned),
+        group: profile.group().map(|group| group.as_str().to_owned()),
+        favorite: profile.favorite(),
     }
 }

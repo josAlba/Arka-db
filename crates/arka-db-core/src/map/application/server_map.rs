@@ -166,6 +166,14 @@ mod tests {
                 .find(|profile| profile.id() == id)
                 .cloned())
         }
+
+        fn delete(&self, id: &ConnectionId) -> AppResult<()> {
+            self.profiles
+                .lock()
+                .map_err(|_| DomainError::new("test.lock", "lock"))?
+                .retain(|profile| profile.id() != id);
+            Ok(())
+        }
     }
 
     struct FakeReader {

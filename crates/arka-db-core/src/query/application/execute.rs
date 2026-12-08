@@ -11,8 +11,8 @@ use std::sync::Arc;
 use arka_db_contract::query::{ExecuteQuery, QUERY_FAILED, QUERY_FINISHED};
 use arka_db_contract::{MutationId, StreamEvent};
 
-use crate::connections::application::{ConnectionRepository, SecretStore};
-use crate::connections::domain::ConnectionId;
+use crate::connections::application::{ConnectionRepository, SecretStore, SessionUnlocks};
+use crate::connections::domain::{ConnectionId, ReadOnlyPolicy};
 use crate::query::application::{error_dto, summary_to_dto, QueryExecutor};
 use crate::query::domain::{QueryOptions, SqlStatement};
 use crate::shared::{AppResult, Clock, Ctx, DomainError, Handler, IdGenerator};
@@ -23,6 +23,7 @@ pub struct ExecuteQueryHandler {
     executor: Arc<dyn QueryExecutor>,
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdGenerator>,
+    session: Arc<dyn SessionUnlocks>,
 }
 
 impl ExecuteQueryHandler {
@@ -32,6 +33,7 @@ impl ExecuteQueryHandler {
         executor: Arc<dyn QueryExecutor>,
         clock: Arc<dyn Clock>,
         ids: Arc<dyn IdGenerator>,
+        session: Arc<dyn SessionUnlocks>,
     ) -> Self {
         Self {
             repository,
@@ -39,25 +41,31 @@ impl ExecuteQueryHandler {
             executor,
             clock,
             ids,
+            session,
         }
     }
 
     async fn run(&self, message: ExecuteQuery, ctx: &Ctx) -> AppResult<MutationId> {
         let connection = ConnectionId::new(message.connection)?;
-        let profile = self.repository.find(&connection)?.ok_or_else(|| {
+        let mut profile = self.repository.find(&connection)?.ok_or_else(|| {
             DomainError::new("connections.not-found", "La conexión no existe")
                 .with_detail("connection", connection.as_str())
         })?;
-        let secrets = self.secrets.resolve(&profile)?;
         let statement = SqlStatement::new(message.sql)?;
 
         if profile.read_only().is_locked() && statement.is_write() {
-            return Err(DomainError::new(
-                "query.read-only",
-                "La conexión está en solo lectura: desbloquea la sesión para ejecutar escrituras",
-            )
-            .with_detail("connection", profile.id().as_str()));
+            if self.session.is_unlocked(profile.id()) {
+                profile = profile.with_read_only(ReadOnlyPolicy::Writable);
+            } else {
+                return Err(DomainError::new(
+                    "query.read-only",
+                    "La conexión está en solo lectura: desbloquea la sesión para ejecutar escrituras",
+                )
+                .with_detail("connection", profile.id().as_str()));
+            }
         }
+
+        let secrets = self.secrets.resolve(&profile)?;
 
         if statement.is_destructive() && !message.confirm_destructive {
             return Err(DomainError::new(
@@ -112,10 +120,12 @@ mod tests {
     use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
     use std::sync::Mutex;
 
+    use arka_db_contract::connection::UnlockConnection;
     use arka_db_contract::query::{QUERY_FINISHED, QUERY_STARTED};
     use serde_json::json;
 
-    use crate::connections::application::fakes::{FakeRepository, FakeSecrets};
+    use crate::connections::application::fakes::{FakeRepository, FakeSecrets, FakeSessionUnlocks};
+    use crate::connections::application::UnlockConnectionHandler;
     use crate::connections::domain::{
         ConnectionName, ConnectionProfile, ConnectionSecrets, Environment, SqlitePath,
     };
@@ -252,6 +262,7 @@ mod tests {
             executor,
             clock.clone(),
             Arc::new(FixedIds("mut-1")),
+            Arc::new(FakeSessionUnlocks::default()),
         );
 
         (handler, clock)
@@ -268,6 +279,49 @@ mod tests {
 
         assert_eq!(error.code(), "query.read-only");
         assert_eq!(executor.calls(), 0, "no se llega a ejecutar nada");
+    }
+
+    #[test]
+    fn f_01_3_unlock_requires_the_exact_name_and_then_allows_writes() {
+        let executor = Arc::new(FakeExecutor::returning(outcome(false)));
+        let repository = Arc::new(FakeRepository::default());
+        let session = Arc::new(FakeSessionUnlocks::default());
+        repository
+            .save(&profile(Environment::Prod))
+            .expect("perfil guardado");
+
+        let unlock = UnlockConnectionHandler::new(repository.clone(), session.clone());
+        let error = pollster::block_on(unlock.handle(
+            UnlockConnection {
+                connection: "conn-1".to_owned(),
+                confirmation: "otra".to_owned(),
+            },
+            &Ctx::new(),
+        ))
+        .expect_err("confirmación incorrecta");
+        assert_eq!(error.code(), "connections.unlock-confirmation");
+        assert_eq!(executor.calls(), 0);
+
+        pollster::block_on(unlock.handle(
+            UnlockConnection {
+                connection: "conn-1".to_owned(),
+                confirmation: "Tienda".to_owned(),
+            },
+            &Ctx::new(),
+        ))
+        .expect("desbloqueo");
+
+        let handler = ExecuteQueryHandler::new(
+            repository,
+            Arc::new(FakeSecrets::default()),
+            executor.clone(),
+            Arc::new(StepClock::starting_at(1_000)),
+            Arc::new(FixedIds("mut-1")),
+            session,
+        );
+        pollster::block_on(handler.handle(message("DELETE FROM customers", true), &Ctx::new()))
+            .expect("escritura permitida tras desbloquear");
+        assert_eq!(executor.calls(), 1);
     }
 
     #[test]

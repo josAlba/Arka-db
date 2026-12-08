@@ -16,6 +16,12 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
   confirmación explícita de SQL destructivo.
 - Guardia de solo lectura en el handler y en cada adaptador: producción bloquea escrituras incluso si la UI
   se equivoca.
+- Refresco manual del catálogo (`catalog.refresh`) con estado «Actualizando/Actualizado hace X» e invalidación
+  automática tras ejecutar DDL.
+- Ciclo de vida de conexiones: editar, duplicar y borrar desde el árbol; grupos personalizados, favoritos y
+  detalle seguro sin secretos.
+- Desbloqueo de escritura por sesión para producción con confirmación tipada del nombre; el perfil sigue bloqueado
+  al reiniciar.
 - Specs y ADRs para dumps/restauración (F-18, ADR-0012) y catálogo de motores (F-19, ADR-0013).
 
 ## [0.2.2] - 2026-12-08

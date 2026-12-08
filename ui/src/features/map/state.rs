@@ -16,8 +16,10 @@ use crate::ipc;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dialog {
     New,
-    /// Cambiar color e icono de una conexión.
+    /// Cambiar color e icono de una conexión (editor rápido del mapa).
     Appearance(String),
+    /// Editar todos los datos de una conexión (formulario completo).
+    Edit(String),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -70,12 +72,11 @@ impl Workspace {
             match ipc::server_map().await {
                 Ok(map) => {
                     self.error.set(None);
+                    let targets = self.targets.get_untracked();
                     self.expanded.update(|expanded| {
-                        expanded.extend(
-                            map.servers
-                                .iter()
-                                .map(|server| model::group_key(server.environment)),
-                        );
+                        expanded.extend(map.servers.iter().map(|server| {
+                            model::grouping(targets.get(&server.id), server.environment).key
+                        }));
                     });
                     self.map.set(Some(map));
                 }
@@ -167,12 +168,20 @@ impl Workspace {
         self.open.set(None);
     }
 
+    /// Abre el formulario completo de edición para una conexión guardada.
+    pub fn edit(self, connection: String) {
+        self.dialog.set(Some(Dialog::Edit(connection)));
+    }
+
     /// Selecciona una tabla en el grafo y la expande en la columna.
     pub fn select(self, table: TableRef) {
         let environment = self.environment(&table.db.connection);
+        let group = self.targets.with_untracked(|targets| {
+            model::grouping(targets.get(&table.db.connection), environment).key
+        });
         self.enter(table.db.clone());
         self.expanded
-            .update(|expanded| expanded.extend(model::reveal_keys(&table, environment)));
+            .update(|expanded| expanded.extend(model::reveal_keys(&table, &group)));
         self.selected.set(Some(table));
     }
 }

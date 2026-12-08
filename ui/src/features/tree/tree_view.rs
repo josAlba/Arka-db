@@ -8,6 +8,7 @@ use wasm_bindgen::JsCast;
 use crate::features::icons::ConnectionIcon;
 use crate::features::map::{Dialog, Workspace};
 use crate::features::tree::model::{self, Row, RowKind};
+use crate::ipc;
 
 fn icon(kind: &RowKind) -> &'static str {
     match kind {
@@ -34,6 +35,132 @@ fn toggle(workspace: Workspace, key: &str, kind: &RowKind) {
             expanded.insert(format!("dbs\u{1f}{id}"));
         });
         workspace.load_catalog(id.clone());
+    }
+}
+
+/// Acciones de una fila de conexión: favorito, editar, duplicar y borrar.
+fn connection_actions(
+    workspace: Workspace,
+    id: String,
+    name: String,
+    favorite: bool,
+) -> impl IntoView {
+    let toggle = {
+        let id = id.clone();
+        move |_| {
+            let id = id.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Err(error) = ipc::set_favorite(id, !favorite).await {
+                    workspace.error.set(Some(error.message().to_owned()));
+                }
+                workspace.refresh();
+            });
+        }
+    };
+
+    let edit = {
+        let id = id.clone();
+        move |_| workspace.edit(id.clone())
+    };
+
+    let duplicate = {
+        let (id, name) = (id.clone(), name.clone());
+        move |_| {
+            let (id, name) = (id.clone(), name.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                match ipc::duplicate_connection(id, format!("Copia de {name}")).await {
+                    Ok(_) => workspace.refresh(),
+                    Err(error) => workspace.error.set(Some(error.message().to_owned())),
+                }
+            });
+        }
+    };
+
+    let delete = {
+        let (id, name) = (id.clone(), name.clone());
+        move |_| {
+            let confirmed = web_sys::window().is_some_and(|window| {
+                window
+                    .confirm_with_message(&format!(
+                        "¿Borrar «{name}»? Se eliminarán sus credenciales y su desbloqueo de sesión. Esta acción no se puede deshacer."
+                    ))
+                    .unwrap_or(false)
+            });
+            if !confirmed {
+                return;
+            }
+
+            let open = workspace
+                .open
+                .with_untracked(|open| open.as_ref().is_some_and(|db| db.connection == id));
+            if open {
+                workspace.leave();
+            }
+            let edited = workspace.dialog.with_untracked(|dialog| match dialog {
+                Some(Dialog::Edit(open)) | Some(Dialog::Appearance(open)) => open == &id,
+                _ => false,
+            });
+            if edited {
+                workspace.dialog.set(None);
+            }
+
+            let id = id.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Err(error) = ipc::delete_connection(id).await {
+                    workspace.error.set(Some(error.message().to_owned()));
+                }
+                workspace.refresh();
+            });
+        }
+    };
+
+    let favorite_label = if favorite {
+        "Quitar de favoritos"
+    } else {
+        "Marcar como favorito"
+    };
+
+    view! {
+        <div class="tree-row__actions" class:is-active=favorite>
+            <button
+                type="button"
+                class="tree-row__action tree-row__star"
+                class:tree-row__action--on=favorite
+                aria-pressed=favorite.to_string()
+                aria-label=favorite_label
+                title=favorite_label
+                on:click=toggle
+            >
+                {if favorite { "★" } else { "☆" }}
+            </button>
+            <button
+                type="button"
+                class="tree-row__action"
+                aria-label="Editar conexión"
+                title="Editar conexión"
+                on:click=edit
+            >
+                "✎"
+            </button>
+            <button
+                type="button"
+                class="tree-row__action"
+                aria-label="Duplicar conexión"
+                title="Duplicar conexión"
+                on:click=duplicate
+            >
+                "⧉"
+            </button>
+            <button
+                type="button"
+                class="tree-row__action tree-row__action--danger"
+                aria-label="Borrar conexión"
+                title="Borrar conexión"
+                on:click=delete
+            >
+                "✕"
+            </button>
+        </div>
     }
 }
 
@@ -73,10 +200,12 @@ fn row_view(workspace: Workspace, row: Row) -> impl IntoView {
     };
 
     let title = row.label.clone();
-    let edit = match &row.kind {
+    let connection = match &row.kind {
         RowKind::Connection(id) => Some(id.clone()),
         _ => None,
     };
+    let connection_name = row.label.clone();
+    let favorite = row.favorite;
     view! {
         <div
             class="tree-row"
@@ -114,17 +243,7 @@ fn row_view(workspace: Workspace, row: Row) -> impl IntoView {
                 <span class="tree-row__detail">{row.detail}</span>
                 {row.size.map(|size| view! { <span class="tree-row__size">{size}</span> })}
             </button>
-            {edit.map(|id| view! {
-                <button
-                    type="button"
-                    class="tree-row__edit"
-                    title="Cambiar color e icono"
-                    aria-label="Cambiar color e icono"
-                    on:click=move |_| workspace.dialog.set(Some(Dialog::Appearance(id.clone())))
-                >
-                    "✎"
-                </button>
-            })}
+            {connection.map(|id| connection_actions(workspace, id, connection_name, favorite))}
         </div>
     }
 }

@@ -7,11 +7,14 @@ use crate::shared::AppResult;
 pub trait ConnectionRepository: Send + Sync {
     fn save(&self, profile: &ConnectionProfile) -> AppResult<()>;
 
+    /// Reemplaza el perfil completo, incluidas sus opciones.
     fn update(&self, profile: &ConnectionProfile) -> AppResult<()>;
 
     fn list(&self) -> AppResult<Vec<ConnectionProfile>>;
 
     fn find(&self, id: &ConnectionId) -> AppResult<Option<ConnectionProfile>>;
+
+    fn delete(&self, id: &ConnectionId) -> AppResult<()>;
 }
 
 /// Puerto del llavero del sistema: el único sitio donde persisten los secretos.
