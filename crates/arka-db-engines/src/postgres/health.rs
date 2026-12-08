@@ -6,14 +6,15 @@
 //! métrica. Si falta un permiso o una extensión, la métrica va a `unavailable`; el resto del
 //! snapshot sigue. `pg_stat_statements` nunca se instala.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
 use arka_db_core::connections::{ConnectionProfile, ConnectionSecrets};
 use arka_db_core::health::{
-    redact_sql, CacheStats, ConnectionStats, HealthReader, HealthSnapshot, HealthStatus, LockInfo,
-    QueryActivity, QueryStat, QueryStatOrder, QueryStatPage, QueryStatSource, QueryStatsFilter,
-    QueryStatsReader, SizeScope, SizeStat,
+    redact_sql, CacheStats, ConnectionStats, HealthReader, HealthSnapshot, HealthStatus,
+    IndexUsage, LockInfo, QueryActivity, QueryStat, QueryStatOrder, QueryStatPage, QueryStatSource,
+    QueryStatsFilter, QueryStatsReader, SizeScope, SizeStat, TableUsage,
 };
 use arka_db_core::shared::{AppResult, Clock, Ctx, DomainError};
 use tokio_postgres::Client;
@@ -343,12 +344,87 @@ impl HealthReader for PostgresHealth {
         let cache = CacheStats::from_blocks(stats.blocks_hit, stats.blocks_read).ok();
 
         ensure_active(ctx)?;
+        // F-21.1: uso de tablas e índices para el asesor. Si las vistas no están disponibles
+        // (permisos o versión), se declara el hueco y el informe sigue sin datos de índices.
+        let table_usage = metric("tables.usage", &mut gaps, async {
+            let table_rows = client
+                .query(
+                    "SELECT schemaname, relname, seq_scan, seq_tup_read, n_live_tup
+                     FROM pg_stat_user_tables
+                     ORDER BY seq_scan DESC
+                     LIMIT 500",
+                    &[],
+                )
+                .await
+                .map_err(pg_error)?;
+            let index_rows = client
+                .query(
+                    "SELECT s.schemaname, s.relname, s.indexrelname, s.idx_scan, i.indisunique,
+                            COALESCE(
+                                array_agg(a.attname ORDER BY k.ord)
+                                    FILTER (WHERE a.attname IS NOT NULL),
+                                ARRAY[]::text[]
+                            ) AS columns
+                     FROM pg_stat_user_indexes s
+                     JOIN pg_index i ON i.indexrelid = s.indexrelid
+                     LEFT JOIN LATERAL unnest(string_to_array(i.indkey::text, ' '))
+                         WITH ORDINALITY AS k(attnum_text, ord) ON true
+                     LEFT JOIN pg_attribute a
+                         ON a.attrelid = i.indrelid
+                        AND a.attnum = NULLIF(k.attnum_text, '')::smallint
+                     GROUP BY s.schemaname, s.relname, s.indexrelname, s.idx_scan, i.indisunique
+                     ORDER BY s.idx_scan ASC
+                     LIMIT 500",
+                    &[],
+                )
+                .await
+                .map_err(pg_error)?;
+
+            let mut indexes: HashMap<(String, String), Vec<IndexUsage>> = HashMap::new();
+            for row in index_rows {
+                let schema: String = row.get(0);
+                let table: String = row.get(1);
+                let name: String = row.get(2);
+                let scans = as_u64(row.get::<_, i64>(3));
+                let unique: bool = row.get(4);
+                let columns: Vec<String> = row.get(5);
+                indexes
+                    .entry((schema, table))
+                    .or_default()
+                    .push(IndexUsage::new(name, columns, scans, unique)?);
+            }
+
+            let mut usage = Vec::with_capacity(table_rows.len());
+            for row in table_rows {
+                let schema: String = row.get(0);
+                let table: String = row.get(1);
+                let seq_scans = as_u64(row.get::<_, i64>(2));
+                let seq_tup_read = as_u64(row.get::<_, i64>(3));
+                let live_rows = as_u64(row.get::<_, i64>(4));
+                let table_indexes = indexes
+                    .remove(&(schema.clone(), table.clone()))
+                    .unwrap_or_default();
+                usage.push(TableUsage::new(
+                    schema,
+                    table,
+                    seq_scans,
+                    seq_tup_read,
+                    live_rows,
+                    table_indexes,
+                )?);
+            }
+            Ok(usage)
+        })
+        .await
+        .unwrap_or_default();
+
+        ensure_active(ctx)?;
         let status = if server_version == "unknown" {
             HealthStatus::Error
         } else {
             HealthStatus::Online
         };
-        HealthSnapshot::new(
+        let snapshot = HealthSnapshot::new(
             profile.id().clone(),
             profile.engine(),
             self.clock.now(),
@@ -362,7 +438,8 @@ impl HealthReader for PostgresHealth {
             locks,
             cache,
             gaps,
-        )
+        )?;
+        Ok(snapshot.with_table_usage(table_usage))
     }
 }
 

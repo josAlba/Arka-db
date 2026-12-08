@@ -6,15 +6,16 @@
 //! existe o el usuario no tiene permiso, la métrica se declara no disponible; nunca se eleva
 //! privilegio ni se cambia la configuración del servidor.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Instant;
 
 use arka_db_core::connections::{ConnectionProfile, ConnectionSecrets};
 use arka_db_core::health::{
-    redact_sql, CacheStats, ConnectionStats, HealthReader, HealthSnapshot, HealthStatus, LockInfo,
-    MetricGap, MetricGapReason, QueryActivity, QueryStat, QueryStatOrder, QueryStatPage,
-    QueryStatSource, QueryStatsFilter, QueryStatsReader, SizeScope, SizeStat,
+    redact_sql, CacheStats, ConnectionStats, HealthReader, HealthSnapshot, HealthStatus,
+    IndexUsage, LockInfo, MetricGap, MetricGapReason, QueryActivity, QueryStat, QueryStatOrder,
+    QueryStatPage, QueryStatSource, QueryStatsFilter, QueryStatsReader, SizeScope, SizeStat,
+    TableUsage,
 };
 use arka_db_core::shared::{AppResult, Clock, Ctx, DomainError, Timestamp};
 use mysql_async::prelude::Queryable;
@@ -371,6 +372,73 @@ impl HealthReader for MySqlHealth {
         );
 
         ensure_active(ctx)?;
+        // F-21.1: uso de índices para el asesor. MySQL/MariaDB no expone `seq_scan` por tabla
+        // de forma portable; se informa `seq_scans` como 0 y no se inventan candidatos por
+        // recorrido secuencial. El uso por índice sí se lee de `performance_schema`.
+        let table_usage = metric("tables.usage", &mut gaps, async {
+            let table_rows: Vec<(String, String, u64)> = connection
+                .query(
+                    "SELECT TABLE_SCHEMA, TABLE_NAME, CAST(COALESCE(TABLE_ROWS, 0) AS UNSIGNED)
+                     FROM information_schema.TABLES
+                     WHERE TABLE_SCHEMA NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys')
+                       AND TABLE_TYPE = 'BASE TABLE'
+                     ORDER BY TABLE_ROWS DESC
+                     LIMIT 500",
+                )
+                .await
+                .map_err(mysql_error)?;
+            let index_rows: Vec<(String, String, String, u64, u64, String)> = connection
+                .query(
+                    "SELECT s.OBJECT_SCHEMA, s.OBJECT_NAME, s.INDEX_NAME, s.COUNT_STAR,
+                            st.NON_UNIQUE,
+                            GROUP_CONCAT(st.COLUMN_NAME ORDER BY st.SEQ_IN_INDEX SEPARATOR ',')
+                     FROM performance_schema.table_io_waits_summary_by_index_usage s
+                     JOIN information_schema.STATISTICS st
+                       ON st.TABLE_SCHEMA = s.OBJECT_SCHEMA
+                      AND st.TABLE_NAME = s.OBJECT_NAME
+                      AND st.INDEX_NAME = s.INDEX_NAME
+                     WHERE s.INDEX_NAME IS NOT NULL
+                     GROUP BY s.OBJECT_SCHEMA, s.OBJECT_NAME, s.INDEX_NAME,
+                              s.COUNT_STAR, st.NON_UNIQUE
+                     ORDER BY s.COUNT_STAR ASC
+                     LIMIT 500",
+                )
+                .await
+                .map_err(mysql_error)?;
+
+            let mut indexes: HashMap<(String, String), Vec<IndexUsage>> = HashMap::new();
+            for (schema, table, name, scans, non_unique, columns) in index_rows {
+                let columns = columns
+                    .split(',')
+                    .filter(|column| !column.trim().is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                indexes
+                    .entry((schema, table))
+                    .or_default()
+                    .push(IndexUsage::new(name, columns, scans, non_unique == 0)?);
+            }
+
+            let mut usage = Vec::with_capacity(table_rows.len());
+            for (schema, table, live_rows) in table_rows {
+                let table_indexes = indexes
+                    .remove(&(schema.clone(), table.clone()))
+                    .unwrap_or_default();
+                usage.push(TableUsage::new(
+                    schema,
+                    table,
+                    0,
+                    0,
+                    live_rows,
+                    table_indexes,
+                )?);
+            }
+            Ok(usage)
+        })
+        .await
+        .unwrap_or_default();
+
+        ensure_active(ctx)?;
         drop(connection);
         let _ = pool.disconnect().await;
 
@@ -379,7 +447,7 @@ impl HealthReader for MySqlHealth {
         } else {
             HealthStatus::Online
         };
-        HealthSnapshot::new(
+        let snapshot = HealthSnapshot::new(
             profile.id().clone(),
             profile.engine(),
             self.clock.now(),
@@ -393,7 +461,8 @@ impl HealthReader for MySqlHealth {
             locks,
             cache,
             gaps,
-        )
+        )?;
+        Ok(snapshot.with_table_usage(table_usage))
     }
 }
 

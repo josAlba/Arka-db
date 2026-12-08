@@ -103,6 +103,34 @@ pub struct CacheStatsDto {
     pub blocks_read: u64,
 }
 
+/// Uso acumulado de un índice según las estadísticas del motor (F-21.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexUsageDto {
+    pub name: String,
+    /// Columnas del índice en orden; la primera es la columna líder.
+    pub columns: Vec<String>,
+    /// `idx_scan` acumulado en la ventana que el motor exponga.
+    pub scans: u64,
+    pub unique: bool,
+}
+
+/// Uso acumulado de una tabla y de sus índices (F-21.1).
+///
+/// Su ausencia en el snapshot significa que el motor no pudo aportar la métrica; no se
+/// sustituye por ceros falsos.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableUsageDto {
+    pub schema: String,
+    pub table: String,
+    pub seq_scans: u64,
+    pub seq_tup_read: u64,
+    pub live_rows: u64,
+    #[serde(default)]
+    pub indexes: Vec<IndexUsageDto>,
+}
+
 /// Estado del snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -129,6 +157,9 @@ pub struct HealthSnapshotDto {
     pub locks: Vec<LockInfoDto>,
     #[serde(default)]
     pub cache: Option<CacheStatsDto>,
+    /// Uso de tablas e índices para el asesor (F-21.1). Vacío si el motor no lo expone.
+    #[serde(default)]
+    pub table_usage: Vec<TableUsageDto>,
     #[serde(default)]
     pub unavailable: Vec<MetricGapDto>,
 }
@@ -262,6 +293,19 @@ mod tests {
                 blocks_hit: 99,
                 blocks_read: 1,
             }),
+            table_usage: vec![TableUsageDto {
+                schema: "public".to_owned(),
+                table: "orders".to_owned(),
+                seq_scans: 12,
+                seq_tup_read: 340,
+                live_rows: 20,
+                indexes: vec![IndexUsageDto {
+                    name: "orders_pkey".to_owned(),
+                    columns: vec!["id".to_owned()],
+                    scans: 0,
+                    unique: true,
+                }],
+            }],
             unavailable: vec![MetricGapDto {
                 metric: "locks".to_owned(),
                 reason: MetricGapReasonDto::Unsupported,
@@ -274,6 +318,11 @@ mod tests {
         assert_eq!(value["status"], serde_json::json!("online"));
         assert_eq!(value["engine"], serde_json::json!("postgres"));
         assert_eq!(value["sizes"][0]["scope"], serde_json::json!("database"));
+        assert_eq!(value["tableUsage"][0]["table"], serde_json::json!("orders"));
+        assert_eq!(
+            value["tableUsage"][0]["indexes"][0]["name"],
+            serde_json::json!("orders_pkey")
+        );
         assert_eq!(
             value["unavailable"][0]["reason"],
             serde_json::json!("unsupported")

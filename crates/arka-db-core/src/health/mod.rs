@@ -7,7 +7,7 @@ pub mod domain;
 
 pub use application::{HealthReader, QueryStatsReader};
 pub use domain::{
-    redact_sql, CacheStats, ConnectionStats, HealthSnapshot, HealthStatus, LockInfo, MetricGap,
-    MetricGapReason, QueryActivity, QueryStat, QueryStatOrder, QueryStatPage, QueryStatSource,
-    QueryStatsFilter, SizeScope, SizeStat,
+    redact_sql, CacheStats, ConnectionStats, HealthSnapshot, HealthStatus, IndexUsage, LockInfo,
+    MetricGap, MetricGapReason, QueryActivity, QueryStat, QueryStatOrder, QueryStatPage,
+    QueryStatSource, QueryStatsFilter, SizeScope, SizeStat, TableUsage,
 };

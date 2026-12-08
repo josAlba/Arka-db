@@ -11,6 +11,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod advisor;
 pub mod assistant;
 pub mod catalog;
 pub mod connection;

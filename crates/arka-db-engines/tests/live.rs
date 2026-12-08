@@ -8,13 +8,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use arka_db_core::advisor::{FindingKind, OptimizationRules};
 use arka_db_core::catalog::application::CatalogReader;
 use arka_db_core::connections::{
     ConnectionId, ConnectionName, ConnectionProfile, ConnectionSecrets, Environment,
     ReadOnlyPolicy, ServerTarget, SqlitePath, SshAuth, SshTunnel, TlsMode,
 };
 use arka_db_core::health::{
-    HealthReader, HealthStatus, QueryStatOrder, QueryStatsFilter, QueryStatsReader,
+    HealthReader, HealthStatus, QueryStatOrder, QueryStatPage, QueryStatsFilter, QueryStatsReader,
 };
 use arka_db_core::query::{
     PhaseStatus, QueryExecutor, QueryOptions, QueryOutcome, QueryPhase, SqlStatement,
@@ -1035,5 +1036,99 @@ fn f_15_1_live_health_cancellation_is_cooperative() {
             .await
             .expect_err("la lectura ya estaba cancelada");
         assert_eq!(error.code(), "health.cancelled");
+    });
+}
+
+/// Crea una tabla sin PK, ejecuta el asesor sobre el catálogo real y limpia al terminar.
+async fn advisor_findings_for(
+    executor: &dyn QueryExecutor,
+    profile: &ConnectionProfile,
+    secret: &ConnectionSecrets,
+    database: &str,
+) -> Vec<arka_db_core::advisor::OptimizationFinding> {
+    let ctx = Ctx::new();
+    let drop_sql = SqlStatement::new("DROP TABLE IF EXISTS arka_advisor_fixture").expect("SQL");
+    executor
+        .execute(profile, secret, &drop_sql, QueryOptions::default(), &ctx)
+        .await
+        .expect("limpiar fixture previo");
+
+    let create_sql =
+        SqlStatement::new("CREATE TABLE arka_advisor_fixture (customer_id integer, note text)")
+            .expect("SQL");
+    executor
+        .execute(profile, secret, &create_sql, QueryOptions::default(), &ctx)
+        .await
+        .expect("crear fixture");
+
+    let catalog = router()
+        .snapshot(profile, secret)
+        .await
+        .expect("catálogo real");
+    let target = catalog
+        .databases()
+        .iter()
+        .find(|candidate| candidate.name() == database)
+        .unwrap_or_else(|| panic!("falta la base {database} en el catálogo"));
+    let snapshot = health_router()
+        .snapshot(profile, secret, &ctx)
+        .await
+        .expect("salud real");
+    let findings = OptimizationRules::evaluate(&snapshot, &QueryStatPage::empty(), target);
+
+    let cleanup_sql = SqlStatement::new("DROP TABLE IF EXISTS arka_advisor_fixture").expect("SQL");
+    executor
+        .execute(profile, secret, &cleanup_sql, QueryOptions::default(), &ctx)
+        .await
+        .expect("limpiar fixture");
+
+    findings
+}
+
+#[test]
+#[ignore = "necesita servidores reales"]
+fn f_21_2_live_postgres_advisor_reports_a_table_without_primary_key() {
+    let Some(p) = port("ARKA_LIVE_POSTGRES") else {
+        return;
+    };
+    runtime().block_on(async {
+        let profile = profile(ConnectionProfile::postgres, p, Some("shop"), Some("arka"));
+        let findings = advisor_findings_for(
+            &PostgresQueryExecutor::new(),
+            &profile,
+            &password("arka-secret"),
+            "shop",
+        )
+        .await;
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.kind() == FindingKind::MissingPrimaryKey),
+            "falta el hallazgo de tabla sin PK: {findings:?}"
+        );
+    });
+}
+
+#[test]
+#[ignore = "necesita servidores reales"]
+fn f_21_2_live_mysql_advisor_reports_a_table_without_primary_key() {
+    let Some(p) = port("ARKA_LIVE_MYSQL") else {
+        return;
+    };
+    runtime().block_on(async {
+        let profile = profile(ConnectionProfile::mysql, p, Some("shop"), Some("arka"));
+        let findings = advisor_findings_for(
+            &MySqlQueryExecutor::new(),
+            &profile,
+            &password("arka-secret"),
+            "shop",
+        )
+        .await;
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.kind() == FindingKind::MissingPrimaryKey),
+            "falta el hallazgo de tabla sin PK: {findings:?}"
+        );
     });
 }

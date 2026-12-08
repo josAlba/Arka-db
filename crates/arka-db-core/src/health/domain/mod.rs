@@ -6,9 +6,9 @@ mod model;
 mod redact;
 
 pub use model::{
-    CacheStats, ConnectionStats, HealthSnapshot, HealthStatus, LockInfo, MetricGap,
+    CacheStats, ConnectionStats, HealthSnapshot, HealthStatus, IndexUsage, LockInfo, MetricGap,
     MetricGapReason, QueryActivity, QueryStat, QueryStatOrder, QueryStatPage, QueryStatSource,
-    QueryStatsFilter, SizeScope, SizeStat,
+    QueryStatsFilter, SizeScope, SizeStat, TableUsage,
 };
 pub use redact::redact_sql;
 
@@ -94,6 +94,40 @@ mod tests {
             .unwrap_err()
             .code(),
             "health.invalid-query-stat"
+        );
+    }
+
+    #[test]
+    fn f_21_1_table_and_index_usage_validate_names_and_expose_the_leading_column() {
+        let index = IndexUsage::new(
+            "orders_customer_id_idx",
+            vec!["customer_id".to_owned()],
+            0,
+            false,
+        )
+        .expect("índice válido");
+        assert_eq!(index.leading_column(), Some("customer_id"));
+        assert_eq!(index.scans(), 0);
+        assert!(!index.unique());
+
+        let usage = TableUsage::new("public", "orders", 1200, 30_000, 200, vec![index])
+            .expect("tabla válida");
+        assert_eq!(usage.schema(), "public");
+        assert_eq!(usage.table(), "orders");
+        assert_eq!(usage.seq_scans(), 1200);
+        assert_eq!(usage.indexes().len(), 1);
+
+        assert_eq!(
+            IndexUsage::new(" ", Vec::new(), 0, false)
+                .unwrap_err()
+                .code(),
+            "health.invalid-index-usage"
+        );
+        assert_eq!(
+            TableUsage::new("public", " ", 0, 0, 0, Vec::new())
+                .unwrap_err()
+                .code(),
+            "health.invalid-table-usage"
         );
     }
 

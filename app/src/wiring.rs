@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use arka_db_contract::advisor::OptimizeDatabase;
 use arka_db_contract::assistant::{
     AskAssistant, ForgetApiKey, GetSettings, ListModels, PreviewContext, SaveAiSettings,
     SaveProfile,
@@ -17,6 +18,7 @@ use arka_db_contract::health::{ReadHealth, ReadQueryStats};
 use arka_db_contract::map::ServerMapQuery;
 use arka_db_contract::query::{ExecuteQuery, PreviewQuery};
 use arka_db_contract::schema::ReadSchemaGraph;
+use arka_db_core::advisor::application::OptimizeDatabaseHandler;
 use arka_db_core::assistant::application::{
     AiProvider, ApiKeyReader, ApiKeyWriter, AskAssistantHandler, ForgetApiKeyHandler,
     GetSettingsHandler, ListModelsHandler, PreviewContextHandler, SaveAiSettingsHandler,
@@ -148,12 +150,20 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
     bus.register_query::<ReadHealth, _>(ReadHealthHandler::new(
         Arc::clone(&connections_reader),
         Arc::clone(&secrets_reader),
-        health_reader,
+        Arc::clone(&health_reader),
     ))?;
     bus.register_query::<ReadQueryStats, _>(ReadQueryStatsHandler::new(
         Arc::clone(&connections_reader),
         Arc::clone(&secrets_reader),
-        stats_reader,
+        Arc::clone(&stats_reader),
+    ))?;
+    bus.register_query::<OptimizeDatabase, _>(OptimizeDatabaseHandler::new(
+        Arc::clone(&connections_reader),
+        Arc::clone(&secrets_reader),
+        Arc::clone(&catalog_reader),
+        Arc::clone(&health_reader),
+        Arc::clone(&stats_reader),
+        Arc::clone(&clock),
     ))?;
     bus.register_query::<PreviewQuery, _>(PreviewQueryHandler::new(
         Arc::clone(&connection_reader),

@@ -196,6 +196,7 @@ pub(crate) async fn connect(
             .tcp_port(target.port())
             .user(target.username())
             .pass(secrets.password.as_deref())
+            .db_name(target.database().map(str::to_owned))
             .ssl_opts(ssl);
         if read_only {
             // Se aplica a cada conexión que abra el pool: no basta con la primera.

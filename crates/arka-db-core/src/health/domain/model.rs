@@ -351,6 +351,134 @@ impl CacheStats {
     }
 }
 
+/// Uso acumulado de un índice según el motor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexUsage {
+    name: String,
+    columns: Vec<String>,
+    scans: u64,
+    unique: bool,
+}
+
+impl IndexUsage {
+    pub fn new(
+        name: impl Into<String>,
+        columns: Vec<String>,
+        scans: u64,
+        unique: bool,
+    ) -> AppResult<Self> {
+        let name = name.into();
+        if name.trim().is_empty() {
+            return Err(DomainError::new(
+                "health.invalid-index-usage",
+                "Una métrica de índice necesita un nombre",
+            ));
+        }
+        if columns.iter().any(|column| column.trim().is_empty()) {
+            return Err(DomainError::new(
+                "health.invalid-index-usage",
+                "Las columnas de un índice no pueden estar vacías",
+            ));
+        }
+        Ok(Self {
+            name,
+            columns,
+            scans,
+            unique,
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn columns(&self) -> &[String] {
+        &self.columns
+    }
+
+    /// Primera columna del índice; es la que decide si un filtro puede usarlo.
+    pub fn leading_column(&self) -> Option<&str> {
+        self.columns.first().map(String::as_str)
+    }
+
+    pub fn scans(&self) -> u64 {
+        self.scans
+    }
+
+    pub fn unique(&self) -> bool {
+        self.unique
+    }
+}
+
+/// Uso acumulado de una tabla y de sus índices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableUsage {
+    schema: String,
+    table: String,
+    seq_scans: u64,
+    seq_tup_read: u64,
+    live_rows: u64,
+    indexes: Vec<IndexUsage>,
+}
+
+impl TableUsage {
+    pub fn new(
+        schema: impl Into<String>,
+        table: impl Into<String>,
+        seq_scans: u64,
+        seq_tup_read: u64,
+        live_rows: u64,
+        indexes: Vec<IndexUsage>,
+    ) -> AppResult<Self> {
+        let schema = schema.into();
+        let table = table.into();
+        if schema.trim().is_empty() {
+            return Err(DomainError::new(
+                "health.invalid-table-usage",
+                "Una métrica de tabla necesita su esquema",
+            ));
+        }
+        if table.trim().is_empty() {
+            return Err(DomainError::new(
+                "health.invalid-table-usage",
+                "Una métrica de tabla necesita su nombre",
+            ));
+        }
+        Ok(Self {
+            schema,
+            table,
+            seq_scans,
+            seq_tup_read,
+            live_rows,
+            indexes,
+        })
+    }
+
+    pub fn schema(&self) -> &str {
+        &self.schema
+    }
+
+    pub fn table(&self) -> &str {
+        &self.table
+    }
+
+    pub fn seq_scans(&self) -> u64 {
+        self.seq_scans
+    }
+
+    pub fn seq_tup_read(&self) -> u64 {
+        self.seq_tup_read
+    }
+
+    pub fn live_rows(&self) -> u64 {
+        self.live_rows
+    }
+
+    pub fn indexes(&self) -> &[IndexUsage] {
+        &self.indexes
+    }
+}
+
 /// Snapshot de salud de una conexión.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HealthSnapshot {
@@ -366,6 +494,7 @@ pub struct HealthSnapshot {
     sizes: Vec<SizeStat>,
     locks: Vec<LockInfo>,
     cache: Option<CacheStats>,
+    table_usage: Vec<TableUsage>,
     unavailable: Vec<MetricGap>,
 }
 
@@ -406,8 +535,18 @@ impl HealthSnapshot {
             sizes,
             locks,
             cache,
+            table_usage: Vec::new(),
             unavailable,
         })
+    }
+
+    /// Adjunta el uso de tablas e índices recogido por el motor (F-21.1).
+    ///
+    /// Se mantiene fuera de [`HealthSnapshot::new`] para que los motores que no lo exponen no
+    /// tengan que declararlo como cero: sin datos, la lista queda vacía.
+    pub fn with_table_usage(mut self, table_usage: Vec<TableUsage>) -> Self {
+        self.table_usage = table_usage;
+        self
     }
 
     pub fn connection(&self) -> &ConnectionId {
@@ -445,6 +584,9 @@ impl HealthSnapshot {
     }
     pub fn cache(&self) -> Option<&CacheStats> {
         self.cache.as_ref()
+    }
+    pub fn table_usage(&self) -> &[TableUsage] {
+        &self.table_usage
     }
     pub fn unavailable(&self) -> &[MetricGap] {
         &self.unavailable

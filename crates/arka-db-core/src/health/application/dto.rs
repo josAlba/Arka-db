@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use arka_db_contract::health::{
-    CacheStatsDto, ConnectionStatsDto, HealthSnapshotDto, HealthStatusDto, LockInfoDto,
-    MetricGapDto, MetricGapReasonDto, QueryActivityDto, QueryStatDto, QueryStatPageDto,
-    QueryStatSourceDto, SizeScopeDto, SizeStatDto,
+    CacheStatsDto, ConnectionStatsDto, HealthSnapshotDto, HealthStatusDto, IndexUsageDto,
+    LockInfoDto, MetricGapDto, MetricGapReasonDto, QueryActivityDto, QueryStatDto,
+    QueryStatPageDto, QueryStatSourceDto, SizeScopeDto, SizeStatDto, TableUsageDto,
 };
 
 use crate::connections::application::engine_to_dto;
 use crate::health::domain::{
-    CacheStats, ConnectionStats, HealthSnapshot, HealthStatus, LockInfo, MetricGap,
+    CacheStats, ConnectionStats, HealthSnapshot, HealthStatus, IndexUsage, LockInfo, MetricGap,
     MetricGapReason, QueryActivity, QueryStat, QueryStatPage, QueryStatSource, SizeScope, SizeStat,
+    TableUsage,
 };
 
 pub fn snapshot_to_dto(snapshot: &HealthSnapshot) -> HealthSnapshotDto {
@@ -26,6 +27,11 @@ pub fn snapshot_to_dto(snapshot: &HealthSnapshot) -> HealthSnapshotDto {
         sizes: snapshot.sizes().iter().map(size_to_dto).collect(),
         locks: snapshot.locks().iter().map(lock_to_dto).collect(),
         cache: snapshot.cache().map(cache_to_dto),
+        table_usage: snapshot
+            .table_usage()
+            .iter()
+            .map(table_usage_to_dto)
+            .collect(),
         unavailable: snapshot.unavailable().iter().map(gap_to_dto).collect(),
     }
 }
@@ -104,7 +110,27 @@ fn cache_to_dto(cache: &CacheStats) -> CacheStatsDto {
     }
 }
 
-fn gap_to_dto(gap: &MetricGap) -> MetricGapDto {
+fn index_usage_to_dto(index: &IndexUsage) -> IndexUsageDto {
+    IndexUsageDto {
+        name: index.name().to_owned(),
+        columns: index.columns().to_vec(),
+        scans: index.scans(),
+        unique: index.unique(),
+    }
+}
+
+fn table_usage_to_dto(table: &TableUsage) -> TableUsageDto {
+    TableUsageDto {
+        schema: table.schema().to_owned(),
+        table: table.table().to_owned(),
+        seq_scans: table.seq_scans(),
+        seq_tup_read: table.seq_tup_read(),
+        live_rows: table.live_rows(),
+        indexes: table.indexes().iter().map(index_usage_to_dto).collect(),
+    }
+}
+
+pub fn gap_to_dto(gap: &MetricGap) -> MetricGapDto {
     MetricGapDto {
         metric: gap.metric().to_owned(),
         reason: match gap.reason() {
