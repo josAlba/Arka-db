@@ -6,8 +6,8 @@
 //! y los `RowBatch` se pintan sin esperar al resumen final.
 
 use arka_db_contract::query::{
-    CellValueDto, ColumnMetaDto, QueryStartedDto, QuerySummaryDto, RowBatchDto, QUERY_FAILED,
-    QUERY_FINISHED, QUERY_ROWS, QUERY_STARTED,
+    CellValueDto, ColumnMetaDto, QueryStartedDto, QuerySummaryDto, RowBatchDto, StatementKindDto,
+    QUERY_FAILED, QUERY_FINISHED, QUERY_ROWS, QUERY_STARTED,
 };
 use arka_db_contract::{ErrorDto, StreamEvent};
 use leptos::prelude::*;
@@ -30,6 +30,8 @@ struct QueryState {
     error: RwSignal<Option<String>>,
     request_id: RwSignal<Option<String>>,
     confirm_pending: RwSignal<bool>,
+    /// Conexión cuyo catálogo quedó obsoleto tras un DDL; el panel la refresca y la limpia.
+    catalog_dirty: RwSignal<Option<String>>,
 }
 
 impl QueryState {
@@ -44,6 +46,7 @@ impl QueryState {
             error: RwSignal::new(None),
             request_id: RwSignal::new(None),
             confirm_pending: RwSignal::new(false),
+            catalog_dirty: RwSignal::new(None),
         }
     }
 
@@ -83,6 +86,7 @@ impl QueryState {
 
         let state = self;
         let connection = db.connection;
+        let event_connection = connection.clone();
         spawn_local(async move {
             let result = ipc::execute_query_stream(
                 request_id.clone(),
@@ -90,7 +94,7 @@ impl QueryState {
                 sql,
                 None,
                 confirm,
-                move |event| state.on_event(event),
+                move |event| state.on_event(event_connection.clone(), event),
             )
             .await;
 
@@ -106,7 +110,7 @@ impl QueryState {
         });
     }
 
-    fn on_event(self, event: StreamEvent) {
+    fn on_event(self, connection: String, event: StreamEvent) {
         match event.kind.as_str() {
             QUERY_STARTED => {
                 if let Ok(started) = serde_json::from_value::<QueryStartedDto>(event.payload) {
@@ -123,6 +127,10 @@ impl QueryState {
                 if let Ok(summary) = serde_json::from_value::<QuerySummaryDto>(event.payload) {
                     if self.columns.with(Vec::is_empty) {
                         self.columns.set(summary.columns.clone());
+                    }
+                    // Un DDL propio invalida el catálogo: la UI lo refresca en segundo plano.
+                    if summary.kind == StatementKindDto::Ddl {
+                        self.catalog_dirty.set(Some(connection));
                     }
                     self.summary.set(Some(summary));
                 }
@@ -227,6 +235,14 @@ fn status_text(state: QueryState) -> String {
 pub fn QueryPanel() -> impl IntoView {
     let workspace = expect_context::<Workspace>();
     let state = QueryState::new();
+
+    // Tras un DDL, el catálogo cacheado ya no sirve: se invalida y se vuelve a introspeccionar.
+    Effect::new(move |_| {
+        if let Some(connection) = state.catalog_dirty.get() {
+            state.catalog_dirty.set(None);
+            workspace.refresh_catalog(connection);
+        }
+    });
 
     // Al cerrar la base, no se deja una consulta huérfana consumiendo la conexión.
     on_cleanup(move || {

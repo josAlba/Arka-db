@@ -26,6 +26,8 @@ pub struct Workspace {
     pub map: RwSignal<Option<ServerMapDto>>,
     pub targets: RwSignal<HashMap<String, ConnectionSummaryDto>>,
     pub catalogs: RwSignal<HashMap<String, CatalogSnapshotDto>>,
+    /// Conexiones cuya introspección se está refrescando ahora mismo.
+    pub refreshing: RwSignal<HashSet<String>>,
     pub expanded: RwSignal<HashSet<String>>,
     pub error: RwSignal<Option<String>>,
     /// Base abierta en el grafo; `None` es el mapa de inicio.
@@ -43,6 +45,7 @@ impl Workspace {
             map: RwSignal::new(None),
             targets: RwSignal::new(HashMap::new()),
             catalogs: RwSignal::new(HashMap::new()),
+            refreshing: RwSignal::new(HashSet::new()),
             expanded: RwSignal::new(HashSet::new()),
             error: RwSignal::new(None),
             open: RwSignal::new(None),
@@ -99,6 +102,41 @@ impl Workspace {
                 Err(error) => self.error.set(Some(error.message().to_owned())),
             }
             self.loading.update_value(|set| {
+                set.remove(&connection);
+            });
+        });
+    }
+
+    /// `true` mientras hay una introspección en curso para esta conexión.
+    pub fn is_refreshing(&self, connection: &str) -> bool {
+        self.refreshing.with(|set| set.contains(connection))
+    }
+
+    /// Refresca el catálogo saltándose la caché; ignora clics repetidos mientras ya está en curso.
+    pub fn refresh_catalog(self, connection: String) {
+        let refreshing = self
+            .refreshing
+            .with_untracked(|set| set.contains(&connection));
+        if refreshing || !ipc::is_tauri() {
+            return;
+        }
+        self.refreshing.update(|set| {
+            set.insert(connection.clone());
+        });
+        wasm_bindgen_futures::spawn_local(async move {
+            match ipc::refresh_catalog(connection.clone()).await {
+                Ok(snapshot) => {
+                    self.catalogs.update(|catalogs| {
+                        catalogs.insert(connection.clone(), snapshot);
+                    });
+                    self.error.set(None);
+                }
+                Err(error) => self.error.set(Some(error.message().to_owned())),
+            }
+            self.loading.update_value(|set| {
+                set.remove(&connection);
+            });
+            self.refreshing.update(|set| {
                 set.remove(&connection);
             });
         });

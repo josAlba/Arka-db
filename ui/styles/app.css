@@ -891,6 +891,12 @@ strong {
   right: var(--space-3);
 }
 
+.er-status {
+  color: var(--fg-2);
+  font-size: var(--text-12);
+  white-space: nowrap;
+}
+
 .er-summary {
   position: absolute;
   right: 0;

@@ -7,7 +7,7 @@ use arka_db_contract::assistant::{
     AskAssistant, ForgetApiKey, GetSettings, ListModels, PreviewContext, SaveAiSettings,
     SaveProfile,
 };
-use arka_db_contract::catalog::ReadCatalog;
+use arka_db_contract::catalog::{ReadCatalog, RefreshCatalog};
 use arka_db_contract::connection::{
     CreateConnection, CreateSqliteConnection, ListConnections, TestConnection, UpdateAppearance,
 };
@@ -69,6 +69,11 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
     ))?;
     bus.register_query::<ListConnections, _>(ListConnectionsHandler::new(Arc::clone(&repository)))?;
     bus.register_query::<ReadCatalog, _>(ReadCatalogHandler::new(
+        Arc::clone(&repository),
+        Arc::clone(&catalog_reader),
+        Arc::clone(&secrets),
+    ))?;
+    bus.register_query::<RefreshCatalog, _>(ReadCatalogHandler::new(
         Arc::clone(&repository),
         Arc::clone(&catalog_reader),
         Arc::clone(&secrets),

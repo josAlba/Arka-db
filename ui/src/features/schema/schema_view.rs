@@ -21,6 +21,25 @@ struct Camera {
 const MIN_SCALE: f64 = 0.12;
 const MAX_SCALE: f64 = 2.0;
 
+/// Texto de frescura del catálogo sin depender del reloj del sistema (F-02.4).
+fn freshness_label(refreshed_at_unix_ms: i64, now_unix_ms: f64) -> String {
+    let elapsed = now_unix_ms - refreshed_at_unix_ms as f64;
+    if !elapsed.is_finite() || elapsed < 1_000.0 {
+        return "Actualizado ahora".to_owned();
+    }
+
+    let seconds = (elapsed / 1_000.0).floor() as u64;
+    if seconds < 60 {
+        format!("Actualizado hace {seconds} s")
+    } else if seconds < 3_600 {
+        format!("Actualizado hace {} min", seconds / 60)
+    } else if seconds < 86_400 {
+        format!("Actualizado hace {} h", seconds / 3_600)
+    } else {
+        format!("Actualizado hace {} d", seconds / 86_400)
+    }
+}
+
 fn fit(layout: &Layout, width: f64, height: f64) -> Camera {
     let scale = ((width - 80.0) / layout.width.max(1.0))
         .min((height - 80.0) / layout.height.max(1.0))
@@ -384,10 +403,45 @@ pub fn SchemaView() -> impl IntoView {
         Some((db, database))
     });
 
+    let status = move || {
+        let Some(db) = workspace.open.get() else {
+            return String::new();
+        };
+        if workspace.is_refreshing(&db.connection) {
+            return "Actualizando…".to_owned();
+        }
+        workspace.catalogs.with(|catalogs| {
+            catalogs
+                .get(&db.connection)
+                .map_or_else(String::new, |snapshot| {
+                    freshness_label(snapshot.refreshed_at_unix_ms, js_sys::Date::now())
+                })
+        })
+    };
+
     view! {
         <header class="er-header">
             <button type="button" class="button" on:click=move |_| workspace.leave()>"← Mapa"</button>
             <strong>{move || workspace.open.get().map(|db| db.database)}</strong>
+            <button
+                type="button"
+                class="button"
+                aria-label="Actualizar catálogo"
+                disabled=move || {
+                    workspace
+                        .open
+                        .get()
+                        .is_some_and(|db| workspace.is_refreshing(&db.connection))
+                }
+                on:click=move |_| {
+                    if let Some(db) = workspace.open.get_untracked() {
+                        workspace.refresh_catalog(db.connection);
+                    }
+                }
+            >
+                "Actualizar"
+            </button>
+            <span class="er-status" role="status">{status}</span>
         </header>
         {move || {
             content.get().map(|(db, database)| match database {
@@ -403,5 +457,35 @@ pub fn SchemaView() -> impl IntoView {
                 None => view! { <p class="er-message">"Leyendo catálogo…"</p> }.into_any(),
             })
         }}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::freshness_label;
+
+    #[test]
+    fn f_02_4_freshness_label_summarizes_elapsed_time() {
+        let now = 1_700_000_000_000.0;
+
+        assert_eq!(freshness_label(1_700_000_000_000, now), "Actualizado ahora");
+        assert_eq!(
+            freshness_label(1_700_000_000_000 - 30_000, now),
+            "Actualizado hace 30 s"
+        );
+        assert_eq!(
+            freshness_label(1_700_000_000_000 - 5 * 60_000, now),
+            "Actualizado hace 5 min"
+        );
+        assert_eq!(
+            freshness_label(1_700_000_000_000 - 2 * 3_600_000, now),
+            "Actualizado hace 2 h"
+        );
+        assert_eq!(
+            freshness_label(1_700_000_000_000 - 3 * 86_400_000, now),
+            "Actualizado hace 3 d"
+        );
+        // Un reloj adelantado no produce una antigüedad negativa.
+        assert_eq!(freshness_label(1_700_000_001_000, now), "Actualizado ahora");
     }
 }

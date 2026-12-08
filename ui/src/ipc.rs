@@ -5,7 +5,7 @@
 //! Usa `window.__TAURI_INTERNALS__.invoke` mediante `js-sys`; no hay JavaScript propio ni
 //! `@tauri-apps/api`. Los DTOs son los mismos tipos Rust de `arka-db-contract`.
 
-use arka_db_contract::catalog::{CatalogSnapshotDto, ReadCatalog};
+use arka_db_contract::catalog::{CatalogSnapshotDto, ReadCatalog, RefreshCatalog};
 use arka_db_contract::connection::{
     ConnectionDraft, ConnectionSummaryDto, ConnectionTestDto, CreateConnection, ListConnections,
     TestConnection, UpdateAppearance,
@@ -152,6 +152,14 @@ pub async fn catalog(connection: String) -> Result<CatalogSnapshotDto, IpcError>
     let payload = serde_json::to_value(ReadCatalog { connection })
         .map_err(|error| IpcError::new("ipc.encode", error.to_string()))?;
     let request = DispatchRequest::new(MessageKind::Query, ReadCatalog::TYPE, payload);
+    invoke("dispatch", &request).await
+}
+
+/// Fuerza una nueva instantánea de catálogo y devuelve los metadatos frescos.
+pub async fn refresh_catalog(connection: String) -> Result<CatalogSnapshotDto, IpcError> {
+    let payload = serde_json::to_value(RefreshCatalog { connection })
+        .map_err(|error| IpcError::new("ipc.encode", error.to_string()))?;
+    let request = DispatchRequest::new(MessageKind::Query, RefreshCatalog::TYPE, payload);
     invoke("dispatch", &request).await
 }
 
@@ -407,7 +415,10 @@ where
     let result = invoke_args::<Value>("dispatch_stream", &args).await;
 
     // Los lotes grandes viajan por `fetch`: espera al `end` para no perder mensajes en vuelo.
-    wait_for_channel(&handle.done).await;
+    // Si el comando ni siquiera arrancó, no hay canal que esperar y el error ya es definitivo.
+    if result.is_ok() {
+        wait_for_channel(&handle.done).await;
+    }
     drop(handle);
 
     result.map(|_| ())
