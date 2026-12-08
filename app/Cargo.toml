@@ -22,6 +22,9 @@ arka-db-engines = { workspace = true }
 arka-db-infra = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+hmac = { workspace = true }
+sha2 = { workspace = true }
+getrandom = { workspace = true }
 tauri = { workspace = true }
 
 [dev-dependencies]

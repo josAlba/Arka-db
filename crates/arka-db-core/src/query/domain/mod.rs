@@ -3,10 +3,12 @@
 //! Dominio de consultas. Rust puro: sin E/S, async, serde ni reloj del sistema.
 
 mod result;
+mod script;
 mod statement;
 
 pub use result::{
     CellValue, ColumnMeta, PhaseStatus, PhaseTiming, QueryOptions, QueryOutcome, QueryPhase,
     RowBatch,
 };
+pub use script::SqlScript;
 pub use statement::{SqlStatement, StatementKind};

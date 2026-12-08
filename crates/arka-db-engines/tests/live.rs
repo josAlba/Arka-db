@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use arka_db_core::catalog::application::CatalogReader;
 use arka_db_core::connections::{
-    ConnectionId, ConnectionName, ConnectionProfile, ConnectionSecrets, Environment, ServerTarget,
-    SshAuth, SshTunnel, TlsMode,
+    ConnectionId, ConnectionName, ConnectionProfile, ConnectionSecrets, Environment,
+    ReadOnlyPolicy, ServerTarget, SshAuth, SshTunnel, TlsMode,
 };
 use arka_db_core::query::{
     PhaseStatus, QueryExecutor, QueryOptions, QueryOutcome, QueryPhase, SqlStatement,
@@ -632,6 +632,128 @@ fn f_07_2_live_cancellation_stops_a_long_query() {
                 ),
             }
         }
+    });
+}
+
+/// Captura el primer valor de cada lote de filas para comprobar variables del motor.
+#[derive(Default)]
+struct ValueSink {
+    values: Mutex<Vec<serde_json::Value>>,
+}
+
+impl EventSink for ValueSink {
+    fn emit(&self, event: StreamEvent) {
+        if event.kind != QUERY_ROWS {
+            return;
+        }
+        if let Some(rows) = event.payload.get("rows").and_then(|rows| rows.as_array()) {
+            if let Some(value) = rows
+                .first()
+                .and_then(|row| row.as_array())
+                .and_then(|cells| cells.first())
+                .and_then(|cell| cell.get("value"))
+            {
+                self.values.lock().expect("lock").push(value.clone());
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "necesita servidores reales"]
+fn f_07_8_live_locked_postgres_sessions_open_read_only() {
+    let Some(p) = port("ARKA_LIVE_POSTGRES") else {
+        return;
+    };
+    runtime().block_on(async {
+        let profile = profile(ConnectionProfile::postgres, p, Some("shop"), Some("arka"))
+            .with_read_only(ReadOnlyPolicy::Locked);
+        let secret = password("arka-secret");
+        let executor = PostgresQueryExecutor::new();
+
+        let sink = Arc::new(ValueSink::default());
+        let ctx = Ctx::with_sink(sink.clone());
+        let statement =
+            SqlStatement::new("SHOW default_transaction_read_only").expect("SQL");
+        executor
+            .execute(&profile, &secret, &statement, QueryOptions::default(), &ctx)
+            .await
+            .expect("SHOW en solo lectura");
+
+        let values = sink.values.lock().expect("lock").clone();
+        assert!(
+            values.iter().any(|value| value.as_str() == Some("on")),
+            "la sesión PostgreSQL debe abrir con default_transaction_read_only=on: {values:?}"
+        );
+
+        // `lo_create` no está en la lista semántica de escrituras: si falla, es el motor.
+        let statement = SqlStatement::new("SELECT lo_create(0)").expect("SQL");
+        assert!(
+            !statement.is_write(),
+            "el caso debe saltarse la comprobación semántica"
+        );
+        let error = executor
+            .execute(&profile, &secret, &statement, QueryOptions::default(), &Ctx::new())
+            .await
+            .expect_err("la transacción de solo lectura rechaza crear un objeto");
+        assert_ne!(
+            error.code(),
+            "query.read-only",
+            "el rechazo debe venir del motor, no de la guardia semántica: {error:?}"
+        );
+        println!(
+            "PostgreSQL locked: default_transaction_read_only=on; lo_create rechazado por el motor ({})",
+            error.code()
+        );
+    });
+}
+
+#[test]
+#[ignore = "necesita servidores reales"]
+fn f_07_8_live_locked_mysql_sessions_open_read_only() {
+    let Some(p) = port("ARKA_LIVE_MYSQL") else {
+        return;
+    };
+    runtime().block_on(async {
+        let profile = profile(ConnectionProfile::mysql, p, None, Some("arka"))
+            .with_read_only(ReadOnlyPolicy::Locked);
+        let secret = password("arka-secret");
+        let executor = MySqlQueryExecutor::new();
+
+        let sink = Arc::new(ValueSink::default());
+        let ctx = Ctx::with_sink(sink.clone());
+        let statement =
+            SqlStatement::new("SELECT @@session.transaction_read_only AS ro").expect("SQL");
+        executor
+            .execute(&profile, &secret, &statement, QueryOptions::default(), &ctx)
+            .await
+            .expect("SELECT en solo lectura");
+
+        let values = sink.values.lock().expect("lock").clone();
+        assert!(
+            values
+                .iter()
+                .any(|value| value.as_i64() == Some(1) || value.as_str() == Some("1")),
+            "la sesión MySQL debe abrir con transaction_read_only=1: {values:?}"
+        );
+
+        // La guardia semántica también rechaza `INSERT`; el motor es la última línea.
+        let statement = SqlStatement::new("INSERT INTO mysql.user VALUES ()").expect("SQL");
+        let error = executor
+            .execute(
+                &profile,
+                &secret,
+                &statement,
+                QueryOptions::default(),
+                &Ctx::new(),
+            )
+            .await
+            .expect_err("INSERT rechazado");
+        assert_eq!(error.code(), "query.read-only");
+        println!(
+            "MySQL locked: session.transaction_read_only=1; INSERT rechazado ({})",
+            error.code()
+        );
     });
 }
 

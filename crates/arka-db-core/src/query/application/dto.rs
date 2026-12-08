@@ -4,13 +4,14 @@
 
 use arka_db_contract::query::{
     CellValueDto, ColumnMetaDto, QueryPhaseDto, QueryPhaseDtoKind, QueryPhaseStatusDto,
-    QueryStartedDto, QuerySummaryDto, RowBatchDto, StatementKindDto,
+    QueryPreviewDto, QueryStartedDto, QueryStatementDto, QueryStatementStateDto, QuerySummaryDto,
+    RowBatchDto, StatementKindDto, StatementPreviewDto,
 };
 use arka_db_contract::ErrorDto;
 
 use crate::query::domain::{
-    CellValue, ColumnMeta, PhaseStatus, PhaseTiming, QueryOutcome, QueryPhase, RowBatch,
-    StatementKind,
+    CellValue, ColumnMeta, PhaseStatus, PhaseTiming, QueryOutcome, QueryPhase, RowBatch, SqlScript,
+    SqlStatement, StatementKind,
 };
 use crate::shared::DomainError;
 
@@ -98,7 +99,10 @@ fn phase_status_to_dto(status: PhaseStatus) -> QueryPhaseStatusDto {
     }
 }
 
-pub fn summary_to_dto(outcome: &QueryOutcome) -> QuerySummaryDto {
+pub fn summary_to_dto(
+    outcome: &QueryOutcome,
+    statements: Vec<QueryStatementDto>,
+) -> QuerySummaryDto {
     QuerySummaryDto {
         columns: outcome.columns().iter().map(column_to_dto).collect(),
         rows: outcome.rows(),
@@ -107,6 +111,59 @@ pub fn summary_to_dto(outcome: &QueryOutcome) -> QuerySummaryDto {
         cancelled: outcome.cancelled(),
         kind: kind_to_dto(outcome.kind()),
         phases: outcome.phases().iter().map(phase_to_dto).collect(),
+        statements,
+    }
+}
+
+/// Estado inicial de una sentencia, listo para completarse con su duración y resultado.
+pub fn statement_to_dto(
+    index: usize,
+    statement: &SqlStatement,
+    state: QueryStatementStateDto,
+) -> QueryStatementDto {
+    let range = statement.range();
+    QueryStatementDto {
+        index: u32::try_from(index).unwrap_or(u32::MAX),
+        start: range.start,
+        end: range.end,
+        state,
+        duration_ms: None,
+        rows: None,
+        affected_rows: None,
+        error: None,
+    }
+}
+
+/// Vista previa del script con sus rangos, riesgo y token de confirmación.
+pub fn preview_to_dto(
+    script: &SqlScript,
+    destructive: bool,
+    requires_typed_confirmation: bool,
+    token: Option<String>,
+    expires_in_ms: u64,
+) -> QueryPreviewDto {
+    QueryPreviewDto {
+        statements: script
+            .statements()
+            .iter()
+            .enumerate()
+            .map(|(index, statement)| {
+                let range = statement.range();
+                StatementPreviewDto {
+                    index: u32::try_from(index).unwrap_or(u32::MAX),
+                    start: range.start,
+                    end: range.end,
+                    kind: kind_to_dto(statement.kind()),
+                    write: statement.is_write(),
+                    destructive: statement.is_destructive(),
+                }
+            })
+            .collect(),
+        destructive,
+        requires_confirmation: destructive,
+        requires_typed_confirmation,
+        token,
+        expires_in_ms,
     }
 }
 
@@ -136,7 +193,7 @@ mod tests {
         let outcome = QueryOutcome::new(Vec::new(), 0, None, 42, false, StatementKind::Select)
             .with_phases(phases);
 
-        let summary = summary_to_dto(&outcome);
+        let summary = summary_to_dto(&outcome, Vec::new());
 
         assert_eq!(summary.duration_ms, 42);
         assert_eq!(summary.phases.len(), 2);

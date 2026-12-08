@@ -14,7 +14,7 @@ use arka_db_contract::connection::{
     UnlockConnection, UpdateAppearance, UpdateConnection,
 };
 use arka_db_contract::map::ServerMapQuery;
-use arka_db_contract::query::ExecuteQuery;
+use arka_db_contract::query::{ExecuteQuery, PreviewQuery};
 use arka_db_core::assistant::application::{
     AiProvider, ApiKeyStore, AskAssistantHandler, ForgetApiKeyHandler, GetSettingsHandler,
     ListModelsHandler, PreviewContextHandler, SaveAiSettingsHandler, SaveProfileHandler,
@@ -29,7 +29,9 @@ use arka_db_core::connections::application::{
     UnlockConnectionHandler, UpdateAppearanceHandler, UpdateConnectionHandler,
 };
 use arka_db_core::map::application::ServerMapHandler;
-use arka_db_core::query::{ExecuteQueryHandler, QueryExecutor};
+use arka_db_core::query::{
+    ConfirmationSigner, ConnectionReader, ExecuteQueryHandler, PreviewQueryHandler, QueryExecutor,
+};
 use arka_db_core::shared::{AppResult, Bus, Clock, IdGenerator};
 use arka_db_core::system::{PingHandler, PingQuery};
 use arka_db_engines::{CatalogReaderRouter, QueryExecutorRouter};
@@ -38,6 +40,7 @@ use arka_db_infra::{
     SystemClock, UuidIdGenerator,
 };
 
+use crate::confirmation::{HmacConfirmationSigner, RepositoryConnectionReader};
 use crate::session_unlocks::InMemorySessionUnlocks;
 
 /// Construye el bus CQRS y registra los handlers disponibles.
@@ -54,6 +57,10 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
     let catalog_reader: Arc<dyn CatalogReader> =
         Arc::new(CatalogReaderRouter::new(Arc::clone(&clock)));
     let query_executor: Arc<dyn QueryExecutor> = Arc::new(QueryExecutorRouter::new());
+    let signer: Arc<dyn ConfirmationSigner> =
+        Arc::new(HmacConfirmationSigner::new(Arc::clone(&clock))?);
+    let connection_reader: Arc<dyn ConnectionReader> =
+        Arc::new(RepositoryConnectionReader::new(Arc::clone(&repository)));
     let secrets: Arc<dyn SecretStore> = Arc::new(KeyringSecretStore);
     let session: Arc<dyn SessionUnlocks> = Arc::new(InMemorySessionUnlocks::default());
     let implemented_engines = arka_db_engines::IMPLEMENTED_ENGINES.len();
@@ -112,10 +119,16 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
         Arc::clone(&catalog_reader),
         Arc::clone(&secrets),
     ))?;
+    bus.register_query::<PreviewQuery, _>(PreviewQueryHandler::new(
+        Arc::clone(&connection_reader),
+        Arc::clone(&signer),
+        Arc::clone(&clock),
+    ))?;
     bus.register_command::<ExecuteQuery, _>(ExecuteQueryHandler::new(
         Arc::clone(&repository),
         Arc::clone(&secrets),
         query_executor,
+        signer,
         Arc::clone(&clock),
         Arc::new(ids),
         Arc::clone(&session),

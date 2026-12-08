@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CommandMessage, Message, MessageKind, MutationId};
+use crate::{CommandMessage, ErrorDto, Message, MessageKind, MutationId, QueryMessage};
 
 /// Evento: la consulta arrancó y ya se conocen sus columnas.
 pub const QUERY_STARTED: &str = "query.started";
@@ -19,6 +19,8 @@ pub const QUERY_FINISHED: &str = "query.finished";
 pub const QUERY_FAILED: &str = "query.failed";
 /// Evento: cambió el estado de una fase de la línea de tiempo.
 pub const QUERY_PHASE: &str = "query.phase";
+/// Evento: cambió el estado de una sentencia del script (F-07.8).
+pub const QUERY_STATEMENT: &str = "query.statement";
 
 /// Clase de la sentencia, tal como la ve la UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -100,6 +102,39 @@ pub struct QueryPhaseDto {
     pub detail: Option<String>,
 }
 
+/// Estado de una sentencia del script (F-07.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QueryStatementStateDto {
+    Pending,
+    Running,
+    Ok,
+    Error,
+    Skipped,
+    Cancelled,
+}
+
+/// Estado y resultado de una sentencia concreta de un script (F-07.8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryStatementDto {
+    /// Índice de la sentencia dentro del script, empezando en cero.
+    pub index: u32,
+    /// Byte inicial del rango sobre el SQL enviado (UTF-8).
+    pub start: usize,
+    /// Byte final (exclusivo) del rango sobre el SQL enviado (UTF-8).
+    pub end: usize,
+    pub state: QueryStatementStateDto,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+    #[serde(default)]
+    pub rows: Option<u64>,
+    #[serde(default)]
+    pub affected_rows: Option<u64>,
+    #[serde(default)]
+    pub error: Option<ErrorDto>,
+}
+
 /// Resumen final de una consulta.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -113,6 +148,9 @@ pub struct QuerySummaryDto {
     /// Fases completadas. El total vive en `duration_ms`, no en la suma de fases.
     #[serde(default)]
     pub phases: Vec<QueryPhaseDto>,
+    /// Estado final de cada sentencia del script (F-07.8).
+    #[serde(default)]
+    pub statements: Vec<QueryStatementDto>,
 }
 
 /// Cabecera de la consulta cuando empieza: columnas y clase de sentencia.
@@ -123,7 +161,19 @@ pub struct QueryStartedDto {
     pub kind: StatementKindDto,
 }
 
-/// Ejecuta una sentencia contra una conexión guardada.
+/// Confirmación de una sentencia destructiva (F-07.8).
+///
+/// El token lo emite `query.preview` y está ligado a la conexión y al SQL exacto. En producción
+/// además se exige la confirmación tipada.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryConfirmationDto {
+    pub token: String,
+    #[serde(default)]
+    pub typed: Option<String>,
+}
+
+/// Ejecuta un script contra una conexión guardada (F-07.8).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecuteQuery {
@@ -131,8 +181,12 @@ pub struct ExecuteQuery {
     pub sql: String,
     #[serde(default)]
     pub max_rows: Option<u32>,
+    /// Si es `true`, un error en una sentencia no detiene las siguientes.
     #[serde(default)]
-    pub confirm_destructive: bool,
+    pub continue_on_error: bool,
+    /// Obligatoria solo cuando el script contiene sentencias destructivas.
+    #[serde(default)]
+    pub confirmation: Option<QueryConfirmationDto>,
 }
 
 impl Message for ExecuteQuery {
@@ -142,6 +196,51 @@ impl Message for ExecuteQuery {
 }
 
 impl CommandMessage for ExecuteQuery {}
+
+/// Vista previa de una ejecución: sentencias, riesgo y token de confirmación (F-07.8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewQuery {
+    pub connection: String,
+    pub sql: String,
+}
+
+impl Message for PreviewQuery {
+    const TYPE: &'static str = "query.preview";
+    const KIND: MessageKind = MessageKind::Query;
+    type Output = QueryPreviewDto;
+}
+
+impl QueryMessage for PreviewQuery {}
+
+/// Sentencia tal como la ve la UI antes de ejecutar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatementPreviewDto {
+    pub index: u32,
+    /// Byte inicial del rango sobre el SQL enviado (UTF-8).
+    pub start: usize,
+    /// Byte final (exclusivo) del rango sobre el SQL enviado (UTF-8).
+    pub end: usize,
+    pub kind: StatementKindDto,
+    pub write: bool,
+    pub destructive: bool,
+}
+
+/// Resultado de `query.preview`: divide el script y describe su riesgo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryPreviewDto {
+    pub statements: Vec<StatementPreviewDto>,
+    pub destructive: bool,
+    pub requires_confirmation: bool,
+    pub requires_typed_confirmation: bool,
+    /// Token ligado a la conexión y al SQL exacto; ausente si no es destructivo.
+    #[serde(default)]
+    pub token: Option<String>,
+    /// Validez del token en milisegundos; `0` si no se emitió.
+    pub expires_in_ms: u64,
+}
 
 #[cfg(test)]
 mod tests {
@@ -176,10 +275,81 @@ mod tests {
     }
 
     #[test]
+    fn f_07_8_execute_query_accepts_legacy_payloads_and_confirmation() {
+        let legacy: ExecuteQuery = serde_json::from_value(serde_json::json!({
+            "connection": "conn-1",
+            "sql": "SELECT 1",
+        }))
+        .expect("payload antiguo");
+        assert!(!legacy.continue_on_error);
+        assert!(legacy.confirmation.is_none());
+
+        let confirmed: ExecuteQuery = serde_json::from_value(serde_json::json!({
+            "connection": "conn-1",
+            "sql": "DROP TABLE customers",
+            "continueOnError": true,
+            "confirmation": { "token": "v1.1.abc", "typed": "Tienda" },
+        }))
+        .expect("payload confirmado");
+        assert!(confirmed.continue_on_error);
+        let confirmation = confirmed.confirmation.expect("confirmación");
+        assert_eq!(confirmation.token, "v1.1.abc");
+        assert_eq!(confirmation.typed.as_deref(), Some("Tienda"));
+    }
+
+    #[test]
+    fn f_07_8_preview_describes_statements_and_risk() {
+        let preview = QueryPreviewDto {
+            statements: vec![StatementPreviewDto {
+                index: 0,
+                start: 0,
+                end: 19,
+                kind: StatementKindDto::Delete,
+                write: true,
+                destructive: true,
+            }],
+            destructive: true,
+            requires_confirmation: true,
+            requires_typed_confirmation: true,
+            token: Some("v1.1.abc".to_owned()),
+            expires_in_ms: 300_000,
+        };
+
+        let value = serde_json::to_value(&preview).expect("serializa");
+        assert_eq!(value["statements"][0]["kind"], serde_json::json!("delete"));
+        assert_eq!(value["statements"][0]["write"], serde_json::json!(true));
+        assert_eq!(value["requiresTypedConfirmation"], serde_json::json!(true));
+        assert_eq!(value["expiresInMs"], serde_json::json!(300_000));
+    }
+
+    #[test]
+    fn f_07_8_statement_dto_round_trips_and_defaults_optional_results() {
+        let statement: QueryStatementDto = serde_json::from_value(serde_json::json!({
+            "index": 1,
+            "start": 10,
+            "end": 25,
+            "state": "error",
+            "error": { "code": "pg.syntax-error", "message": "no compila" },
+        }))
+        .expect("sentencia");
+
+        assert_eq!(statement.index, 1);
+        assert_eq!(statement.state, QueryStatementStateDto::Error);
+        assert_eq!(statement.duration_ms, None);
+        assert_eq!(statement.rows, None);
+        assert_eq!(statement.affected_rows, None);
+        assert_eq!(
+            statement.error.as_ref().map(|error| error.code.as_str()),
+            Some("pg.syntax-error")
+        );
+    }
+
+    #[test]
     fn f_07_7_summary_phases_default_to_empty_and_round_trip() {
         let legacy: QuerySummaryDto = serde_json::from_value(summary_value(serde_json::json!([])))
             .expect("resumen sin fases");
         assert!(legacy.phases.is_empty());
+        assert!(legacy.statements.is_empty());
 
         let phase = serde_json::json!({
             "phase": "connect",

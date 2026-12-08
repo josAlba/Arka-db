@@ -33,7 +33,13 @@ impl CatalogReader for MysqlCatalogReader {
                 "La conexión MySQL/MariaDB no tiene destino de red",
             )
         })?;
-        let (pool, mut connection) = connect(target, profile.tls(), secrets).await?;
+        let (pool, mut connection) = connect(
+            target,
+            profile.tls(),
+            secrets,
+            profile.read_only().is_locked(),
+        )
+        .await?;
         let version: String = connection
             .query_first("SELECT VERSION()")
             .await
@@ -171,6 +177,7 @@ pub(crate) async fn connect(
     target: &ServerTarget,
     tls: TlsMode,
     secrets: &ConnectionSecrets,
+    read_only: bool,
 ) -> AppResult<(Pool, Conn)> {
     let verify = tls == TlsMode::VerifyFull;
     let encrypted = SslOpts::default()
@@ -184,13 +191,17 @@ pub(crate) async fn connect(
 
     let mut last = None;
     for ssl in attempts {
-        let opts = OptsBuilder::default()
+        let mut builder = OptsBuilder::default()
             .ip_or_hostname(target.host())
             .tcp_port(target.port())
             .user(target.username())
             .pass(secrets.password.as_deref())
             .ssl_opts(ssl);
-        let pool = Pool::new(opts);
+        if read_only {
+            // Se aplica a cada conexión que abra el pool: no basta con la primera.
+            builder = builder.init(vec!["SET SESSION TRANSACTION READ ONLY"]);
+        }
+        let pool = Pool::new(builder);
         match pool.get_conn().await {
             Ok(connection) => return Ok((pool, connection)),
             Err(error) => last = Some(mysql_error(error)),

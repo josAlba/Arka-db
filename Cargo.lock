@@ -78,9 +78,12 @@ dependencies = [
  "arka-db-core",
  "arka-db-engines",
  "arka-db-infra",
+ "getrandom 0.3.4",
+ "hmac 0.12.1",
  "png",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tauri",
  "tauri-build",
 ]

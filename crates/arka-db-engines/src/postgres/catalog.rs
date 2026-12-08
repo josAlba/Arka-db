@@ -81,6 +81,9 @@ pub(crate) fn tls_connector(profile: &ConnectionProfile) -> AppResult<MakeTlsCon
 }
 
 /// Abre un cliente y deja el hilo de conexión corriendo en segundo plano.
+///
+/// Si el perfil está bloqueado, la sesión nace en solo lectura también en el motor: la
+/// comprobación semántica del núcleo es un error temprano, no la única garantía (F-07.8).
 pub(crate) async fn connect(
     profile: &ConnectionProfile,
     secrets: &ConnectionSecrets,
@@ -91,6 +94,12 @@ pub(crate) async fn connect(
     tokio::spawn(async move {
         let _ = connection.await;
     });
+    if profile.read_only().is_locked() {
+        client
+            .batch_execute("SET default_transaction_read_only = on")
+            .await
+            .map_err(pg_error)?;
+    }
     Ok(client)
 }
 

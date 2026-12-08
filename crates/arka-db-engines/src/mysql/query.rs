@@ -113,7 +113,14 @@ impl QueryExecutor for MySqlQueryExecutor {
                         return Err(error);
                     }
                 },
-                None => match connect(target, profile.tls(), secrets).await {
+                None => match connect(
+                    target,
+                    profile.tls(),
+                    secrets,
+                    profile.read_only().is_locked(),
+                )
+                .await
+                {
                     Ok((pool, connection)) => {
                         if let Some(key) = &key {
                             self.sessions.insert(key.clone(), pool.clone());
