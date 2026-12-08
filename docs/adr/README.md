@@ -19,6 +19,9 @@ Si una decisión cambia, se crea una enmienda o un ADR nuevo; no se reescribe la
 | [0011](0011-tunel-ssh-con-openssh.md) | Túnel SSH con OpenSSH del sistema | Aceptada |
 | [0012](0012-dumps-y-restauracion.md) | Dumps, restauración y copias de seguridad | Aceptada |
 | [0013](0013-catalogo-de-motores.md) | Catálogo de motores y adaptadores nativos | Aceptada |
+| [0014](0014-salud-y-consultas-del-motor.md) | Salud y consultas del motor (puertos separados) | Aceptada |
+| [0015](0015-asesor-de-optimizacion.md) | Asesor de optimización con reglas e IA opcional | Aceptada |
+| [0016](0016-mapa-de-contextos.md) | Mapa de contextos: connections/catalog upstream | Aceptada |
 
 ## Convención
 

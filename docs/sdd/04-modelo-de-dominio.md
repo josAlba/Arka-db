@@ -358,7 +358,9 @@ pub struct QuerySession {
 ### `DumpRequest` (VO)
 - `connection`, `scope: Database | Schema | Tables(Vec<QualifiedName>)`, `content: SchemaOnly | DataOnly | SchemaAndData`,
   `format: Sql | PostgresCustom | SqliteFile`, `destination: PathBuf`.
-- Invariantes: destino escribible, extensión coherente con el formato, nunca sobrescribir sin confirmación.
+- Invariantes: ruta con forma válida y extensión coherente con el formato, nunca sobrescribir sin confirmación.
+  La comprobación de que el destino es escribible y la creación del temporal son responsabilidad del adaptador; el
+  dominio no toca el sistema de archivos.
 
 ### `BackupJob` (agregado)
 - `id`, `request`, `state: Queued | Running | Cancelling | Done | Failed`, `artifact?`, `started_at`, `duration_ms`,

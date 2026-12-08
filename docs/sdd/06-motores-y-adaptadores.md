@@ -80,6 +80,11 @@ pub trait RestoreRunner: Send + Sync {
 pub trait HealthReader: Send + Sync {
     async fn snapshot(&self, session: &Session, ctx: &Ctx) -> Result<HealthSnapshot>;
 }
+
+#[async_trait]
+pub trait QueryStatsReader: Send + Sync {
+    async fn page(&self, session: &Session, filter: &QueryStatsFilter, ctx: &Ctx) -> Result<QueryStatPage>;
+}
 ```
 
 - `RowSink` recibe `RowBatch` y respeta backpressure; si la UI no consume, el driver pausa.

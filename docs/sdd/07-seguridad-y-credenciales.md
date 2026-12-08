@@ -34,9 +34,8 @@
 ### `ReadOnlyPolicy`
 ```rust
 pub enum ReadOnlyPolicy {
-    ReadWrite,
-    ReadOnly,
-    Locked, // prod: solo lectura hasta desbloqueo explícito
+    Writable, // dev/staging: escritura permitida
+    Locked,   // prod: solo lectura hasta desbloqueo explícito de sesión
 }
 ```
 

@@ -143,6 +143,9 @@ Reglas:
 | `audit` | Registro de acciones y consultas | `AuditEntry`, `AuditFilter` |
 
 Relaciones (context map):
+- `connections` es **upstream compartido** (identidad, perfil, secretos resueltos, solo lectura) y `catalog` publica
+  `CatalogSnapshot` como lenguaje publicado; `query`, `catalog`, `map` y `assistant` pueden consumirlos. Cualquier
+  otro cruce de dominios exige ADR. Ver [ADR-0016](../adr/0016-mapa-de-contextos.md).
 - `map` es **downstream** de `connections` y `catalog` (read model, *conformist*).
 - `schema` consume `CatalogSnapshot` y produce `SchemaGraph` y `SchemaDiff`; no conoce drivers.
 - `query` consume `CatalogSnapshot` para autocompletado; `data` consume `query` para paginar.
@@ -205,6 +208,7 @@ UI ─▶ invoke("dispatch", {type:"schema.apply_migration", payload}) ─▶ Bu
 | `BackupRunner` / `RestoreRunner` | backup | `PgDumpRunner`, `MySqlDumpRunner`, `SqliteBackupRunner` (nativos o binarios externos) |
 | `DriverRegistry` | drivers | Registro estático en `arka-db-engines`; descriptores por motor y protocolo |
 | `HealthReader` | health | `PgHealth`, `MySqlHealth`, `SqliteHealth`, `RedisHealth` |
+| `QueryStatsReader` | health | `PgQueryStats`, `MySqlQueryStats`, `RedisSlowLog`, historial local |
 | `AdvisorCollector` / `OptimizationRules` | advisor | Estadísticas + esquema + historial; reglas locales; `AiAdvisor` opcional |
 | `MapReader` | map | Proyección SQLite + salud en vivo |
 | `WorkspaceStore<T>` | workspace | `JsonDocumentStore` / SQLite con escritura atómica |
