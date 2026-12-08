@@ -12,6 +12,7 @@ pub mod assistant;
 pub mod backup;
 pub mod catalog;
 pub mod connections;
+pub mod drivers;
 pub mod health;
 pub mod keyvalue;
 pub mod map;

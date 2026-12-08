@@ -15,6 +15,7 @@ use arka_db_contract::connection::{
     ListConnections, ReadConnection, SetConnectionGroup, SetFavorite, TestConnection,
     UnlockConnection, UpdateAppearance, UpdateConnection,
 };
+use arka_db_contract::driver::ListDrivers;
 use arka_db_contract::health::{ReadHealth, ReadQueryStats};
 use arka_db_contract::map::ServerMapQuery;
 use arka_db_contract::query::{ExecuteQuery, PreviewQuery};
@@ -39,6 +40,7 @@ use arka_db_core::connections::application::{
     TestConnectionHandler, UnlockConnectionHandler, UpdateAppearanceHandler,
     UpdateConnectionHandler,
 };
+use arka_db_core::drivers::application::{DriverRegistry, ListDriversHandler};
 use arka_db_core::health::application::{
     HealthReader, QueryStatsReader, ReadHealthHandler, ReadQueryStatsHandler,
 };
@@ -56,7 +58,7 @@ use arka_db_core::shared::{AppResult, Bus, Clock, IdGenerator};
 use arka_db_core::system::{PingHandler, PingQuery};
 use arka_db_engines::{
     BackupSettings, CatalogReaderRouter, DumpRouter, HealthRouter, KeyValueRouter,
-    QueryExecutorRouter, RestoreRouter,
+    QueryExecutorRouter, RestoreRouter, StaticDriverRegistry,
 };
 use arka_db_infra::{
     KeyringSecretStore, OpenRouterProvider, SqliteProfileRepository, SqliteSettingsRepository,
@@ -102,6 +104,7 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
     let secrets_writer: Arc<dyn SecretWriter> = secrets_store.clone();
     let session: Arc<dyn SessionUnlocks> = Arc::new(InMemorySessionUnlocks::default());
     let implemented_engines = arka_db_engines::IMPLEMENTED_ENGINES.len();
+    let driver_registry: Arc<dyn DriverRegistry> = Arc::new(StaticDriverRegistry::try_new()?);
 
     let backup_settings = BackupSettings::default().with_backup_dir(
         store
@@ -269,6 +272,7 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
         implemented_engines,
         clock,
     ))?;
+    bus.register_query::<ListDrivers, _>(ListDriversHandler::new(driver_registry))?;
 
     Ok(bus)
 }
