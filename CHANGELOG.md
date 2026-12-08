@@ -36,6 +36,9 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
 - Editar target/entorno/nombre/TLS/SSH revoca el desbloqueo de sesión; `prod` nunca se restaura escribible.
 - `cargo deny` bloqueante y dependencias actualizadas (`serde_json`, SQLite 3.54).
 
+### Added
+- Exportación de resultados a CSV, JSON, NDJSON y SQL `INSERT`, y del ERD a Mermaid, DBML y SVG, con nombre de archivo por conexión/base/fecha.
+
 ### Performance
 - Sesiones/pool reutilizables por conexión (PG con gate para cancelación segura, MySQL Pool, SQLite local).
   `Connect` reutilizada ~0 ms; 10k filas en 104–292 ms según motor; cancelación 157–310 ms.

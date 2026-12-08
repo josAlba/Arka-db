@@ -3,6 +3,7 @@
 //! Editor SQL y resultados con streaming (F-06 y F-07).
 
 pub mod editor;
+pub mod export;
 pub mod model;
 mod panel;
 pub mod timeline;

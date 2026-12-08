@@ -10,6 +10,7 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::features::map::Workspace;
+use crate::features::schema::export::{default_filename, download, ErdFormat};
 use crate::features::schema::relations::{cardinality_modifier, edge_focus, focus, Focus};
 use crate::features::settings::Shell;
 use crate::features::tree::model::{DbRef, TableRef};
@@ -473,6 +474,36 @@ pub fn SchemaView() -> impl IntoView {
         })
     };
 
+    // Exportación del ERD (F-04.5). Solo se ofrece con un grafo cargado; el nombre lleva
+    // conexión, base y fecha. PNG queda fuera de esta oleada: el SVG se puede rasterizar.
+    let export_open = RwSignal::new(false);
+    let export_erd = move |format: ErdFormat| {
+        let Some(db) = workspace.open.get_untracked() else {
+            return;
+        };
+        let Some(graph) = workspace
+            .graphs
+            .with_untracked(|graphs| graphs.get(&db).cloned())
+        else {
+            return;
+        };
+        let connection = workspace
+            .targets
+            .with_untracked(|targets| {
+                targets
+                    .get(&db.connection)
+                    .map(|target| target.name.clone())
+            })
+            .unwrap_or_else(|| db.connection.clone());
+
+        let content = format.render(&graph);
+        let filename = default_filename(&connection, &db.database, format);
+        download(&filename, &content, format.mime());
+        export_open.set(false);
+    };
+    let close_export = window_event_listener(leptos::ev::click, move |_| export_open.set(false));
+    on_cleanup(move || close_export.remove());
+
     view! {
         <header class="er-header">
             <button type="button" class="button" on:click=move |_| workspace.leave()>"← Mapa"</button>
@@ -495,6 +526,46 @@ pub fn SchemaView() -> impl IntoView {
             >
                 "Actualizar"
             </button>
+            <Show when=move || {
+                workspace.open.get().is_some_and(|db| {
+                    workspace.graphs.with(|graphs| graphs.contains_key(&db))
+                })
+            }>
+                <div class="export-menu">
+                    <button
+                        type="button"
+                        class="button export-menu__toggle"
+                        aria-haspopup="menu"
+                        aria-expanded=move || export_open.get().to_string()
+                        on:click=move |event| {
+                            event.stop_propagation();
+                            export_open.update(|open| *open = !*open);
+                        }
+                    >
+                        "Exportar"
+                    </button>
+                    {move || export_open.get().then(move || view! {
+                        <div class="export-menu__list" role="menu" aria-label="Formato del ERD">
+                            {ErdFormat::ALL.into_iter().map(|format| view! {
+                                <button
+                                    type="button"
+                                    role="menuitem"
+                                    class="export-menu__item"
+                                    on:click=move |event| {
+                                        event.stop_propagation();
+                                        export_erd(format);
+                                    }
+                                >
+                                    {format.label()}
+                                </button>
+                            }).collect_view()}
+                            <p class="export-menu__note" role="note">
+                                "PNG no está disponible: el SVG es vectorial."
+                            </p>
+                        </div>
+                    })}
+                </div>
+            </Show>
             <span class="er-status" role="status">{status}</span>
         </header>
         {move || {

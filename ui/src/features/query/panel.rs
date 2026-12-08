@@ -16,6 +16,7 @@ use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
 use super::editor::{EditorState, SqlDialect, SqlEditor};
+use super::export::{download, export_rows, results_filename, ExportFormat};
 use super::model::{
     cell_class, cell_text, confirmation_for, consolidate_statements, execution_sql,
     fail_current_statement, settle_cancelled_statements, statement_kind_label, statement_marks,
@@ -840,6 +841,41 @@ pub fn QueryPanel() -> impl IntoView {
         Some((db.database, connection))
     });
 
+    // Exportación de resultados (F-16): el nombre usa la tabla seleccionada si pertenece a la
+    // base abierta; si no, un nombre neutro. La descarga no toca disco ni la red.
+    let export_open = RwSignal::new(false);
+    let export_results = move |format: ExportFormat| {
+        let rows = state.rows.get_untracked();
+        if rows.is_empty() {
+            return;
+        }
+        let columns = state.columns.get_untracked();
+        let Some(db) = workspace.open.get_untracked() else {
+            return;
+        };
+        let connection = workspace
+            .targets
+            .with_untracked(|targets| {
+                targets
+                    .get(&db.connection)
+                    .map(|target| target.name.clone())
+            })
+            .unwrap_or_else(|| db.connection.clone());
+        let table = workspace
+            .selected
+            .get_untracked()
+            .filter(|table| table.db == db)
+            .map(|table| table.table)
+            .unwrap_or_else(|| "query_result".to_owned());
+
+        let content = export_rows(&columns, &rows, &table, format);
+        let filename = results_filename(&connection, &db.database, &table, format);
+        download(&filename, &content, format.mime());
+        export_open.set(false);
+    };
+    let close_export = window_event_listener(leptos::ev::click, move |_| export_open.set(false));
+    on_cleanup(move || close_export.remove());
+
     // El botón de confirmación solo se habilita con token vigente y, en producción, nombre exacto.
     let preview_ready = move || {
         let Some(preview) = state.preview.get() else {
@@ -1122,6 +1158,56 @@ pub fn QueryPanel() -> impl IntoView {
             })}
 
             <div class="query-panel__results">
+                <Show when=move || !state.columns.with(Vec::is_empty)>
+                    <div class="query-results__toolbar">
+                        <div class="export-menu">
+                            <button
+                                type="button"
+                                class="button export-menu__toggle"
+                                aria-haspopup="menu"
+                                aria-expanded=move || export_open.get().to_string()
+                                disabled=move || state.rows.with(Vec::is_empty)
+                                on:click=move |event| {
+                                    event.stop_propagation();
+                                    export_open.update(|open| *open = !*open);
+                                }
+                            >
+                                "Exportar"
+                            </button>
+                            {move || export_open.get().then(move || view! {
+                                <div class="export-menu__list" role="menu" aria-label="Formato de exportación">
+                                    {ExportFormat::ALL.into_iter().map(|format| view! {
+                                        <button
+                                            type="button"
+                                            role="menuitem"
+                                            class="export-menu__item"
+                                            on:click=move |event| {
+                                                event.stop_propagation();
+                                                export_results(format);
+                                            }
+                                        >
+                                            {format.label()}
+                                        </button>
+                                    }).collect_view()}
+                                    <p class="export-menu__note" role="note">
+                                        "La exportación puede incluir datos sensibles."
+                                    </p>
+                                </div>
+                            })}
+                        </div>
+                        <span class="query-results__hint">
+                            {move || {
+                                let rows = state.rows.with(Vec::len);
+                                if rows == 0 {
+                                    "Sin filas para exportar".to_owned()
+                                } else {
+                                    format!("{rows} filas listas para exportar")
+                                }
+                            }}
+                        </span>
+                    </div>
+                </Show>
+
                 <Show when=move || !state.columns.with(Vec::is_empty)>
                     <div class="query-grid__scroll" node_ref=grid_ref on:scroll=move |_| measure_grid()>
                         <table class="query-grid">
