@@ -21,11 +21,17 @@ pub enum EngineKindDto {
 }
 
 /// Entorno operativo de una conexión.
+///
+/// Serializa los valores canónicos del SDD (`development`, `test`, `staging`, `production`) y
+/// acepta los alias heredados `dev` y `prod` para no romper payloads antiguos.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EnvironmentDto {
+    #[serde(rename = "development", alias = "dev")]
     Dev,
+    Test,
     Staging,
+    #[serde(rename = "production", alias = "prod")]
     Prod,
 }
 
@@ -51,6 +57,8 @@ pub struct ConnectionSummaryDto {
     pub name: String,
     pub engine: EngineKindDto,
     pub environment: EnvironmentDto,
+    #[serde(default)]
+    pub environment_label: Option<String>,
     pub read_only: bool,
     pub target: ConnectionTargetDto,
     #[serde(default)]
@@ -86,6 +94,8 @@ pub struct ConnectionDetailDto {
     pub name: String,
     pub engine: EngineKindDto,
     pub environment: EnvironmentDto,
+    #[serde(default)]
+    pub environment_label: Option<String>,
     pub read_only: bool,
     pub path: Option<String>,
     pub host: Option<String>,
@@ -180,6 +190,12 @@ pub struct ConnectionDraft {
     pub name: String,
     pub engine: EngineKindDto,
     pub environment: EnvironmentDto,
+    /// Etiqueta personalizada (máx. 32 caracteres) mostrada como insignia.
+    #[serde(default)]
+    pub environment_label: Option<String>,
+    /// `None` hereda la política del entorno; `Some(true)` bloquea; `Some(false)` permite escritura.
+    #[serde(default)]
+    pub read_only: Option<bool>,
     pub path: String,
     pub host: String,
     pub port: u16,
@@ -355,3 +371,58 @@ impl Message for UnlockConnection {
 }
 
 impl CommandMessage for UnlockConnection {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f_01_3_environment_accepts_legacy_aliases_and_serializes_canonical_values() {
+        for (payload, expected) in [
+            ("\"dev\"", EnvironmentDto::Dev),
+            ("\"development\"", EnvironmentDto::Dev),
+            ("\"test\"", EnvironmentDto::Test),
+            ("\"staging\"", EnvironmentDto::Staging),
+            ("\"prod\"", EnvironmentDto::Prod),
+            ("\"production\"", EnvironmentDto::Prod),
+        ] {
+            let parsed: EnvironmentDto =
+                serde_json::from_str(payload).expect("payload de entorno válido");
+            assert_eq!(parsed, expected, "payload {payload}");
+        }
+
+        assert_eq!(
+            serde_json::to_string(&EnvironmentDto::Dev).expect("serializa"),
+            "\"development\""
+        );
+        assert_eq!(
+            serde_json::to_string(&EnvironmentDto::Prod).expect("serializa"),
+            "\"production\""
+        );
+    }
+
+    #[test]
+    fn f_01_3_draft_defaults_the_optional_environment_fields() {
+        let draft: ConnectionDraft = serde_json::from_str(
+            r#"{
+                "name": "Tienda",
+                "engine": "postgres",
+                "environment": "dev",
+                "path": "",
+                "host": "db.local",
+                "port": 5432,
+                "database": null,
+                "username": null,
+                "password": null,
+                "tls": "disable",
+                "ssh": null,
+                "color": null,
+                "icon": null
+            }"#,
+        )
+        .expect("borrador legado");
+
+        assert_eq!(draft.environment_label, None);
+        assert_eq!(draft.read_only, None);
+    }
+}

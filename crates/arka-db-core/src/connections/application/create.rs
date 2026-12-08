@@ -120,8 +120,10 @@ mod tests {
     use super::*;
     use crate::catalog::domain::{CatalogSnapshot, CatalogState, Database};
     use crate::connections::application::fakes::{FakeRepository, FakeSecrets};
-    use crate::connections::application::{ConnectionReader, SecretReader};
-    use crate::connections::domain::{ConnectionProfile, ConnectionSecrets};
+    use crate::connections::application::{summary_to_dto, ConnectionReader, SecretReader};
+    use crate::connections::domain::{
+        ConnectionProfile, ConnectionSecrets, Environment, EnvironmentLabel, ReadOnlyPolicy,
+    };
     use crate::shared::Timestamp;
     use arka_db_contract::connection::{
         ConnectionDraft, EngineKindDto, EnvironmentDto, Secret, TlsModeDto,
@@ -168,6 +170,8 @@ mod tests {
             name: "Tienda".to_owned(),
             engine: EngineKindDto::Mariadb,
             environment: EnvironmentDto::Prod,
+            environment_label: None,
+            read_only: None,
             path: String::new(),
             host: "db.local".to_owned(),
             port: 3306,
@@ -216,6 +220,86 @@ mod tests {
         pollster::block_on(handler.handle(CreateConnection(draft()), &Ctx::new())).unwrap_err();
 
         assert!(secrets.entries.lock().expect("lock").is_empty());
+    }
+
+    fn create(repository: &Arc<FakeRepository>, draft: ConnectionDraft) -> ConnectionProfile {
+        let handler = CreateConnectionHandler::new(
+            repository.clone(),
+            Arc::new(FakeSecrets::default()),
+            Arc::new(FixedIds),
+        );
+        pollster::block_on(handler.handle(CreateConnection(draft), &Ctx::new()))
+            .expect("comando válido");
+        repository.list().expect("lista").pop().expect("perfil")
+    }
+
+    #[test]
+    fn f_01_3_create_applies_the_environment_default_and_the_read_only_override() {
+        let writable = create(&Arc::new(FakeRepository::default()), {
+            let mut draft = draft();
+            draft.environment = EnvironmentDto::Dev;
+            draft
+        });
+        assert_eq!(writable.environment(), Environment::Dev);
+        assert_eq!(writable.read_only(), ReadOnlyPolicy::Writable);
+
+        let locked = create(&Arc::new(FakeRepository::default()), {
+            let mut draft = draft();
+            draft.environment = EnvironmentDto::Dev;
+            draft.read_only = Some(true);
+            draft
+        });
+        assert_eq!(locked.read_only(), ReadOnlyPolicy::Locked);
+        assert_eq!(locked.read_only_override(), Some(true));
+
+        let production_forced_locked = create(&Arc::new(FakeRepository::default()), {
+            let mut draft = draft();
+            draft.environment = EnvironmentDto::Prod;
+            draft.read_only = Some(false);
+            draft
+        });
+        assert_eq!(
+            production_forced_locked.read_only(),
+            ReadOnlyPolicy::Locked,
+            "producción normaliza cualquier intento de escritura a solo lectura"
+        );
+    }
+
+    #[test]
+    fn f_01_3_create_persists_the_custom_environment_label() {
+        let repository = Arc::new(FakeRepository::default());
+        let mut draft = draft();
+        draft.environment = EnvironmentDto::Dev;
+        draft.environment_label = Some("Preproducción".to_owned());
+
+        let profile = create(&repository, draft);
+
+        assert_eq!(profile.display_environment(), "Preproducción");
+        assert_eq!(
+            profile.environment_label().map(EnvironmentLabel::as_str),
+            Some("Preproducción")
+        );
+        let summary = summary_to_dto(&profile);
+        assert_eq!(summary.environment_label.as_deref(), Some("Preproducción"));
+        assert_eq!(summary.environment, EnvironmentDto::Dev);
+    }
+
+    #[test]
+    fn f_01_3_create_rejects_an_invalid_environment_label_before_saving() {
+        let repository = Arc::new(FakeRepository::default());
+        let handler = CreateConnectionHandler::new(
+            repository.clone(),
+            Arc::new(FakeSecrets::default()),
+            Arc::new(FixedIds),
+        );
+        let mut draft = draft();
+        draft.environment_label = Some("   ".to_owned());
+
+        let error =
+            pollster::block_on(handler.handle(CreateConnection(draft), &Ctx::new())).unwrap_err();
+
+        assert_eq!(error.code(), "connections.invalid-environment-label");
+        assert!(repository.list().expect("lista").is_empty());
     }
 
     #[test]

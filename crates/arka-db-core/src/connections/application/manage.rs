@@ -16,8 +16,7 @@ use crate::connections::application::{
     SecretReader, SecretStore, SessionUnlocks,
 };
 use crate::connections::domain::{
-    ConnectionGroup, ConnectionId, ConnectionName, ConnectionProfile, ReadOnlyPolicy, SecretKind,
-    SshAuth,
+    ConnectionGroup, ConnectionId, ConnectionName, ConnectionProfile, SecretKind, SshAuth,
 };
 use crate::shared::{AppResult, Ctx, DomainError, Handler, IdGenerator};
 
@@ -86,6 +85,9 @@ fn detail_to_dto(
         name: profile.name().as_str().to_owned(),
         engine: engine_to_dto(profile.engine()),
         environment: environment_to_dto(profile.environment()),
+        environment_label: profile
+            .environment_label()
+            .map(|label| label.as_str().to_owned()),
         read_only: profile.read_only().is_locked(),
         path: profile
             .location()
@@ -157,15 +159,16 @@ impl Handler<UpdateConnection> for UpdateConnectionHandler {
         let id = ConnectionId::new(message.connection)?;
         let existing = self.repository.find(&id)?.ok_or_else(|| not_found(&id))?;
 
+        let desired_read_only = message.draft.read_only;
         let changes = secret_changes(&message.draft);
         let (mut profile, _) = assemble(id.clone(), message.draft)?;
-        let read_only = if existing.read_only().is_locked() || profile.environment().is_production()
-        {
-            ReadOnlyPolicy::Locked
-        } else {
-            ReadOnlyPolicy::Writable
+        // `None` conserva la decisión vigente; un valor explícito manda, salvo que producción
+        // normalice `Some(false)` a bloqueado dentro del dominio.
+        let override_read_only = match desired_read_only {
+            None => Some(existing.read_only().is_locked()),
+            Some(value) => Some(value),
         };
-        profile = profile.with_read_only(read_only);
+        profile = profile.with_read_only_override(override_read_only);
 
         let mut applied: Vec<(SecretKind, Option<String>)> = Vec::new();
         for (kind, change) in changes {
@@ -343,6 +346,7 @@ impl Handler<DuplicateConnection> for DuplicateConnectionHandler {
         )?
         .with_tls(source.tls())
         .with_ssh(source.ssh().cloned())
+        .with_environment_label(source.environment_label().cloned())
         .with_appearance(source.appearance().clone())
         .with_group(source.group().cloned())
         .with_favorite(source.favorite());
@@ -430,7 +434,9 @@ mod tests {
 
     use crate::connections::application::fakes::{FakeRepository, FakeSecrets, FakeSessionUnlocks};
     use crate::connections::application::{ConnectionWriter, SecretWriter, SessionUnlocks};
-    use crate::connections::domain::{Environment, ServerTarget, SshTunnel};
+    use crate::connections::domain::{
+        Environment, EnvironmentLabel, ReadOnlyPolicy, ServerTarget, SshTunnel,
+    };
     use arka_db_contract::connection::{EngineKindDto, EnvironmentDto, TlsModeDto};
 
     struct FixedIds(&'static str);
@@ -462,6 +468,8 @@ mod tests {
             name: name.to_owned(),
             engine: EngineKindDto::Postgres,
             environment: EnvironmentDto::Dev,
+            environment_label: None,
+            read_only: None,
             path: String::new(),
             host: host.to_owned(),
             port: 5432,
@@ -609,6 +617,160 @@ mod tests {
         assert!(
             updated.read_only().is_locked(),
             "reclasificar producción no desbloquea la escritura"
+        );
+    }
+
+    fn update(repository: &Arc<FakeRepository>, changes: ConnectionDraft) -> ConnectionProfile {
+        let handler = UpdateConnectionHandler::new(
+            repository.clone(),
+            Arc::new(FakeSecrets::default()),
+            Arc::new(FakeSessionUnlocks::default()),
+        );
+        pollster::block_on(handler.handle(
+            UpdateConnection {
+                connection: "conn-1".to_owned(),
+                draft: changes,
+            },
+            &Ctx::new(),
+        ))
+        .expect("update");
+        repository
+            .find(&ConnectionId::new("conn-1").expect("id"))
+            .expect("find")
+            .expect("existe")
+    }
+
+    #[test]
+    fn f_01_3_update_read_only_none_preserves_the_current_policy() {
+        let locked_repository = Arc::new(FakeRepository::default());
+        locked_repository
+            .save(&postgres(Environment::Dev).with_read_only(ReadOnlyPolicy::Locked))
+            .expect("semilla");
+        let locked = update(&locked_repository, draft("Tienda", "db.local"));
+        assert!(
+            locked.read_only().is_locked(),
+            "sin decisión explícita se conserva el bloqueo vigente"
+        );
+
+        let writable_repository = Arc::new(FakeRepository::default());
+        writable_repository
+            .save(&postgres(Environment::Dev))
+            .expect("semilla");
+        let writable = update(&writable_repository, draft("Tienda", "db.local"));
+        assert!(
+            writable.read_only().is_writable(),
+            "sin decisión explícita se conserva la escritura vigente"
+        );
+    }
+
+    #[test]
+    fn f_01_3_update_read_only_true_locks_and_false_unlocks_outside_production() {
+        let repository = Arc::new(FakeRepository::default());
+        repository
+            .save(&postgres(Environment::Dev))
+            .expect("semilla");
+
+        let mut lock = draft("Tienda", "db.local");
+        lock.read_only = Some(true);
+        assert!(update(&repository, lock).read_only().is_locked());
+
+        let mut unlock = draft("Tienda", "db.local");
+        unlock.read_only = Some(false);
+        assert!(update(&repository, unlock).read_only().is_writable());
+    }
+
+    #[test]
+    fn f_01_3_update_never_unlocks_production_with_read_only_false() {
+        let repository = Arc::new(FakeRepository::default());
+        repository
+            .save(&postgres(Environment::Prod))
+            .expect("semilla");
+        let mut changes = draft("Tienda", "db.local");
+        changes.environment = EnvironmentDto::Prod;
+        changes.read_only = Some(false);
+
+        let updated = update(&repository, changes);
+
+        assert_eq!(updated.environment(), Environment::Prod);
+        assert!(
+            updated.read_only().is_locked(),
+            "producción no se desbloquea desde el formulario"
+        );
+    }
+
+    #[test]
+    fn f_01_3_update_stores_environment_label_and_detail_exposes_it() {
+        let repository = Arc::new(FakeRepository::default());
+        let secrets = Arc::new(FakeSecrets::default());
+        let existing = postgres(Environment::Dev);
+        repository.save(&existing).expect("semilla");
+        let handler = UpdateConnectionHandler::new(
+            repository.clone(),
+            secrets.clone(),
+            Arc::new(FakeSessionUnlocks::default()),
+        );
+        let mut changes = draft("Tienda", "db.local");
+        changes.environment_label = Some("QA".to_owned());
+
+        pollster::block_on(handler.handle(
+            UpdateConnection {
+                connection: "conn-1".to_owned(),
+                draft: changes,
+            },
+            &Ctx::new(),
+        ))
+        .expect("update");
+
+        let updated = repository
+            .find(existing.id())
+            .expect("find")
+            .expect("existe");
+        assert_eq!(updated.display_environment(), "QA");
+        assert_eq!(
+            updated.environment_label().map(EnvironmentLabel::as_str),
+            Some("QA")
+        );
+
+        let read = ReadConnectionHandler::new(repository, secrets);
+        let detail = pollster::block_on(read.handle(
+            ReadConnection {
+                connection: "conn-1".to_owned(),
+            },
+            &Ctx::new(),
+        ))
+        .expect("detalle");
+        assert_eq!(detail.environment_label.as_deref(), Some("QA"));
+    }
+
+    #[test]
+    fn f_01_3_changing_only_the_label_keeps_the_session_unlock() {
+        let repository = Arc::new(FakeRepository::default());
+        let session = Arc::new(FakeSessionUnlocks::default());
+        let existing = postgres(Environment::Prod);
+        repository.save(&existing).expect("semilla");
+        session.unlock(existing.id()).expect("desbloqueo");
+
+        let handler = UpdateConnectionHandler::new(
+            repository,
+            Arc::new(FakeSecrets::default()),
+            session.clone(),
+        );
+        let mut changes = draft("Tienda", "db.local");
+        changes.environment = EnvironmentDto::Prod;
+        changes.environment_label = Some("Producción UE".to_owned());
+
+        pollster::block_on(handler.handle(
+            UpdateConnection {
+                connection: "conn-1".to_owned(),
+                draft: changes,
+            },
+            &Ctx::new(),
+        ))
+        .expect("update");
+
+        assert!(
+            session.is_unlocked(existing.id()),
+            "la etiqueta es cosmética y no revoca el desbloqueo"
         );
     }
 

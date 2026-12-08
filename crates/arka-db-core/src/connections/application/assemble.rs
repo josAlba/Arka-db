@@ -7,7 +7,7 @@ use arka_db_contract::connection::{ConnectionDraft, EngineKindDto, SshAuthDto, T
 use crate::connections::application::environment_from_dto;
 use crate::connections::domain::{
     Appearance, ConnectionGroup, ConnectionId, ConnectionName, ConnectionProfile,
-    ConnectionSecrets, ServerTarget, SqlitePath, SshAuth, SshTunnel, TlsMode,
+    ConnectionSecrets, EnvironmentLabel, ServerTarget, SqlitePath, SshAuth, SshTunnel, TlsMode,
 };
 use crate::shared::{AppResult, DomainError};
 
@@ -22,6 +22,11 @@ pub(super) fn assemble(
 ) -> AppResult<(ConnectionProfile, ConnectionSecrets)> {
     let name = ConnectionName::new(draft.name)?;
     let environment = environment_from_dto(draft.environment);
+    let environment_label = match filled(draft.environment_label) {
+        Some(label) => Some(EnvironmentLabel::new(label)?),
+        None => None,
+    };
+    let read_only = draft.read_only;
     let appearance = Appearance::new(filled(draft.color), filled(draft.icon))?;
     let group = match filled(draft.group) {
         Some(group) => Some(ConnectionGroup::new(group)?),
@@ -35,6 +40,8 @@ pub(super) fn assemble(
         let profile = ConnectionProfile::sqlite(id, name, path, environment)?;
         return Ok((
             profile
+                .with_environment_label(environment_label)
+                .with_read_only_override(read_only)
                 .with_appearance(appearance)
                 .with_group(group)
                 .with_favorite(favorite),
@@ -90,6 +97,8 @@ pub(super) fn assemble(
     let profile = build(id, name, target, environment)?
         .with_tls(tls)
         .with_ssh(ssh)
+        .with_environment_label(environment_label)
+        .with_read_only_override(read_only)
         .with_appearance(appearance)
         .with_group(group)
         .with_favorite(favorite);
