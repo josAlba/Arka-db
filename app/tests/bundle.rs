@@ -1,4 +1,4 @@
-//! Empaquetado de macOS (docs/sdd/09-ci-cd-releases.md).
+//! Empaquetado y configuración de la app (docs/sdd/09-ci-cd-releases.md).
 
 use std::path::Path;
 
@@ -41,4 +41,17 @@ fn macos_icon_keeps_the_system_margin() {
     for (x, y) in [(512, 110), (512, 913), (110, 512), (913, 512)] {
         assert_eq!(alpha(x, y), 255, "la forma ({x},{y}) debe ser opaca");
     }
+}
+
+/// La interfaz es WASM y se descarga con `fetch` desde la propia app: sin `'self'` la ventana queda negra.
+#[test]
+fn csp_lets_the_ui_fetch_its_own_wasm() {
+    let config: serde_json::Value = serde_json::from_slice(&read("tauri.conf.json")).unwrap();
+    let csp = config["app"]["security"]["csp"].as_str().unwrap();
+    let connect = csp
+        .split(';')
+        .map(str::trim)
+        .find_map(|directive| directive.strip_prefix("connect-src "))
+        .unwrap();
+    assert!(connect.split(' ').any(|source| source == "'self'"));
 }
