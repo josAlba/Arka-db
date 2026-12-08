@@ -5,11 +5,13 @@
 //! El núcleo entrega nodos, aristas, cardinalidad y coordenadas mediante `schema.graph`; esta
 //! vista solo se encarga de la cámara, la presentación y el estado de carga.
 
+use arka_db_contract::connection::EngineKindDto;
 use arka_db_contract::schema::{GraphNodeDto, SchemaGraphDto};
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::features::map::Workspace;
+use crate::features::redis::RedisView;
 use crate::features::schema::export::{default_filename, download, ErdFormat};
 use crate::features::schema::relations::{cardinality_modifier, edge_focus, focus, Focus};
 use crate::features::settings::Shell;
@@ -462,7 +464,7 @@ fn graph_view(workspace: Workspace, db: DbRef, graph: SchemaGraphDto) -> impl In
 }
 
 #[component]
-pub fn SchemaView() -> impl IntoView {
+fn ErdView() -> impl IntoView {
     let workspace = expect_context::<Workspace>();
     let shell = expect_context::<Shell>();
 
@@ -481,10 +483,13 @@ pub fn SchemaView() -> impl IntoView {
     });
     on_cleanup(move || escape.remove());
 
-    // Entrar o cambiar de base dispara la lectura del grafo; el workspace deduplica.
+    // Entrar o cambiar de base dispara la lectura del grafo; el workspace deduplica. Redis
+    // tiene su propia vista y nunca pide un grafo ER.
     Effect::new(move |_| {
         if let Some(db) = workspace.open.get() {
-            workspace.load_graph(db);
+            if workspace.engine_of(&db.connection) != Some(EngineKindDto::Redis) {
+                workspace.load_graph(db);
+            }
         }
     });
 
@@ -653,6 +658,31 @@ pub fn SchemaView() -> impl IntoView {
         }}
         </div>
         </div>
+    }
+}
+
+/// Pantalla de esquema: el ERD para motores SQL y la vista Redis cuando el motor es Redis.
+///
+/// La decisión se toma con el resumen de conexiones (o el mapa como respaldo). Mientras el
+/// motor no se conoce se mantiene el ERD, que es el comportamiento anterior.
+#[component]
+pub fn SchemaView() -> impl IntoView {
+    let workspace = expect_context::<Workspace>();
+    let is_redis = Memo::new(move |_| {
+        workspace
+            .open
+            .get()
+            .and_then(|db| workspace.engine_of(&db.connection))
+            == Some(EngineKindDto::Redis)
+    });
+
+    view! {
+        <Show
+            when=move || is_redis.get()
+            fallback=move || view! { <ErdView /> }
+        >
+            <RedisView />
+        </Show>
     }
 }
 

@@ -9,6 +9,7 @@ pub mod health;
 pub mod icons;
 pub mod map;
 pub mod query;
+pub mod redis;
 pub mod schema;
 pub mod settings;
 pub mod topbar;

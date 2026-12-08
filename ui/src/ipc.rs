@@ -18,6 +18,9 @@ use arka_db_contract::health::{
 };
 use arka_db_contract::map::{ServerMapDto, ServerMapQuery};
 use arka_db_contract::query::{ExecuteQuery, PreviewQuery, QueryConfirmationDto, QueryPreviewDto};
+use arka_db_contract::redis::{
+    ReadRedisKey, RedisKeyPageDto, RedisKeyValueDto, RedisReplyDto, RedisScan, RunRedisCommand,
+};
 use arka_db_contract::schema::{ReadSchemaGraph, SchemaGraphDto};
 use arka_db_contract::{
     DispatchRequest, ErrorDto, Message, MessageKind, MutationId, PingOutput, StreamEvent,
@@ -178,6 +181,47 @@ pub async fn schema_graph(
     send(ReadSchemaGraph {
         connection,
         database,
+    })
+    .await
+}
+
+/// Página del keyspace Redis recorrida con `SCAN` por cursor (nunca `KEYS *`).
+///
+/// `cursor = 0` arranca el recorrido; el cursor devuelto por la página anterior se pasa tal
+/// cual. `pattern` es un patrón glob (`*` por defecto) y `count` la pista de tamaño de página.
+pub async fn redis_scan(
+    connection: String,
+    cursor: u64,
+    pattern: Option<String>,
+    count: u32,
+) -> Result<RedisKeyPageDto, IpcError> {
+    send(RedisScan {
+        connection,
+        cursor,
+        pattern,
+        count,
+    })
+    .await
+}
+
+/// Inspección de una clave concreta: tipo, TTL y valor ya interpretado por el núcleo.
+pub async fn redis_key(connection: String, key: String) -> Result<RedisKeyValueDto, IpcError> {
+    send(ReadRedisKey { connection, key }).await
+}
+
+/// Ejecuta un comando de la consola Redis.
+///
+/// `confirm_destructive` solo viaja a `true` cuando la persona lo ha confirmado en la UI; el
+/// motor vuelve a comprobar el modo solo lectura y la guardia de comandos destructivos.
+pub async fn redis_command(
+    connection: String,
+    command: String,
+    confirm_destructive: bool,
+) -> Result<RedisReplyDto, IpcError> {
+    send(RunRedisCommand {
+        connection,
+        command,
+        confirm_destructive,
     })
     .await
 }

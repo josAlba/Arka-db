@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use arka_db_contract::catalog::CatalogSnapshotDto;
-use arka_db_contract::connection::{ConnectionSummaryDto, EnvironmentDto};
+use arka_db_contract::connection::{ConnectionSummaryDto, EngineKindDto, EnvironmentDto};
 use arka_db_contract::map::ServerMapDto;
 use arka_db_contract::schema::SchemaGraphDto;
 use leptos::prelude::*;
@@ -259,9 +259,29 @@ impl Workspace {
             .unwrap_or(EnvironmentDto::Dev)
     }
 
+    /// Motor de una conexión: el resumen de conexiones manda; el mapa es el respaldo.
+    ///
+    /// Redis no tiene grafo ER: `enter` lo usa para no pedir `schema.graph`.
+    pub fn engine_of(self, connection: &str) -> Option<EngineKindDto> {
+        self.targets
+            .with(|targets| targets.get(connection).map(|summary| summary.engine))
+            .or_else(|| {
+                self.map.with(|map| {
+                    map.as_ref()?
+                        .servers
+                        .iter()
+                        .find(|server| server.id == connection)
+                        .map(|server| server.engine)
+                })
+            })
+    }
+
     pub fn enter(self, db: DbRef) {
         self.load_catalog(db.connection.clone());
-        self.load_graph(db.clone());
+        // Redis abre su propia vista; pedirle un grafo ER solo generaría un error.
+        if self.engine_of(&db.connection) != Some(EngineKindDto::Redis) {
+            self.load_graph(db.clone());
+        }
         if self.open.get_untracked().as_ref() != Some(&db) {
             self.selected.set(None);
             self.open.set(Some(db));
