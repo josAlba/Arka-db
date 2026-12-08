@@ -21,6 +21,8 @@ pub enum Dialog {
     Appearance(String),
     /// Editar todos los datos de una conexión (formulario completo).
     Edit(String),
+    /// Copias de seguridad y restauración de una conexión (F-18).
+    Backup(String),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -296,6 +298,11 @@ impl Workspace {
     /// Abre el formulario completo de edición para una conexión guardada.
     pub fn edit(self, connection: String) {
         self.dialog.set(Some(Dialog::Edit(connection)));
+    }
+
+    /// Abre el diálogo de copias y restauración para una conexión guardada.
+    pub fn open_backup(self, connection: String) {
+        self.dialog.set(Some(Dialog::Backup(connection)));
     }
 
     /// Selecciona una tabla en el grafo y la expande en la columna.

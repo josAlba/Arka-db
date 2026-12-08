@@ -4878,3 +4878,349 @@ kbd {
     animation: none;
   }
 }
+
+/* Copias de seguridad y restauración (F-18) ----------------------------- */
+
+.backup-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(820px, 100%);
+  max-height: 100%;
+  border: 1px solid var(--line-strong);
+  border-radius: 20px;
+  background: var(--bg-1);
+  box-shadow: var(--shadow-3);
+  animation: node-in 220ms ease-out;
+}
+
+.backup-header {
+  align-items: flex-start;
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--line);
+}
+
+.backup-header h2 {
+  font-size: var(--text-20);
+}
+
+.backup-header__connection {
+  color: var(--brand-300);
+}
+
+.backup-header__actions {
+  display: flex;
+  flex: none;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.backup-subtitle {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+  margin-top: var(--space-1);
+  color: var(--fg-3);
+  font-size: var(--text-12);
+}
+
+.backup-badge {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  font-size: var(--text-12);
+  line-height: 1.4;
+}
+
+.backup-badge--lock {
+  border-color: color-mix(in oklab, var(--warn) 55%, transparent);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.backup-tabs {
+  padding-top: var(--space-3);
+}
+
+.backup-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-height: 0;
+  padding: var(--space-4);
+  overflow: auto;
+}
+
+.backup-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.backup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: center;
+  justify-content: flex-end;
+  padding-top: var(--space-1);
+}
+
+.backup-problem {
+  margin-right: auto;
+  color: var(--danger);
+  font-size: var(--text-12);
+}
+
+.backup-warning {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid color-mix(in oklab, var(--danger) 45%, transparent);
+  border-radius: var(--radius-12);
+  background: var(--danger-soft);
+  color: var(--fg-1);
+  font-size: var(--text-13);
+}
+
+.backup-warning strong {
+  color: var(--danger);
+}
+
+.backup-help {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid color-mix(in oklab, var(--warn) 45%, transparent);
+  border-radius: var(--radius-12);
+  background: var(--warn-soft);
+  color: var(--fg-1);
+  font-size: var(--text-13);
+}
+
+.backup-jobs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.backup-help strong {
+  color: var(--warn);
+}
+
+.backup-job {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-12);
+  background: var(--bg-2);
+  font-size: var(--text-13);
+}
+
+.backup-job--queued {
+  border-color: var(--line-strong);
+}
+
+.backup-job--running {
+  border-color: var(--running);
+  box-shadow: var(--glow-running);
+}
+
+.backup-job--done {
+  border-color: color-mix(in oklab, var(--ok) 55%, transparent);
+  background: var(--ok-soft);
+}
+
+.backup-job--failed {
+  border-color: color-mix(in oklab, var(--danger) 55%, transparent);
+  background: var(--danger-soft);
+}
+
+.backup-job--cancelled {
+  border-color: var(--line-strong);
+  color: var(--fg-2);
+}
+
+.backup-job__head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.backup-job__symbol {
+  font-size: 12px;
+}
+
+.backup-job--running .backup-job__symbol {
+  animation: engine-pulse 1.6s var(--motion-smooth) infinite;
+}
+
+.backup-job--done .backup-job__symbol {
+  color: var(--ok);
+}
+
+.backup-job--failed .backup-job__symbol {
+  color: var(--danger);
+}
+
+.backup-job__kind {
+  color: var(--fg-3);
+  font-size: var(--text-12);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.backup-job__state {
+  color: var(--fg-1);
+  font-weight: 600;
+}
+
+.backup-job__duration {
+  margin-left: auto;
+  color: var(--fg-3);
+  font-size: var(--text-12);
+}
+
+.backup-job__detail {
+  color: var(--fg-2);
+  overflow-wrap: anywhere;
+}
+
+.backup-kv {
+  display: grid;
+  grid-template-columns: 80px minmax(0, 1fr);
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+  padding-top: var(--space-2);
+  border-top: 1px dashed var(--line);
+}
+
+.backup-kv dt {
+  color: var(--fg-3);
+  font-size: var(--text-12);
+}
+
+.backup-kv dd {
+  margin: 0;
+  color: var(--fg-1);
+  overflow-wrap: anywhere;
+}
+
+.backup-job__actions {
+  display: flex;
+  gap: var(--space-2);
+  justify-content: flex-end;
+}
+
+.backup-table__wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-height: 0;
+}
+
+.backup-table__scroll {
+  max-height: 46vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-12);
+}
+
+.backup-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-12);
+}
+
+.backup-table th,
+.backup-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.backup-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-2);
+  color: var(--fg-3);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.backup-table tbody tr:hover {
+  background: var(--bg-3);
+}
+
+.backup-table__path {
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.backup-table__hash {
+  color: var(--fg-2);
+  white-space: nowrap;
+}
+
+.backup-table__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  justify-content: flex-end;
+}
+
+.backup-table__foot {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.backup-empty {
+  padding: var(--space-4);
+  color: var(--fg-3);
+  font-size: var(--text-13);
+}
+
+@media (max-width: 640px) {
+  .backup-dialog {
+    width: 100%;
+  }
+
+  .backup-actions {
+    justify-content: stretch;
+  }
+
+  .backup-actions .button {
+    flex: 1;
+  }
+
+  .backup-problem {
+    width: 100%;
+    margin-right: 0;
+  }
+
+  .backup-kv {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .backup-dialog {
+    animation: none;
+  }
+
+  .backup-job--running .backup-job__symbol {
+    animation: none;
+  }
+}

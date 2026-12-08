@@ -6,6 +6,10 @@
 //! `@tauri-apps/api`. Los DTOs son los mismos tipos Rust de `arka-db-contract`.
 
 use arka_db_contract::advisor::{OptimizationReportDto, OptimizeDatabase};
+use arka_db_contract::backup::{
+    BackupArtifactDto, BackupJobDto, DumpRequestDto, ListBackups, ReadBackupJob, RestoreRequestDto,
+    StartDump, StartRestore,
+};
 use arka_db_contract::catalog::{CatalogSnapshotDto, ReadCatalog, RefreshCatalog};
 use arka_db_contract::connection::{
     ConnectionDetailDto, ConnectionDraft, ConnectionSummaryDto, ConnectionTestDto,
@@ -229,6 +233,26 @@ pub async fn redis_command(
 /// Snapshot de salud de una conexión (F-15.1): estado, latencia, métricas y huecos.
 pub async fn health(connection: String) -> Result<HealthSnapshotDto, IpcError> {
     send(ReadHealth { connection }).await
+}
+
+/// Inicia un dump en segundo plano (F-18). Devuelve el id del trabajo a seguir.
+pub async fn start_dump(request: DumpRequestDto) -> Result<MutationId, IpcError> {
+    send(StartDump(request)).await
+}
+
+/// Inicia una restauración en segundo plano (F-18). Devuelve el id del trabajo.
+pub async fn start_restore(request: RestoreRequestDto) -> Result<MutationId, IpcError> {
+    send(StartRestore(request)).await
+}
+
+/// Estado actual de un trabajo de copia o restauración.
+pub async fn read_backup_job(id: String) -> Result<BackupJobDto, IpcError> {
+    send(ReadBackupJob { id }).await
+}
+
+/// Artefactos de copia guardados para una conexión.
+pub async fn list_backups(connection: String) -> Result<Vec<BackupArtifactDto>, IpcError> {
+    send(ListBackups { connection }).await
 }
 
 /// Informe del asesor para una base y una ventana (F-21.2).

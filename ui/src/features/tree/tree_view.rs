@@ -2,9 +2,11 @@
 
 //! Columna izquierda: navegador en árbol de conexiones, bases y tablas.
 
+use arka_db_contract::connection::EngineKindDto;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
+use crate::features::backup::supports_backup;
 use crate::features::icons::ConnectionIcon;
 use crate::features::map::{Dialog, Workspace};
 use crate::features::tree::model::{self, Row, RowKind};
@@ -38,12 +40,13 @@ fn toggle(workspace: Workspace, key: &str, kind: &RowKind) {
     }
 }
 
-/// Acciones de una fila de conexión: favorito, editar, duplicar y borrar.
+/// Acciones de una fila de conexión: favorito, editar, duplicar, copias y borrar.
 fn connection_actions(
     workspace: Workspace,
     id: String,
     name: String,
     favorite: bool,
+    engine: Option<EngineKindDto>,
 ) -> impl IntoView {
     let toggle = {
         let id = id.clone();
@@ -61,6 +64,11 @@ fn connection_actions(
     let edit = {
         let id = id.clone();
         move |_| workspace.edit(id.clone())
+    };
+
+    let copies = {
+        let id = id.clone();
+        move |_| workspace.open_backup(id.clone())
     };
 
     let duplicate = {
@@ -97,7 +105,9 @@ fn connection_actions(
                 workspace.leave();
             }
             let edited = workspace.dialog.with_untracked(|dialog| match dialog {
-                Some(Dialog::Edit(open)) | Some(Dialog::Appearance(open)) => open == &id,
+                Some(Dialog::Edit(open))
+                | Some(Dialog::Appearance(open))
+                | Some(Dialog::Backup(open)) => open == &id,
                 _ => false,
             });
             if edited {
@@ -151,6 +161,26 @@ fn connection_actions(
             >
                 "⧉"
             </button>
+            {engine.filter(|kind| supports_backup(*kind)).map(|_| view! {
+                <button
+                    type="button"
+                    class="tree-row__action"
+                    aria-label="Copias de seguridad"
+                    title="Copias de seguridad"
+                    on:click=copies
+                >
+                    <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+                        <path
+                            d="M4 7h16v12H4zM3 4h18v3H3zM9 11h6"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                        ></path>
+                    </svg>
+                </button>
+            })}
             <button
                 type="button"
                 class="tree-row__action tree-row__action--danger"
@@ -206,6 +236,7 @@ fn row_view(workspace: Workspace, row: Row) -> impl IntoView {
     };
     let connection_name = row.label.clone();
     let favorite = row.favorite;
+    let engine = row.look.as_ref().map(|(kind, _, _)| *kind);
     view! {
         <div
             class="tree-row"
@@ -246,7 +277,7 @@ fn row_view(workspace: Workspace, row: Row) -> impl IntoView {
                 <span class="tree-row__detail">{row.detail}</span>
                 {row.size.map(|size| view! { <span class="tree-row__size">{size}</span> })}
             </button>
-            {connection.map(|id| connection_actions(workspace, id, connection_name, favorite))}
+            {connection.map(|id| connection_actions(workspace, id, connection_name, favorite, engine))}
         </div>
     }
 }

@@ -6,6 +6,7 @@ use super::constellation::Constellation;
 use crate::brand;
 use crate::features::advisor::OptimizeDialog;
 use crate::features::assistant::AssistantPanel;
+use crate::features::backup::BackupDialog;
 use crate::features::health::HealthDialog;
 use crate::features::map::{Dialog, Workspace};
 use crate::features::query::QueryPanel;
@@ -139,7 +140,39 @@ pub fn MapScreen() -> impl IntoView {
             <Show when=move || workspace.optimize_open.get()>
                 <OptimizeDialog />
             </Show>
-            {move || workspace.dialog.get().map(|dialog| view! { <ConnectionDialog dialog=dialog /> })}
+            {move || workspace.dialog.get().map(|dialog| match dialog {
+                Dialog::Backup(connection) => {
+                    let summary = workspace
+                        .targets
+                        .with_untracked(|targets| targets.get(&connection).cloned());
+                    let resolved = summary
+                        .map(|summary| (summary.name, summary.engine, summary.read_only))
+                        .or_else(|| {
+                            workspace.map.with_untracked(|map| {
+                                map.as_ref()?
+                                    .servers
+                                    .iter()
+                                    .find(|server| server.id == connection)
+                                    .map(|server| {
+                                        (server.name.clone(), server.engine, server.read_only)
+                                    })
+                            })
+                        });
+                    match resolved {
+                        Some((name, engine, read_only)) => view! {
+                            <BackupDialog
+                                connection=connection
+                                name=name
+                                engine=engine
+                                read_only=read_only
+                            />
+                        }
+                        .into_any(),
+                        None => ().into_any(),
+                    }
+                }
+                dialog => view! { <ConnectionDialog dialog=dialog /> }.into_any(),
+            })}
         </div>
     }
 }
