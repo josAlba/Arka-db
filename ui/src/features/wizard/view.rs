@@ -8,7 +8,7 @@ use leptos::prelude::*;
 use super::model::{Form, SshMethod, Step, ENGINES};
 use crate::features::icons::{engine, ConnectionIcon, CUSTOM};
 use crate::features::map::{Dialog, Workspace};
-use crate::features::tree::model::environment_label;
+use crate::features::tree::model::display_environment_label;
 use crate::ipc;
 
 const COLORS: [&str; 8] = [
@@ -295,23 +295,50 @@ fn look_fields(form: RwSignal<Form>) -> impl IntoView {
 }
 
 const ENVIRONMENTS: &[(EnvironmentDto, &str)] = &[
-    (EnvironmentDto::Dev, "Desarrollo"),
-    (EnvironmentDto::Staging, "Pruebas"),
-    (EnvironmentDto::Prod, "Producción"),
+    (EnvironmentDto::Dev, "Development"),
+    (EnvironmentDto::Test, "Test"),
+    (EnvironmentDto::Staging, "Staging"),
+    (EnvironmentDto::Prod, "Production"),
 ];
 
 fn look_step(form: RwSignal<Form>) -> impl IntoView {
+    let locked = Memo::new(move |_| form.with(|form| form.locked_by_environment()));
     view! {
         {input(form, "Nombre", "text", "Mi tienda", |f| &f.name, |f, v| f.name = v)}
         <div class="wz-row">
             <div class="wz-field">
                 <span>"Entorno"</span>
-                {choice(form, ENVIRONMENTS, |f| f.environment, |f, v| f.environment = v)}
+                {choice(form, ENVIRONMENTS, |f| f.environment, |f, v| f.set_environment(v))}
             </div>
-            {input(form, "Grupo (opcional)", "text", "Equipo, proyecto…", |f| &f.group, |f, v| {
-                f.group = v;
-            })}
+            {input(form, "Etiqueta personalizada (opcional)", "text", "p. ej. Preproducción", |f| {
+                &f.environment_label
+            }, |f, v| f.environment_label = v)}
         </div>
+        <label class="wz-toggle" class:wz-toggle--locked=move || locked.get()>
+            <input
+                type="checkbox"
+                prop:checked=move || form.with(|form| form.read_only)
+                prop:disabled=move || locked.get()
+                on:change=move |event| {
+                    let on = event_target_checked(&event);
+                    form.update(|form| form.set_read_only(on));
+                }
+            />
+            <span>"Solo lectura"</span>
+        </label>
+        <Show when=move || locked.get()>
+            <p class="wz-hint wz-hint--warn">
+                "Producción siempre es de solo lectura. El desbloqueo pide confirmación tipada por sesión."
+            </p>
+        </Show>
+        <Show when=move || !locked.get()>
+            <p class="wz-hint">
+                "Con solo lectura se puede consultar, pero no modificar datos. Puedes cambiarlo cuando quieras."
+            </p>
+        </Show>
+        {input(form, "Grupo (opcional)", "text", "Equipo, proyecto…", |f| &f.group, |f, v| {
+            f.group = v;
+        })}
         <label class="wz-toggle">
             <input
                 type="checkbox"
@@ -323,9 +350,6 @@ fn look_step(form: RwSignal<Form>) -> impl IntoView {
             />
             <span>"Marcar como favorito"</span>
         </label>
-        <Show when=move || form.with(|form| form.environment == EnvironmentDto::Prod)>
-            <p class="wz-hint wz-hint--warn">"Producción se guarda en solo lectura."</p>
-        </Show>
         {look_fields(form)}
     }
 }
@@ -350,7 +374,8 @@ fn summary_step(form: RwSignal<Form>) -> impl IntoView {
             <div>
                 <strong>{draft.name}</strong>
                 <p>{format!("{} · {target}", engine(draft.engine).1)}</p>
-                <p>{environment_label(draft.environment)}</p>
+                <p>{display_environment_label(draft.environment, draft.environment_label.as_deref())}</p>
+                {draft.read_only.unwrap_or(false).then(|| view! { <p>"🔒 Solo lectura"</p> })}
                 {tunnel.map(|tunnel| view! { <p>{format!("Túnel SSH: {tunnel}")}</p> })}
                 {has_secret.then(|| view! { <p>"Las contraseñas se guardan en el llavero del sistema."</p> })}
             </div>
@@ -383,6 +408,10 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
         .map(|summary| Form {
             engine: summary.engine,
             name: summary.name,
+            environment: summary.environment,
+            environment_label: summary.environment_label.unwrap_or_default(),
+            read_only: summary.read_only || summary.environment == EnvironmentDto::Prod,
+            read_only_touched: summary.read_only,
             color: summary.color,
             icon: summary.icon,
             group: summary.group.unwrap_or_default(),

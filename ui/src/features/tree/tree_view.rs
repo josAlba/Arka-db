@@ -240,6 +240,9 @@ fn row_view(workspace: Workspace, row: Row) -> impl IntoView {
                     .into_any(),
                 }}
                 <span class="tree-row__label">{row.label}</span>
+                {row.read_only.then(|| view! {
+                    <span class="tree-row__lock" title="Solo lectura">"🔒 Solo lectura"</span>
+                })}
                 <span class="tree-row__detail">{row.detail}</span>
                 {row.size.map(|size| view! { <span class="tree-row__size">{size}</span> })}
             </button>

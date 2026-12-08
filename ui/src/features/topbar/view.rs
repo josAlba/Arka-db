@@ -36,7 +36,10 @@ fn open_hit(workspace: Workspace, target: Target) {
                         .map(|server| server.environment)
                 });
                 if let Some(environment) = environment {
-                    expanded.insert(tree::group_key(environment));
+                    let group = workspace.targets.with_untracked(|targets| {
+                        tree::grouping(targets.get(&id), environment).key
+                    });
+                    expanded.insert(group);
                 }
                 expanded.insert(tree::connection_key(&id));
                 expanded.insert(format!("dbs\u{1f}{id}"));

@@ -7,7 +7,7 @@ use leptos::prelude::*;
 
 use crate::features::icons::{engine, identity, ConnectionIcon};
 use crate::features::map::{Dialog, Workspace};
-use crate::features::tree::model::{environment_label, DbRef};
+use crate::features::tree::model::{display_environment_label, environment_label, DbRef};
 
 /// Posición del clic en % del lienzo, para que el zoom entre justo por esa base.
 fn click_origin(event: &web_sys::MouseEvent) -> (f64, f64) {
@@ -149,11 +149,28 @@ fn cluster(
     density: Density,
 ) -> impl IntoView {
     let (_, engine_name, monogram) = engine(server.engine);
-    let (color, icon) = workspace.targets.with_untracked(|targets| {
+    let (color, icon, environment_label, read_only) = workspace.targets.with_untracked(|targets| {
         targets
             .get(&server.id)
-            .map(|summary| (summary.color.clone(), summary.icon.clone()))
-            .unwrap_or_default()
+            .map(|summary| {
+                (
+                    summary.color.clone(),
+                    summary.icon.clone(),
+                    display_environment_label(
+                        summary.environment,
+                        summary.environment_label.as_deref(),
+                    ),
+                    summary.read_only,
+                )
+            })
+            .unwrap_or_else(|| {
+                (
+                    None,
+                    None,
+                    environment_label(server.environment).to_owned(),
+                    server.read_only,
+                )
+            })
     });
     let accent = identity(server.engine, color.as_deref());
     let online = server.status == ServerStatusDto::Online;
@@ -195,9 +212,9 @@ fn cluster(
                         {server.name}
                     </strong>
                     <span class="cluster__meta">
-                        {format!("{engine_name} · {} · {status}", environment_label(server.environment))}
+                        {format!("{engine_name} · {environment_label} · {status}")}
                     </span>
-                    {server.read_only.then(|| view! { <span class="cluster__lock">"Solo lectura"</span> })}
+                    {read_only.then(|| view! { <span class="cluster__lock">"🔒 Solo lectura"</span> })}
                 </div>
                 <div class="cluster__signal" title="Latencia">
                     <span class="cluster__bars" aria-hidden="true">

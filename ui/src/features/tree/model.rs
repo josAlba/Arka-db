@@ -48,6 +48,8 @@ pub struct Row {
     pub expandable: bool,
     pub expanded: bool,
     pub production: bool,
+    /// Política efectiva de solo lectura de una fila de conexión.
+    pub read_only: bool,
     /// Motor, icono y color de una fila de conexión.
     pub look: Option<(EngineKindDto, Option<String>, Option<String>)>,
     /// Favorito de una fila de conexión.
@@ -58,12 +60,28 @@ fn key(parts: &[&str]) -> String {
     parts.join(&SEP.to_string())
 }
 
+/// Etiqueta por defecto de cada entorno, en mayúsculas como insignia.
 pub fn environment_label(environment: EnvironmentDto) -> &'static str {
     match environment {
-        EnvironmentDto::Prod => "Prod",
-        EnvironmentDto::Staging => "Staging",
-        EnvironmentDto::Dev => "Dev",
+        EnvironmentDto::Prod => "PRODUCTION",
+        EnvironmentDto::Staging => "STAGING",
+        EnvironmentDto::Test => "TEST",
+        EnvironmentDto::Dev => "DEVELOPMENT",
     }
+}
+
+/// Etiqueta visible: la personalizada si existe y no está vacía; si no, la del entorno.
+pub fn display_environment_label(environment: EnvironmentDto, custom: Option<&str>) -> String {
+    custom
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| environment_label(environment).to_owned())
+}
+
+/// Etiqueta visible de un resumen de conexión, con su etiqueta personalizada.
+pub fn summary_environment_label(summary: &ConnectionSummaryDto) -> String {
+    display_environment_label(summary.environment, summary.environment_label.as_deref())
 }
 
 /// Grupo visible en la columna izquierda: el definido por la persona o, si no hay, el entorno.
@@ -84,10 +102,15 @@ pub fn grouping(summary: Option<&ConnectionSummaryDto>, environment: Environment
             key: key(&["group", group]),
             label: group.to_owned(),
         },
-        None => Group {
-            key: group_key(environment),
-            label: environment_label(environment).to_owned(),
-        },
+        None => {
+            let label = summary
+                .map(summary_environment_label)
+                .unwrap_or_else(|| environment_label(environment).to_owned());
+            Group {
+                key: key(&["env", &label]),
+                label,
+            }
+        }
     }
 }
 
@@ -176,6 +199,7 @@ impl Builder<'_> {
             expandable,
             expanded,
             production,
+            read_only: false,
             look: None,
             favorite: false,
         });
@@ -296,15 +320,18 @@ fn blocks<'a>(
     servers: &'a [ServerNodeDto],
     targets: &HashMap<String, ConnectionSummaryDto>,
 ) -> Vec<GroupBlock<'a>> {
-    const ENVIRONMENTS: [EnvironmentDto; 3] = [
+    const ENVIRONMENTS: [EnvironmentDto; 4] = [
         EnvironmentDto::Prod,
         EnvironmentDto::Staging,
+        EnvironmentDto::Test,
         EnvironmentDto::Dev,
     ];
 
     let mut custom: std::collections::BTreeMap<String, (String, Vec<&ServerNodeDto>)> =
         std::collections::BTreeMap::new();
-    let mut environments: [Vec<&ServerNodeDto>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    // Clave = grupo visible (entorno + etiqueta), para que una etiqueta personalizada agrupe aparte.
+    let mut environments: std::collections::BTreeMap<String, (Group, Vec<&ServerNodeDto>)> =
+        std::collections::BTreeMap::new();
 
     for server in servers {
         let summary = targets.get(&server.id);
@@ -321,12 +348,12 @@ fn blocks<'a>(
                     .push(server);
             }
             None => {
-                if let Some(index) = ENVIRONMENTS
-                    .iter()
-                    .position(|environment| *environment == server.environment)
-                {
-                    environments[index].push(server);
-                }
+                let group = grouping(summary, server.environment);
+                environments
+                    .entry(group.key.clone())
+                    .or_insert_with(|| (group, Vec::new()))
+                    .1
+                    .push(server);
             }
         }
     }
@@ -352,16 +379,27 @@ fn blocks<'a>(
         })
         .collect();
 
-    for (index, mut members) in environments.into_iter().enumerate() {
-        if members.is_empty() {
-            continue;
-        }
-        sort(&mut members);
-        blocks.push(GroupBlock {
-            group: grouping(None, ENVIRONMENTS[index]),
-            members,
-        });
-    }
+    // Los grupos de entorno conservan el orden canónico y, dentro de él, el label mostrado.
+    let mut environment_blocks: Vec<GroupBlock<'_>> = environments
+        .into_values()
+        .map(|(group, mut members)| {
+            sort(&mut members);
+            GroupBlock { group, members }
+        })
+        .collect();
+    environment_blocks.sort_by_key(|block| {
+        let environment = block
+            .members
+            .first()
+            .map(|server| server.environment)
+            .unwrap_or(EnvironmentDto::Dev);
+        let index = ENVIRONMENTS
+            .iter()
+            .position(|candidate| *candidate == environment)
+            .unwrap_or(usize::MAX);
+        (index, block.group.label.to_lowercase())
+    });
+    blocks.extend(environment_blocks);
 
     blocks
 }
@@ -412,6 +450,9 @@ pub fn rows(
                         summary.and_then(|summary| summary.color.clone()),
                     ));
                     row.favorite = summary.is_some_and(|summary| summary.favorite);
+                    row.read_only = summary
+                        .map(|summary| summary.read_only)
+                        .unwrap_or(server.read_only);
                 }
                 if open {
                     let note = key(&["note", &server.id]);
@@ -498,7 +539,7 @@ mod tests {
         let labels = labels(&expanded, "");
 
         for expected in [
-            "Prod",
+            "PRODUCTION",
             "tienda",
             "Bases de datos",
             "shop",
@@ -515,7 +556,7 @@ mod tests {
 
     #[test]
     fn f_03_2_collapsed_tree_only_shows_groups() {
-        assert_eq!(labels(&HashSet::new(), ""), ["Prod"]);
+        assert_eq!(labels(&HashSet::new(), ""), ["PRODUCTION"]);
     }
 
     #[test]
@@ -525,7 +566,7 @@ mod tests {
         assert_eq!(
             labels,
             [
-                "Prod",
+                "PRODUCTION",
                 "tienda",
                 "Bases de datos",
                 "shop",
@@ -575,6 +616,7 @@ mod tests {
             icon: None,
             group: group.map(str::to_owned),
             favorite,
+            environment_label: None,
         };
         (server, summary)
     }
@@ -598,7 +640,7 @@ mod tests {
         ];
         let collapsed = tree(connections.clone(), &HashSet::new());
         let labels: Vec<_> = collapsed.iter().map(|row| row.label.as_str()).collect();
-        assert_eq!(labels, ["Equipo", "Dev"]);
+        assert_eq!(labels, ["Equipo", "DEVELOPMENT"]);
 
         // El grupo personalizado usa su propia clave, no la del entorno.
         assert_eq!(collapsed[0].key, key(&["group", "Equipo"]));
@@ -612,7 +654,7 @@ mod tests {
             .into_iter()
             .map(|row| row.label)
             .collect();
-        assert_eq!(labels, ["Equipo", "tienda", "Dev", "blog"]);
+        assert_eq!(labels, ["Equipo", "tienda", "DEVELOPMENT", "blog"]);
     }
 
     #[test]
@@ -631,5 +673,69 @@ mod tests {
 
         // Favoritos (beta, zeta) antes que el resto, y dentro de cada bloque por nombre.
         assert_eq!(labels, ["beta", "zeta", "alfa"]);
+    }
+
+    #[test]
+    fn f_01_3_environment_labels_have_defaults_and_accept_a_custom_badge() {
+        assert_eq!(environment_label(EnvironmentDto::Dev), "DEVELOPMENT");
+        assert_eq!(environment_label(EnvironmentDto::Test), "TEST");
+        assert_eq!(environment_label(EnvironmentDto::Staging), "STAGING");
+        assert_eq!(environment_label(EnvironmentDto::Prod), "PRODUCTION");
+
+        assert_eq!(
+            display_environment_label(EnvironmentDto::Dev, None),
+            "DEVELOPMENT"
+        );
+        assert_eq!(
+            display_environment_label(EnvironmentDto::Staging, Some("  QA  ")),
+            "QA"
+        );
+        assert_eq!(
+            display_environment_label(EnvironmentDto::Prod, Some("   ")),
+            "PRODUCTION"
+        );
+    }
+
+    #[test]
+    fn f_01_3_custom_environment_labels_group_separately_from_the_default() {
+        let mut labeled = connection("c1", "pre", EnvironmentDto::Dev, None, false);
+        labeled.1.environment_label = Some("Preproducción".to_owned());
+        let connections = vec![
+            labeled,
+            connection("c2", "blog", EnvironmentDto::Dev, None, false),
+        ];
+
+        let collapsed = tree(connections.clone(), &HashSet::new());
+        let labels: Vec<_> = collapsed.iter().map(|row| row.label.as_str()).collect();
+        assert_eq!(labels, ["DEVELOPMENT", "Preproducción"]);
+        assert_eq!(collapsed[1].key, key(&["env", "Preproducción"]));
+
+        let expanded: HashSet<String> = collapsed.iter().map(|row| row.key.clone()).collect();
+        let labels: Vec<_> = tree(connections, &expanded)
+            .into_iter()
+            .map(|row| row.label)
+            .collect();
+        assert_eq!(labels, ["DEVELOPMENT", "blog", "Preproducción", "pre"]);
+    }
+
+    #[test]
+    fn f_01_3_test_environment_is_grouped_and_shows_its_row_lock() {
+        let (mut server, mut summary) = connection("c1", "qa", EnvironmentDto::Test, None, false);
+        summary.read_only = true;
+        server.read_only = true;
+        let connections = vec![(server, summary)];
+
+        let collapsed = tree(connections.clone(), &HashSet::new());
+        assert_eq!(collapsed[0].label, "TEST");
+        assert_eq!(collapsed[0].key, group_key(EnvironmentDto::Test));
+
+        let expanded: HashSet<String> = [collapsed[0].key.clone()].into_iter().collect();
+        let rows = tree(connections, &expanded);
+        let row = rows
+            .iter()
+            .find(|row| matches!(row.kind, RowKind::Connection(_)))
+            .expect("fila de conexión");
+        assert!(row.read_only);
+        assert!(!row.production);
     }
 }

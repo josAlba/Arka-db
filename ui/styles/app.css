@@ -1737,6 +1737,13 @@ strong {
   text-overflow: ellipsis;
 }
 
+.tree-row__lock {
+  flex: none;
+  color: var(--warn);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
 .tree-row__detail {
   flex: 1;
   overflow: hidden;
@@ -2174,6 +2181,15 @@ strong {
 
 .wz-toggle input {
   accent-color: var(--accent);
+}
+
+.wz-toggle--locked {
+  color: var(--fg-3);
+  cursor: not-allowed;
+}
+
+.wz-toggle--locked input {
+  cursor: not-allowed;
 }
 
 .wz-ssh {

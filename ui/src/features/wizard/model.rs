@@ -72,6 +72,12 @@ pub struct Form {
     pub engine: EngineKindDto,
     pub name: String,
     pub environment: EnvironmentDto,
+    /// Etiqueta personalizada que sustituye a la insignia del entorno.
+    pub environment_label: String,
+    /// Política efectiva de solo lectura.
+    pub read_only: bool,
+    /// `true` si la persona cambió el interruptor; así no se pisa al cambiar de entorno.
+    pub read_only_touched: bool,
     pub path: String,
     pub host: String,
     pub port: String,
@@ -98,6 +104,9 @@ impl Default for Form {
             engine: EngineKindDto::Mysql,
             name: String::new(),
             environment: EnvironmentDto::Dev,
+            environment_label: String::new(),
+            read_only: false,
+            read_only_touched: false,
             path: String::new(),
             host: String::new(),
             port: "3306".to_owned(),
@@ -138,6 +147,31 @@ impl Form {
         self.port = default_port(engine).to_string();
     }
 
+    /// Producción siempre nace y permanece bloqueada; el desbloqueo es por sesión.
+    pub fn locked_by_environment(&self) -> bool {
+        self.environment == EnvironmentDto::Prod
+    }
+
+    /// Cambia el entorno sin pisar una elección explícita de solo lectura.
+    pub fn set_environment(&mut self, environment: EnvironmentDto) {
+        self.environment = environment;
+        if self.locked_by_environment() {
+            self.read_only = true;
+        } else if !self.read_only_touched {
+            self.read_only = false;
+        }
+    }
+
+    /// Cambia el interruptor de solo lectura. En producción no se puede desactivar.
+    pub fn set_read_only(&mut self, read_only: bool) {
+        if self.locked_by_environment() {
+            self.read_only = true;
+            return;
+        }
+        self.read_only = read_only;
+        self.read_only_touched = true;
+    }
+
     /// Rellena el formulario con el detalle seguro de una conexión guardada.
     ///
     /// Los secretos no viajan en el detalle: `password` y `ssh_secret` quedan vacíos y el motor
@@ -148,6 +182,9 @@ impl Form {
             engine: detail.engine,
             name: detail.name.clone(),
             environment: detail.environment,
+            environment_label: detail.environment_label.clone().unwrap_or_default(),
+            read_only: detail.read_only || detail.environment == EnvironmentDto::Prod,
+            read_only_touched: detail.read_only,
             path: detail.path.clone().unwrap_or_default(),
             host: detail.host.clone().unwrap_or_default(),
             port: detail
@@ -229,6 +266,8 @@ impl Form {
             name: self.name.trim().to_owned(),
             engine: self.engine,
             environment: self.environment,
+            environment_label: optional(&self.environment_label),
+            read_only: Some(self.read_only || self.locked_by_environment()),
             path: self.path.trim().to_owned(),
             host: self.host.trim().to_owned(),
             port: port_of(&self.port).unwrap_or_else(|| default_port(self.engine)),
@@ -302,6 +341,7 @@ mod tests {
             name: "Tienda".to_owned(),
             engine: EngineKindDto::Postgres,
             environment: EnvironmentDto::Staging,
+            environment_label: Some("QA".to_owned()),
             read_only: false,
             path: None,
             host: Some("db.local".to_owned()),
@@ -332,6 +372,9 @@ mod tests {
         assert_eq!(form.name, "Tienda");
         assert_eq!(form.engine, EngineKindDto::Postgres);
         assert_eq!(form.environment, EnvironmentDto::Staging);
+        assert_eq!(form.environment_label, "QA");
+        assert!(!form.read_only);
+        assert!(!form.read_only_touched);
         assert_eq!(form.host, "db.local");
         assert_eq!(form.port, "5433");
         assert_eq!(form.database, "shop");
@@ -360,5 +403,80 @@ mod tests {
         assert_eq!(draft.group.as_deref(), Some("Equipo"));
         assert!(draft.favorite);
         assert_eq!(draft.name, "Tienda");
+        assert_eq!(draft.environment_label.as_deref(), Some("QA"));
+        assert_eq!(draft.read_only, Some(false));
+    }
+
+    #[test]
+    fn f_01_3_production_locks_read_only_and_restores_the_default_when_left() {
+        let mut form = Form::default();
+        assert!(!form.read_only);
+        assert!(!form.locked_by_environment());
+
+        form.set_environment(EnvironmentDto::Prod);
+        assert!(form.read_only);
+        assert!(form.locked_by_environment());
+        // El interruptor bloqueado no puede desactivar la política de producción.
+        form.set_read_only(false);
+        assert!(form.read_only);
+
+        form.set_environment(EnvironmentDto::Dev);
+        assert!(
+            !form.read_only,
+            "sin tocar el interruptor vuelve al valor por defecto"
+        );
+    }
+
+    #[test]
+    fn f_01_3_an_explicit_read_only_choice_survives_environment_changes() {
+        let mut form = Form::default();
+        form.set_read_only(true);
+        assert!(form.read_only_touched);
+
+        form.set_environment(EnvironmentDto::Test);
+        assert!(form.read_only);
+
+        form.set_environment(EnvironmentDto::Prod);
+        assert!(form.read_only);
+        form.set_environment(EnvironmentDto::Staging);
+        assert!(form.read_only);
+    }
+
+    #[test]
+    fn f_01_3_draft_sends_trimmed_label_and_effective_read_only() {
+        let mut form = server();
+        assert_eq!(form.draft().environment_label, None);
+        assert_eq!(form.draft().read_only, Some(false));
+
+        form.environment_label = "  Preproducción  ".to_owned();
+        form.read_only = true;
+        let draft = form.draft();
+        assert_eq!(draft.environment_label.as_deref(), Some("Preproducción"));
+        assert_eq!(draft.read_only, Some(true));
+
+        form.environment_label = "   ".to_owned();
+        form.set_environment(EnvironmentDto::Prod);
+        let draft = form.draft();
+        assert_eq!(draft.environment_label, None);
+        assert_eq!(draft.read_only, Some(true));
+    }
+
+    #[test]
+    fn f_01_3_from_detail_keeps_a_custom_label_and_production_lock() {
+        let mut detail = detail();
+        detail.environment = EnvironmentDto::Prod;
+        detail.environment_label = Some("Producción UE".to_owned());
+        detail.read_only = true;
+
+        let form = Form::from_detail(&detail);
+
+        assert_eq!(form.environment, EnvironmentDto::Prod);
+        assert_eq!(form.environment_label, "Producción UE");
+        assert!(form.read_only);
+        assert!(form.read_only_touched);
+
+        let draft = form.draft();
+        assert_eq!(draft.environment_label.as_deref(), Some("Producción UE"));
+        assert_eq!(draft.read_only, Some(true));
     }
 }
