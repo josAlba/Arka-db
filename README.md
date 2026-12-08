@@ -154,7 +154,9 @@ otros proveedores.
 ## Seguridad y privacidad
 
 - Las contraseñas, frases de paso y claves de API se guardan en el **llavero del sistema**.
-- Las conexiones de producción se abren en **solo lectura**.
+- Las conexiones de producción se abren en **solo lectura** y el motor lo impone; el desbloqueo es por sesión y exige
+  confirmación tipada.
+- El SQL destructivo se previsualiza y exige un token firmado ligado a la conexión y al SQL exacto.
 - **Sin telemetría.** Gravatar solo se consulta si escribes tu correo en el perfil.
 
 Detalle en [seguridad y credenciales](docs/sdd/07-seguridad-y-credenciales.md).

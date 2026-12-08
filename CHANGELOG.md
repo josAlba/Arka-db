@@ -26,6 +26,21 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
   al reiniciar.
 - Specs y ADRs para dumps/restauración (F-18, ADR-0012) y catálogo de motores (F-19, ADR-0013).
 
+### Security
+- La guardia de solo lectura ya no se puede saltar con `SELECT 1; DELETE`, CTE con escritura ni `EXPLAIN ANALYZE`:
+  las sentencias se dividen y clasifican por separado.
+- PostgreSQL y MySQL abren la sesión en solo lectura cuando la conexión está bloqueada; el motor rechaza escrituras
+  aunque el clasificador falle.
+- Confirmación destructiva con `query.preview` y token HMAC ligado a conexión+SQL (5 min); producción exige el nombre
+  exacto. Se elimina el booleano falsificable.
+- Editar target/entorno/nombre/TLS/SSH revoca el desbloqueo de sesión; `prod` nunca se restaura escribible.
+- `cargo deny` bloqueante y dependencias actualizadas (`serde_json`, SQLite 3.54).
+
+### Performance
+- Sesiones/pool reutilizables por conexión (PG con gate para cancelación segura, MySQL Pool, SQLite local).
+  `Connect` reutilizada ~0 ms; 10k filas en 104–292 ms según motor; cancelación 157–310 ms.
+- Workflow de integración con PostgreSQL, MySQL, MariaDB y Redis reales.
+
 ## [0.2.2] - 2026-12-08
 
 ### Fixed

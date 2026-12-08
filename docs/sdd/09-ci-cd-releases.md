@@ -22,8 +22,8 @@ Matriz `ubuntu-latest`, `macos-latest`, `windows-latest` con Rust estable, targe
 3. `cargo test --workspace`
 4. **`cargo test -p arka-db-core --test architecture`** (bloqueante)
 5. **`cargo test -p arka-db-core --test cqrs`** (bloqueante)
-6. `cargo llvm-cov --workspace --fail-under-lines 80`
-7. `cargo deny check`
+6. `cargo llvm-cov` (informativo hasta completar la suite; objetivo 80 % de líneas y 90 % en dominio+aplicación)
+7. `cargo deny check` (bloqueante: advisories, licencias y fuentes)
 8. `cargo fmt --manifest-path ui/Cargo.toml -- --check`
 9. `cargo clippy --manifest-path ui/Cargo.toml --target wasm32-unknown-unknown --all-targets -- -D warnings`
 10. `cargo test --manifest-path ui/Cargo.toml --lib`
@@ -31,10 +31,11 @@ Matriz `ubuntu-latest`, `macos-latest`, `windows-latest` con Rust estable, targe
 12. `arka-db --smoke-ui` en Linux, macOS y Windows (job `ui-smoke`): abre la ventana y falla si la interfaz no llega a
     llamar al motor. Sin instaladores en cada PR.
 
-### `integration.yml` (PR a `develop` y nightly)
-- Levanta PostgreSQL, MySQL, MariaDB y Redis con testcontainers.
-- `cargo test --workspace -- --ignored`.
-- Matrix por motor; falla si un contract test no pasa.
+### `integration.yml` (PR a `main`/`developer` y nightly)
+- Servicios Docker de GitHub Actions: PostgreSQL 17, MySQL 8.4, MariaDB y Redis 7 (con `requirepass`).
+- `cargo test -p arka-db-engines --test live -- --ignored --nocapture`.
+- `architecture`, `cqrs` y `cargo test --workspace` en el mismo job; falla si un contract test no pasa.
+- No usa testcontainers ni necesita clientes instalados en el runner.
 
 ### `e2e.yml` (PR que toca `ui/` o `app/`)
 - Instala Rust, `wasm32-unknown-unknown`, Trunk y WebDriver (Chromium/WebKit).

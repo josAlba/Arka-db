@@ -22,6 +22,7 @@ Si una decisión cambia, se crea una enmienda o un ADR nuevo; no se reescribe la
 | [0014](0014-salud-y-consultas-del-motor.md) | Salud y consultas del motor (puertos separados) | Aceptada |
 | [0015](0015-asesor-de-optimizacion.md) | Asesor de optimización con reglas e IA opcional | Aceptada |
 | [0016](0016-mapa-de-contextos.md) | Mapa de contextos: connections/catalog upstream | Aceptada |
+| [0017](0017-ejecucion-por-sentencias-y-confirmacion.md) | Ejecución por sentencias y confirmación firmada | Aceptada |
 
 ## Convención
 
