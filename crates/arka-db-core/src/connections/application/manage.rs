@@ -13,6 +13,7 @@ use arka_db_contract::MutationId;
 use crate::connections::application::assemble::assemble;
 use crate::connections::application::{
     engine_to_dto, environment_to_dto, tls_to_dto, ConnectionRepository, SecretStore,
+    SessionUnlocks,
 };
 use crate::connections::domain::{
     ConnectionGroup, ConnectionId, ConnectionName, ConnectionProfile, ReadOnlyPolicy, SecretKind,
@@ -127,16 +128,25 @@ fn required_secret_change(secret: Secret) -> SecretChange {
 }
 
 /// Actualiza el perfil completo conservando los secretos que no se envían.
+///
+/// Si el cambio altera el destino, el entorno, el nombre, TLS o el túnel SSH, revoca el
+/// desbloqueo de sesión: un desbloqueo no sobrevive a una edición que cambia el riesgo (F-01.3).
 pub struct UpdateConnectionHandler {
     repository: Arc<dyn ConnectionRepository>,
     secrets: Arc<dyn SecretStore>,
+    session: Arc<dyn SessionUnlocks>,
 }
 
 impl UpdateConnectionHandler {
-    pub fn new(repository: Arc<dyn ConnectionRepository>, secrets: Arc<dyn SecretStore>) -> Self {
+    pub fn new(
+        repository: Arc<dyn ConnectionRepository>,
+        secrets: Arc<dyn SecretStore>,
+        session: Arc<dyn SessionUnlocks>,
+    ) -> Self {
         Self {
             repository,
             secrets,
+            session,
         }
     }
 }
@@ -186,6 +196,10 @@ impl Handler<UpdateConnection> for UpdateConnectionHandler {
         if let Err(error) = self.repository.update(&profile) {
             restore_secrets(self.secrets.as_ref(), &id, &applied);
             return Err(error);
+        }
+
+        if existing.requires_unlock_reset(&profile) {
+            self.session.clear(&id)?;
         }
         Ok(())
     }
@@ -242,7 +256,10 @@ fn restore_secrets(
     }
 }
 
-/// Borra el perfil, todos sus secretos y el desbloqueo de sesión.
+/// Borra los secretos, el perfil y el desbloqueo de sesión.
+///
+/// Los secretos se borran antes que el perfil: si el llavero falla, el perfil sigue
+/// existiendo y nunca queda una fila viva con secretos huérfanos (F-01.3).
 pub struct DeleteConnectionHandler {
     repository: Arc<dyn ConnectionRepository>,
     secrets: Arc<dyn SecretStore>,
@@ -267,7 +284,6 @@ impl DeleteConnectionHandler {
 impl Handler<DeleteConnection> for DeleteConnectionHandler {
     async fn handle(&self, message: DeleteConnection, _ctx: &Ctx) -> AppResult<()> {
         let id = ConnectionId::new(message.connection)?;
-        self.repository.delete(&id)?;
 
         let mut first_error: Option<DomainError> = None;
         for kind in SecretKind::ALL {
@@ -275,13 +291,13 @@ impl Handler<DeleteConnection> for DeleteConnectionHandler {
                 first_error.get_or_insert(error);
             }
         }
-        if let Err(error) = self.session.clear(&id) {
-            first_error.get_or_insert(error);
+        if let Some(error) = first_error {
+            // El perfil queda intacto: no se deja una fila viva apuntando a secretos huérfanos.
+            return Err(error);
         }
-        match first_error {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+
+        self.repository.delete(&id)?;
+        self.session.clear(&id)
     }
 }
 
@@ -471,7 +487,11 @@ mod tests {
             .set(existing.id(), SecretKind::Password, "hunter2")
             .expect("secreto");
 
-        let handler = UpdateConnectionHandler::new(repository.clone(), secrets.clone());
+        let handler = UpdateConnectionHandler::new(
+            repository.clone(),
+            secrets.clone(),
+            Arc::new(FakeSessionUnlocks::default()),
+        );
         let mut draft = draft("Tienda nueva", "db2.local");
         draft.group = Some("Clientes".to_owned());
         draft.favorite = true;
@@ -518,7 +538,11 @@ mod tests {
         secrets
             .set(existing.id(), SecretKind::Password, "hunter2")
             .expect("secreto");
-        let handler = UpdateConnectionHandler::new(repository.clone(), secrets.clone());
+        let handler = UpdateConnectionHandler::new(
+            repository.clone(),
+            secrets.clone(),
+            Arc::new(FakeSessionUnlocks::default()),
+        );
 
         let mut clear = draft("Tienda", "db.local");
         clear.password = Some(Secret(String::new()));
@@ -562,7 +586,11 @@ mod tests {
         let secrets = Arc::new(FakeSecrets::default());
         let existing = postgres(Environment::Prod);
         repository.save(&existing).expect("semilla");
-        let handler = UpdateConnectionHandler::new(repository.clone(), secrets);
+        let handler = UpdateConnectionHandler::new(
+            repository.clone(),
+            secrets,
+            Arc::new(FakeSessionUnlocks::default()),
+        );
 
         pollster::block_on(handler.handle(
             UpdateConnection {
@@ -581,6 +609,87 @@ mod tests {
         assert!(
             updated.read_only().is_locked(),
             "reclasificar producción no desbloquea la escritura"
+        );
+    }
+
+    #[test]
+    fn f_01_3_editing_a_locked_connection_revokes_session_unlock() {
+        let repository = Arc::new(FakeRepository::default());
+        let secrets = Arc::new(FakeSecrets::default());
+        let session = Arc::new(FakeSessionUnlocks::default());
+        let existing = postgres(Environment::Prod);
+        repository.save(&existing).expect("semilla");
+        session.unlock(existing.id()).expect("desbloqueo");
+
+        let handler = UpdateConnectionHandler::new(repository.clone(), secrets, session.clone());
+
+        pollster::block_on(handler.handle(
+            UpdateConnection {
+                connection: "conn-1".to_owned(),
+                draft: draft("Tienda", "db2.local"),
+            },
+            &Ctx::new(),
+        ))
+        .expect("update");
+
+        assert!(
+            !session.is_unlocked(existing.id()),
+            "editar el destino o el entorno revoca el desbloqueo de la sesión"
+        );
+    }
+
+    #[test]
+    fn f_01_3_editing_only_appearance_keeps_session_unlock() {
+        let repository = Arc::new(FakeRepository::default());
+        let secrets = Arc::new(FakeSecrets::default());
+        let session = Arc::new(FakeSessionUnlocks::default());
+        let existing = postgres(Environment::Dev);
+        repository.save(&existing).expect("semilla");
+        session.unlock(existing.id()).expect("desbloqueo");
+
+        let handler = UpdateConnectionHandler::new(repository.clone(), secrets, session.clone());
+        let mut draft = draft("Tienda", "db.local");
+        draft.color = Some("#FF7A18".to_owned());
+
+        pollster::block_on(handler.handle(
+            UpdateConnection {
+                connection: "conn-1".to_owned(),
+                draft,
+            },
+            &Ctx::new(),
+        ))
+        .expect("update");
+
+        assert!(
+            session.is_unlocked(existing.id()),
+            "cambiar solo color, icono, grupo o favorito no revoca el desbloqueo"
+        );
+    }
+
+    #[test]
+    fn f_01_3_delete_keeps_the_profile_when_the_keyring_fails() {
+        let repository = Arc::new(FakeRepository::default());
+        let secrets = Arc::new(FakeSecrets {
+            reject_delete: true,
+            ..Default::default()
+        });
+        let session = Arc::new(FakeSessionUnlocks::default());
+        let existing = postgres(Environment::Prod);
+        repository.save(&existing).expect("semilla");
+
+        let handler = DeleteConnectionHandler::new(repository.clone(), secrets, session.clone());
+        let error = pollster::block_on(handler.handle(
+            DeleteConnection {
+                connection: "conn-1".to_owned(),
+            },
+            &Ctx::new(),
+        ))
+        .expect_err("el llavero falla");
+
+        assert_eq!(error.code(), "connections.secret-store-error");
+        assert!(
+            repository.find(existing.id()).expect("find").is_some(),
+            "si el llavero falla, el perfil no se borra con secretos huérfanos"
         );
     }
 

@@ -385,7 +385,13 @@ fn profile_from_stored(stored: StoredProfile) -> AppResult<ConnectionProfile> {
                 EngineKind::Redis => ConnectionLocation::Redis { target },
                 EngineKind::Postgres => ConnectionLocation::Postgres { target },
                 EngineKind::InfluxDb => ConnectionLocation::InfluxDb { target },
-                _ => unreachable!(),
+                _ => {
+                    return Err(DomainError::new(
+                        "connections.storage-error",
+                        "El destino de red guardado no corresponde al motor",
+                    )
+                    .with_detail("engine", engine_to_str(engine)))
+                }
             }
         }
         _ => {
@@ -628,5 +634,56 @@ mod tests {
             .expect("find")
             .is_none());
         assert!(repository.list().expect("list").is_empty());
+    }
+
+    #[test]
+    fn f_01_3_repository_never_loads_production_as_writable() {
+        let repository = SqliteProfileRepository::in_memory().expect("repo");
+        repository.save(&profile("conn-1", "Tienda")).expect("save");
+        {
+            let connection = repository.lock().expect("lock");
+            connection
+                .execute(
+                    "UPDATE connection_profiles
+                     SET environment = 'prod', read_only = 0
+                     WHERE id = 'conn-1'",
+                    [],
+                )
+                .expect("fila corrupta");
+        }
+
+        let found = repository
+            .find(&ConnectionId::new("conn-1").expect("id"))
+            .expect("find")
+            .expect("existe");
+
+        assert_eq!(found.environment(), Environment::Prod);
+        assert!(
+            found.read_only().is_locked(),
+            "una fila corrupta no desbloquea producción al cargarla"
+        );
+    }
+
+    #[test]
+    fn f_01_3_repository_rejects_an_engine_location_mismatch() {
+        let repository = SqliteProfileRepository::in_memory().expect("repo");
+        repository.save(&profile("conn-1", "Tienda")).expect("save");
+        {
+            let connection = repository.lock().expect("lock");
+            connection
+                .execute(
+                    "UPDATE connection_profiles
+                     SET engine = 'sqlserver', location = 'db.local:1433'
+                     WHERE id = 'conn-1'",
+                    [],
+                )
+                .expect("fila incoherente");
+        }
+
+        let error = repository
+            .find(&ConnectionId::new("conn-1").expect("id"))
+            .expect_err("motor incoherente");
+
+        assert_eq!(error.code(), "connections.storage-error");
     }
 }

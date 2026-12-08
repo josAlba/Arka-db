@@ -71,23 +71,36 @@ impl SessionUnlocks for FakeSessionUnlocks {
 }
 
 #[derive(Default)]
-pub struct FakeSecrets(pub Mutex<HashMap<(String, SecretKind), String>>);
+pub struct FakeSecrets {
+    pub entries: Mutex<HashMap<(String, SecretKind), String>>,
+    /// Simula un llavero que rechaza borrar.
+    pub reject_delete: bool,
+}
 
 impl SecretStore for FakeSecrets {
     fn set(&self, id: &ConnectionId, kind: SecretKind, value: &str) -> AppResult<()> {
         let key = (id.as_str().to_owned(), kind);
-        self.0.lock().expect("lock").insert(key, value.to_owned());
+        self.entries
+            .lock()
+            .expect("lock")
+            .insert(key, value.to_owned());
         Ok(())
     }
 
     fn get(&self, id: &ConnectionId, kind: SecretKind) -> AppResult<Option<String>> {
         let key = (id.as_str().to_owned(), kind);
-        Ok(self.0.lock().expect("lock").get(&key).cloned())
+        Ok(self.entries.lock().expect("lock").get(&key).cloned())
     }
 
     fn delete(&self, id: &ConnectionId, kind: SecretKind) -> AppResult<()> {
+        if self.reject_delete {
+            return Err(DomainError::new(
+                "connections.secret-store-error",
+                "El llavero rechazó el borrado",
+            ));
+        }
         let key = (id.as_str().to_owned(), kind);
-        self.0.lock().expect("lock").remove(&key);
+        self.entries.lock().expect("lock").remove(&key);
         Ok(())
     }
 }

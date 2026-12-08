@@ -12,7 +12,7 @@ use arka_db_contract::query::{ExecuteQuery, QUERY_FAILED, QUERY_FINISHED};
 use arka_db_contract::{MutationId, StreamEvent};
 
 use crate::connections::application::{ConnectionRepository, SecretStore, SessionUnlocks};
-use crate::connections::domain::{ConnectionId, ReadOnlyPolicy};
+use crate::connections::domain::ConnectionId;
 use crate::query::application::{error_dto, summary_to_dto, QueryExecutor};
 use crate::query::domain::{QueryOptions, SqlStatement};
 use crate::shared::{AppResult, Clock, Ctx, DomainError, Handler, IdGenerator};
@@ -55,7 +55,7 @@ impl ExecuteQueryHandler {
 
         if profile.read_only().is_locked() && statement.is_write() {
             if self.session.is_unlocked(profile.id()) {
-                profile = profile.with_read_only(ReadOnlyPolicy::Writable);
+                profile = profile.with_session_unlock();
             } else {
                 return Err(DomainError::new(
                     "query.read-only",

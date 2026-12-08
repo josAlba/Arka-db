@@ -77,6 +77,7 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
     bus.register_command::<UpdateConnection, _>(UpdateConnectionHandler::new(
         Arc::clone(&repository),
         Arc::clone(&secrets),
+        Arc::clone(&session),
     ))?;
     bus.register_command::<DeleteConnection, _>(DeleteConnectionHandler::new(
         Arc::clone(&repository),

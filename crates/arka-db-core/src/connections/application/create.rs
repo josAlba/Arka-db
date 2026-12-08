@@ -214,7 +214,7 @@ mod tests {
 
         pollster::block_on(handler.handle(CreateConnection(draft()), &Ctx::new())).unwrap_err();
 
-        assert!(secrets.0.lock().expect("lock").is_empty());
+        assert!(secrets.entries.lock().expect("lock").is_empty());
     }
 
     #[test]

@@ -144,6 +144,9 @@ impl ConnectionProfile {
     }
 
     /// Reconstruye un perfil desde persistencia.
+    ///
+    /// Falla cerrado: una fila corrupta que marque producción como escribible se carga
+    /// bloqueada. El invariante `Prod ⇒ Locked` vive aquí y no depende del adaptador.
     pub fn restore(
         id: ConnectionId,
         name: ConnectionName,
@@ -152,6 +155,11 @@ impl ConnectionProfile {
         environment: Environment,
         read_only: ReadOnlyPolicy,
     ) -> AppResult<Self> {
+        let read_only = if environment.is_production() {
+            ReadOnlyPolicy::Locked
+        } else {
+            read_only
+        };
         Ok(Self {
             id,
             name,
@@ -192,18 +200,51 @@ impl ConnectionProfile {
         self
     }
 
+    /// Cambia la política de escritura sin conceder nunca acceso a producción.
+    ///
+    /// Un perfil de producción solo se desbloquea para la sesión actual a través de
+    /// `ConnectionProfile::with_session_unlock`, que el núcleo reserva a
+    /// `ExecuteQueryHandler` tras comprobar `SessionUnlocks` (F-01.3, F-07.1).
     pub fn with_read_only(mut self, read_only: ReadOnlyPolicy) -> Self {
-        self.read_only = read_only;
+        self.read_only = if self.environment.is_production() && read_only.is_writable() {
+            ReadOnlyPolicy::Locked
+        } else {
+            read_only
+        };
+        self
+    }
+
+    /// Concede escritura solo para la sesión actual tras un desbloqueo autorizado.
+    ///
+    /// Uso reservado al núcleo: `ExecuteQueryHandler` lo llama únicamente después de que
+    /// `SessionUnlocks::is_unlocked` confirme el desbloqueo. No persiste en el repositorio.
+    pub(crate) fn with_session_unlock(mut self) -> Self {
+        self.read_only = ReadOnlyPolicy::Writable;
         self
     }
 
     /// Cambia el entorno sin tocar la política de escritura.
     ///
     /// Un perfil de producción bloqueado sigue bloqueado aunque se reclasifique como `dev`;
-    /// desbloquear exige una acción explícita.
+    /// desbloquear exige una acción explícita. Promocionar a producción bloquea siempre.
     pub fn with_environment(mut self, environment: Environment) -> Self {
         self.environment = environment;
+        if environment.is_production() {
+            self.read_only = ReadOnlyPolicy::Locked;
+        }
         self
+    }
+
+    /// Indica si editar el perfil debe revocar el desbloqueo de la sesión actual.
+    ///
+    /// Cambiar destino, entorno, nombre, TLS o túnel SSH cambia el riesgo de la conexión.
+    /// Cambiar solo color, icono, grupo o favorito no la revoca (F-01.3).
+    pub fn requires_unlock_reset(&self, updated: &Self) -> bool {
+        self.location != updated.location
+            || self.environment != updated.environment
+            || self.name != updated.name
+            || self.tls != updated.tls
+            || self.ssh != updated.ssh
     }
 
     /// Mismo perfil apuntando a otro destino de red (el extremo local de un túnel).
@@ -267,12 +308,28 @@ impl ConnectionProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connections::domain::{ServerTarget, SshAuth};
 
     fn sqlite_profile(environment: Environment) -> ConnectionProfile {
+        sqlite_named("Tienda local", environment)
+    }
+
+    fn sqlite_named(name: &str, environment: Environment) -> ConnectionProfile {
         ConnectionProfile::sqlite(
             ConnectionId::new("conn-1").expect("id"),
-            ConnectionName::new("Tienda local").expect("name"),
+            ConnectionName::new(name).expect("name"),
             SqlitePath::new("/tmp/shop.db").expect("path"),
+            environment,
+        )
+        .expect("perfil")
+    }
+
+    fn postgres_profile(host: &str, environment: Environment) -> ConnectionProfile {
+        ConnectionProfile::postgres(
+            ConnectionId::new("conn-1").expect("id"),
+            ConnectionName::new("Tienda").expect("name"),
+            ServerTarget::new(host, 5432, Some("app".to_owned()), Some("ana".to_owned()))
+                .expect("destino"),
             environment,
         )
         .expect("perfil")
@@ -334,5 +391,77 @@ mod tests {
             demoted.read_only().is_locked(),
             "reclasificar el entorno no desbloquea la escritura"
         );
+    }
+
+    #[test]
+    fn f_01_3_promoting_to_production_locks_the_profile() {
+        let dev = sqlite_profile(Environment::Dev);
+        assert!(dev.read_only().is_writable());
+
+        let promoted = dev.with_environment(Environment::Prod);
+
+        assert_eq!(promoted.environment(), Environment::Prod);
+        assert!(
+            promoted.read_only().is_locked(),
+            "promocionar a producción bloquea aunque el perfil viniera escribible"
+        );
+    }
+
+    #[test]
+    fn f_01_3_restore_never_loads_production_as_writable() {
+        let restored = ConnectionProfile::restore(
+            ConnectionId::new("conn-1").expect("id"),
+            ConnectionName::new("Tienda").expect("name"),
+            EngineKind::Postgres,
+            ConnectionLocation::Postgres {
+                target: ServerTarget::new(
+                    "db.local",
+                    5432,
+                    Some("app".to_owned()),
+                    Some("ana".to_owned()),
+                )
+                .expect("destino"),
+            },
+            Environment::Prod,
+            ReadOnlyPolicy::Writable,
+        )
+        .expect("perfil coherente");
+
+        assert!(
+            restored.read_only().is_locked(),
+            "una fila corrupta que marca producción como escribible se carga bloqueada"
+        );
+    }
+
+    #[test]
+    fn f_01_3_with_read_only_never_unlocks_production() {
+        let prod = sqlite_profile(Environment::Prod);
+
+        let attacked = prod.clone().with_read_only(ReadOnlyPolicy::Writable);
+
+        assert!(
+            attacked.read_only().is_locked(),
+            "el override público no puede desbloquear producción fuera de una sesión autorizada"
+        );
+        assert!(prod.clone().with_session_unlock().read_only().is_writable());
+    }
+
+    #[test]
+    fn f_01_3_requires_unlock_reset_only_for_risk_changes() {
+        let base = sqlite_profile(Environment::Dev);
+        let appearance = Appearance::new(Some("#FF7A18".to_owned()), None).expect("aspecto válido");
+        let group = ConnectionGroup::new("Clientes").expect("grupo");
+        let tunnel = SshTunnel::new("bastion", 22, "ana", SshAuth::Agent).expect("túnel");
+
+        assert!(!base.requires_unlock_reset(&base.clone().with_appearance(appearance)));
+        assert!(!base.requires_unlock_reset(&base.clone().with_group(Some(group))));
+        assert!(!base.requires_unlock_reset(&base.clone().with_favorite(true)));
+
+        assert!(base.requires_unlock_reset(&base.clone().with_environment(Environment::Staging)));
+        assert!(base.requires_unlock_reset(&base.clone().with_tls(TlsMode::Require)));
+        assert!(base.requires_unlock_reset(&base.clone().with_ssh(Some(tunnel))));
+        assert!(base.requires_unlock_reset(&sqlite_named("Tienda renombrada", Environment::Dev)));
+        assert!(postgres_profile("db.local", Environment::Dev)
+            .requires_unlock_reset(&postgres_profile("db2.local", Environment::Dev)));
     }
 }
