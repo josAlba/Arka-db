@@ -8,6 +8,13 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-08
+
+### Fixed
+- La ventana ya no se queda en negro: la política de seguridad impedía a la app instalada cargar su propia interfaz
+  (afectaba a la 0.2.0 y la 0.2.1).
+- El pie muestra la versión en lugar del código que la genera.
+
 ## [0.2.1] - 2026-12-08
 
 ### Fixed

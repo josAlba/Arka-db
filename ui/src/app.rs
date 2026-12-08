@@ -68,7 +68,7 @@ pub fn App() -> impl IntoView {
             <MapScreen />
 
             <footer class="app-footer">
-                <span class="app-footer__build">concat!(env!("CARGO_PKG_VERSION"), " · En desarrollo")</span>
+                <span class="app-footer__build">{concat!(env!("CARGO_PKG_VERSION"), " · En desarrollo")}</span>
                 <span class=move || format!("engine-pill engine-pill--{}", engine.get().class())>
                     <span class="engine-pill__dot" aria-hidden="true"></span>
                     {move || engine.get().label()}
