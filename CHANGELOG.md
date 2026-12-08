@@ -8,6 +8,9 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
 
 ## [Unreleased]
 
+### Added
+- El CI y la release abren la ventana de la app (`--smoke-ui`) y fallan si la interfaz no carga.
+
 ## [0.2.2] - 2026-12-08
 
 ### Fixed

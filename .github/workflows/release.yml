@@ -48,7 +48,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+            libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf xvfb
       - name: Install build tools
         shell: bash
         run: |
@@ -73,6 +73,18 @@ jobs:
         shell: bash
         # En macOS solo se genera la `.app`; el `.dmg` se crea en el paso siguiente.
         run: cargo tauri build --target ${{ matrix.target }} ${{ runner.os == 'macOS' && '--bundles app' || '' }}
+      - name: UI smoke
+        shell: bash
+        timeout-minutes: 3
+        # Sin interfaz no hay borrador: abre la ventana con el binario que se va a empaquetar.
+        # Las etiquetas anteriores a `--smoke-ui` no se pueden relanzar con este paso.
+        run: |
+          binary="target/${{ matrix.target }}/release/arka-db"
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a "$binary" --smoke-ui
+          else
+            "$binary" --smoke-ui
+          fi
       - name: Verify signature and create DMG
         if: runner.os == 'macOS'
         run: |

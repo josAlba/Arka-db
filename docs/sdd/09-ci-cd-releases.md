@@ -28,7 +28,8 @@ Matriz `ubuntu-latest`, `macos-latest`, `windows-latest` con Rust estable, targe
 9. `cargo clippy --manifest-path ui/Cargo.toml --target wasm32-unknown-unknown --all-targets -- -D warnings`
 10. `cargo test --manifest-path ui/Cargo.toml --lib`
 11. `cd ui && trunk build --release`
-12. `cd app && cargo tauri build --debug` (humo de compilación; sin instaladores en cada PR)
+12. `arka-db --smoke-ui` en Linux, macOS y Windows (job `ui-smoke`): abre la ventana y falla si la interfaz no llega a
+    llamar al motor. Sin instaladores en cada PR.
 
 ### `integration.yml` (PR a `develop` y nightly)
 - Levanta PostgreSQL, MySQL, MariaDB y Redis con testcontainers.
@@ -45,6 +46,7 @@ Matriz `ubuntu-latest`, `macos-latest`, `windows-latest` con Rust estable, targe
   - macOS arm64 y x64 (`.dmg`)
   - Windows x64 (`.msi`/`.exe`)
   - Linux x64 (`.AppImage`, `.deb`)
+- Ejecuta `arka-db --smoke-ui` en cada plataforma; si falla, no hay borrador.
 - Renombra a `Arka-DB-<versión>-<so>-<arch>.<ext>`.
 - Genera `SHA256SUMS` y sube a un **draft release**.
 - Sin certificados, el resultado no está firmado; se documenta.
