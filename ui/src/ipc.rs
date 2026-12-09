@@ -18,6 +18,7 @@ use arka_db_contract::connection::{
     SetConnectionGroup, SetFavorite, TestConnection, UnlockConnection, UpdateAppearance,
     UpdateConnection,
 };
+use arka_db_contract::data::{DataApply, DataApplyResultDto, DataPageDto, DataPageQuery};
 use arka_db_contract::driver::{DriverDescriptorDto, ListDrivers};
 use arka_db_contract::health::{
     HealthSnapshotDto, QueryStatOrderDto, QueryStatPageDto, ReadHealth, ReadQueryStats,
@@ -198,6 +199,19 @@ pub async fn schema_graph(
         database,
     })
     .await
+}
+
+/// Página de filas de una tabla o vista (F-08.1), ya tipada y acotada por el dominio.
+pub async fn data_page(query: DataPageQuery) -> Result<DataPageDto, IpcError> {
+    send(query).await
+}
+
+/// Aplica cambios de filas por clave primaria (F-08.2/F-08.3).
+///
+/// El backend decide si la conexión es escribible, exige la confirmación tipada en producción
+/// y devuelve el SQL ejecutado con placeholders. La UI nunca construye ese SQL.
+pub async fn data_apply(apply: DataApply) -> Result<DataApplyResultDto, IpcError> {
+    send(apply).await
 }
 
 /// Página del keyspace Redis recorrida con `SCAN` por cursor (nunca `KEYS *`).

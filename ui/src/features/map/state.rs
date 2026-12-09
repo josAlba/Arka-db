@@ -49,6 +49,9 @@ pub struct Workspace {
     pub optimize_open: RwSignal<bool>,
     /// SQL que «Abrir en el editor» deja pendiente; el panel lo consume y lo limpia.
     pub editor_sql: RwSignal<Option<String>>,
+    /// Conexión desbloqueada para escritura en esta sesión (F-01.3). La comparten el editor
+    /// SQL y el explorador de datos: el backend mantiene el desbloqueo real por sesión.
+    pub unlocked: RwSignal<Option<String>>,
     pub selected: RwSignal<Option<TableRef>>,
     /// Punto (en % del lienzo) hacia el que se hace el zoom.
     pub origin: RwSignal<(f64, f64)>,
@@ -73,6 +76,7 @@ impl Workspace {
             history_open: RwSignal::new(false),
             optimize_open: RwSignal::new(false),
             editor_sql: RwSignal::new(None),
+            unlocked: RwSignal::new(None),
             selected: RwSignal::new(None),
             origin: RwSignal::new((50.0, 50.0)),
             loading: StoredValue::new(HashSet::new()),

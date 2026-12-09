@@ -95,8 +95,6 @@ struct QueryState {
     unlock_open: RwSignal<bool>,
     unlock_name: RwSignal<String>,
     unlock_error: RwSignal<Option<String>>,
-    /// Conexión desbloqueada desde esta UI; el banner solo se muestra en ella.
-    unlocked: RwSignal<Option<String>>,
 }
 
 impl QueryState {
@@ -142,7 +140,6 @@ impl QueryState {
             unlock_open: RwSignal::new(false),
             unlock_name: RwSignal::new(String::new()),
             unlock_error: RwSignal::new(None),
-            unlocked: RwSignal::new(None),
         }
     }
 
@@ -936,13 +933,13 @@ pub fn QueryPanel() -> impl IntoView {
                 .get(&db.connection)
                 .is_some_and(|target| target.read_only)
         });
-        read_only && state.unlocked.get().as_deref() != Some(db.connection.as_str())
+        read_only && workspace.unlocked.get().as_deref() != Some(db.connection.as_str())
     };
     let unlocked_here = move || {
         let Some(db) = workspace.open.get() else {
             return false;
         };
-        state.unlocked.get().as_deref() == Some(db.connection.as_str())
+        workspace.unlocked.get().as_deref() == Some(db.connection.as_str())
     };
 
     let submit_unlock = move |event: leptos::ev::SubmitEvent| {
@@ -967,7 +964,7 @@ pub fn QueryPanel() -> impl IntoView {
         spawn_local(async move {
             match ipc::unlock_connection(connection.clone(), input.trim().to_owned()).await {
                 Ok(()) => {
-                    state.unlocked.set(Some(connection));
+                    workspace.unlocked.set(Some(connection));
                     state.unlock_open.set(false);
                     state.unlock_name.set(String::new());
                 }

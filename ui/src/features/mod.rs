@@ -3,6 +3,7 @@
 pub mod advisor;
 pub mod assistant;
 pub mod backup;
+pub mod data;
 mod download;
 #[cfg(test)]
 mod fixtures;

@@ -10,6 +10,7 @@ use arka_db_contract::schema::{GraphNodeDto, SchemaGraphDto};
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
+use crate::features::data::DataSheet;
 use crate::features::map::Workspace;
 use crate::features::redis::RedisView;
 use crate::features::schema::export::{default_filename, download, ErdFormat};
@@ -467,11 +468,22 @@ fn graph_view(workspace: Workspace, db: DbRef, graph: SchemaGraphDto) -> impl In
 fn ErdView() -> impl IntoView {
     let workspace = expect_context::<Workspace>();
     let shell = expect_context::<Shell>();
+    // Panel de datos de la tabla seleccionada (F-08). Vive en esta vista para limpiar el
+    // borrador al cambiar de tabla y desaparecer al volver al mapa.
+    let data_open = RwSignal::new(false);
+
+    // Sin tabla seleccionada el panel se cierra; así no reaparece al seleccionar otra tabla.
+    Effect::new(move |_| {
+        if workspace.selected.get().is_none() {
+            data_open.set(false);
+        }
+    });
 
     let escape = window_event_listener(leptos::ev::keydown, move |event| {
-        // Con un diálogo abierto, Escape es suyo.
+        // Con un diálogo o el panel de datos abierto, Escape es suyo.
         let dialog_open = workspace.dialog.with_untracked(Option::is_some)
-            || shell.dialog.with_untracked(Option::is_some);
+            || shell.dialog.with_untracked(Option::is_some)
+            || data_open.with_untracked(|open| *open);
         if event.key() != "Escape" || dialog_open {
             return;
         }
@@ -562,6 +574,19 @@ fn ErdView() -> impl IntoView {
                 </strong>
             </div>
             <div class="er-header__group er-header__group--end">
+            <Show when=move || workspace.selected.get().is_some()>
+                <button
+                    type="button"
+                    class="button"
+                    aria-haspopup="dialog"
+                    aria-expanded=move || data_open.get().to_string()
+                    aria-label="Abrir los datos de la tabla seleccionada"
+                    on:click=move |_| data_open.set(true)
+                >
+                    <span class="er-action__icon" aria-hidden="true">"▦"</span>
+                    <span class="er-action__label">"Datos"</span>
+                </button>
+            </Show>
             <button
                 type="button"
                 class="button"
@@ -657,6 +682,9 @@ fn ErdView() -> impl IntoView {
             })
         }}
         </div>
+        <Show when=move || data_open.get() && workspace.selected.get().is_some()>
+            <DataSheet on_close=Callback::new(move |_| data_open.set(false)) />
+        </Show>
         </div>
     }
 }
