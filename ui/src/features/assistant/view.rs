@@ -9,11 +9,23 @@ use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
 use super::model::{context_usage, segments, Segment};
-use crate::features::map::Workspace;
+use crate::features::map::{QueryPlacement, Workspace};
+use crate::features::resize::{Edge, PanelLimits, PanelResizer};
 use crate::features::settings::{Shell, Tab};
 use crate::ipc;
 
 const RING: f64 = 2.0 * std::f64::consts::PI * 9.0;
+
+const ASSISTANT_LIMITS: PanelLimits = PanelLimits {
+    min_width: 280.0,
+    max_width: 900.0,
+    min_height: 160.0,
+    max_height: 620.0,
+    default_width: 380.0,
+    default_height: 240.0,
+    width_fraction: 0.72,
+    height_fraction: 0.60,
+};
 
 fn copy(text: &str) {
     if let Some(window) = web_sys::window() {
@@ -155,11 +167,26 @@ pub fn AssistantPanel() -> impl IntoView {
         error.set(None);
     };
 
+    // Acoplado abajo (cuando la consulta va arriba) el separador vive en el borde superior;
+    // a la derecha, en el borde izquierdo.
+    let bottom = Memo::new(move |_| {
+        workspace.open.with(Option::is_some)
+            && workspace.query_visible.get()
+            && workspace.query_placement.get() == QueryPlacement::Top
+    });
+
     view! {
         <aside
             class="assistant"
             class:assistant--closed=move || !shell.assistant_open.get()
             aria-label="Asistente IA"
+            style=move || {
+                format!(
+                    "--assistant-width:{:.0}px;--assistant-height:{:.0}px",
+                    workspace.assistant_width.get(),
+                    workspace.assistant_height.get(),
+                )
+            }
             on:keydown=move |event| {
                 if event.key() == "Escape" {
                     event.stop_propagation();
@@ -167,6 +194,20 @@ pub fn AssistantPanel() -> impl IntoView {
                 }
             }
         >
+            <Show when=move || !bottom.get()>
+                <PanelResizer
+                    edge=Signal::derive(|| Edge::Left)
+                    size=workspace.assistant_width
+                    limits=ASSISTANT_LIMITS
+                />
+            </Show>
+            <Show when=move || bottom.get()>
+                <PanelResizer
+                    edge=Signal::derive(|| Edge::Top)
+                    size=workspace.assistant_height
+                    limits=ASSISTANT_LIMITS
+                />
+            </Show>
             <div class="assistant__header">
                 <h2>"Asistente"</h2>
                 <span class="assistant__model">{move || shell.settings.get().ai_model}</span>

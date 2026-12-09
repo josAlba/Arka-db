@@ -935,8 +935,20 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
     };
 
     view! {
-        <div class="wz-backdrop">
-            <div class="wz" role="dialog" aria-modal="true" aria-label="Conexión">{body}</div>
+        <div class="wz-backdrop" on:click=move |_| {
+            if !busy() {
+                close();
+            }
+        }>
+            <div
+                class="wz"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Conexión"
+                on:click=|event| event.stop_propagation()
+            >
+                {body}
+            </div>
         </div>
     }
 }

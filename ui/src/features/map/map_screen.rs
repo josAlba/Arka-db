@@ -69,8 +69,10 @@ pub fn MapScreen() -> impl IntoView {
             .with(|map| map.as_ref().is_some_and(|map| !map.servers.is_empty()))
     });
     let is_open = Memo::new(move |_| workspace.open.with(Option::is_some));
-    let query_top =
-        Memo::new(move |_| is_open.get() && workspace.query_placement.get() == QueryPlacement::Top);
+    let query_open = Memo::new(move |_| is_open.get() && workspace.query_visible.get());
+    let query_top = Memo::new(move |_| {
+        query_open.get() && workspace.query_placement.get() == QueryPlacement::Top
+    });
     let origin = move || {
         let (x, y) = workspace.origin.get();
         format!("--origin:{x:.1}% {y:.1}%")
@@ -135,7 +137,7 @@ pub fn MapScreen() -> impl IntoView {
             <TopBar />
             <div
                 class="main-row"
-                class:main-row--query=move || is_open.get()
+                class:main-row--query=move || query_open.get()
                 class:main-row--query-top=move || query_top.get()
             >
             <main class="stage arka-canvas" style=origin>
@@ -168,8 +170,18 @@ pub fn MapScreen() -> impl IntoView {
                 {move || workspace.error.get().map(|message| view! {
                     <p class="stage__error" role="alert">{message}</p>
                 })}
+                <Show when=move || is_open.get() && !workspace.query_visible.get()>
+                    <button
+                        type="button"
+                        class="query-reopen"
+                        on:click=move |_| workspace.query_visible.set(true)
+                    >
+                        <span aria-hidden="true">"↗"</span>
+                        {move || t("query.show")}
+                    </button>
+                </Show>
             </main>
-            <Show when=move || is_open.get()>
+            <Show when=move || query_open.get()>
                 <QueryPanel />
             </Show>
             <AssistantPanel />

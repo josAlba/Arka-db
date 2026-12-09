@@ -157,6 +157,7 @@ mod tests {
     fn message(sql: &str) -> PreviewQuery {
         PreviewQuery {
             connection: "conn-1".to_owned(),
+            database: None,
             sql: sql.to_owned(),
         }
     }
@@ -229,6 +230,7 @@ mod tests {
         let unknown = pollster::block_on(handler.handle(
             PreviewQuery {
                 connection: "conn-404".to_owned(),
+                database: None,
                 sql: "SELECT 1".to_owned(),
             },
             &Ctx::new(),

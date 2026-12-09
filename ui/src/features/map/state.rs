@@ -99,6 +99,18 @@ pub struct Workspace {
     pub editor_sql: RwSignal<Option<String>>,
     /// Ubicación del panel de consulta (derecha o arriba); no remonta el panel.
     pub query_placement: RwSignal<QueryPlacement>,
+    /// El panel de consulta está visible dentro de la base abierta (F-06).
+    pub query_visible: RwSignal<bool>,
+    /// Ancho del panel de consulta acoplado a la derecha, en píxeles.
+    pub query_width: RwSignal<f64>,
+    /// Alto del panel de consulta acoplado arriba, en píxeles.
+    pub query_height: RwSignal<f64>,
+    /// Ancho del asistente acoplado a la derecha, en píxeles (F-14).
+    pub assistant_width: RwSignal<f64>,
+    /// Alto del asistente acoplado abajo, en píxeles (F-14).
+    pub assistant_height: RwSignal<f64>,
+    /// El grafo ER ocupa toda la ventana (F-04).
+    pub schema_expanded: RwSignal<bool>,
     /// Petición de ejecución desde la paleta; el panel consume el incremento.
     pub run_requested: RwSignal<u64>,
     /// Conexión desbloqueada para escritura en esta sesión (F-01.3). La comparten el editor
@@ -132,6 +144,12 @@ impl Workspace {
             optimize_open: RwSignal::new(false),
             editor_sql: RwSignal::new(None),
             query_placement: RwSignal::new(QueryPlacement::default()),
+            query_visible: RwSignal::new(true),
+            query_width: RwSignal::new(620.0),
+            query_height: RwSignal::new(320.0),
+            assistant_width: RwSignal::new(380.0),
+            assistant_height: RwSignal::new(240.0),
+            schema_expanded: RwSignal::new(false),
             run_requested: RwSignal::new(0),
             unlocked: RwSignal::new(None),
             selected: RwSignal::new(None),
@@ -357,6 +375,8 @@ impl Workspace {
         if self.engine_of(&db.connection) != Some(EngineKindDto::Redis) {
             self.load_graph(db.clone());
         }
+        // Entrar en una base vuelve a mostrar la consulta aunque se hubiera ocultado.
+        self.query_visible.set(true);
         if self.open.get_untracked().as_ref() != Some(&db) {
             self.selected.set(None);
             self.open.set(Some(db));
@@ -366,6 +386,7 @@ impl Workspace {
     pub fn leave(self) {
         self.selected.set(None);
         self.open.set(None);
+        self.schema_expanded.set(false);
     }
 
     /// Abre el formulario completo de edición para una conexión guardada.

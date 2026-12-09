@@ -178,6 +178,9 @@ pub struct QueryConfirmationDto {
 #[serde(rename_all = "camelCase")]
 pub struct ExecuteQuery {
     pub connection: String,
+    /// Base de datos del espacio de trabajo. Si falta, se usa la del perfil.
+    #[serde(default)]
+    pub database: Option<String>,
     pub sql: String,
     #[serde(default)]
     pub max_rows: Option<u32>,
@@ -202,6 +205,9 @@ impl CommandMessage for ExecuteQuery {}
 #[serde(rename_all = "camelCase")]
 pub struct PreviewQuery {
     pub connection: String,
+    /// Base de datos del espacio de trabajo; no cambia el riesgo, pero forma parte del contexto.
+    #[serde(default)]
+    pub database: Option<String>,
     pub sql: String,
 }
 

@@ -246,6 +246,7 @@ fn row_view(workspace: Workspace, row: Row) -> impl IntoView {
     };
     let connection_name = row.label.clone();
     let favorite = row.favorite;
+    let size_percent = row.size_percent;
     let engine = row.look.as_ref().map(|(kind, _, _)| *kind);
     view! {
         <div
@@ -300,7 +301,17 @@ fn row_view(workspace: Workspace, row: Row) -> impl IntoView {
                     </span>
                 })}
                 <span class="tree-row__detail">{row.detail}</span>
-                {row.size.map(|size| view! { <span class="tree-row__size">{size}</span> })}
+                {row.size.map(|size| {
+                    let fill = size_percent
+                        .map(|percent| format!("--size-fill:{percent}%"))
+                        .unwrap_or_default();
+                    let title = size_percent
+                        .map(|percent| format!("{size} · {percent} % del mayor de la carpeta"))
+                        .unwrap_or_else(|| size.clone());
+                    view! {
+                        <span class="tree-row__size" style=fill title=title>{size}</span>
+                    }
+                })}
             </button>
             {connection.map(|id| connection_actions(workspace, id, connection_name, favorite, engine))}
         </div>

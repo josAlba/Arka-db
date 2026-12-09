@@ -15,6 +15,7 @@ pub mod map;
 pub mod onboarding;
 pub mod query;
 pub mod redis;
+pub mod resize;
 pub mod schema;
 pub mod settings;
 pub mod topbar;

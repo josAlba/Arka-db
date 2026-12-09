@@ -132,6 +132,8 @@ datos, para saber qué está bien, qué está consultando y qué necesita atenci
 - Búsqueda, filtros (motor, entorno, estado, grupo, favoritos) y acción rápida «Conectar / Consultar».
 - Seleccionar un servidor en la columna lo enfoca en el mapa y abre su inspector.
 - La columna y el mapa comparten selección; nunca se desincronizan.
+- El tamaño de cada tabla se muestra como texto y como **barra proporcional** al mayor de su carpeta
+  (Tablas/Vistas de la base), con el porcentaje en el tooltip; sin tamaño conocido no hay barra.
 
 ### F-03.3 Disposición y agrupación
 - Modos de disposición: **rejilla** (por defecto), **constelación** (fuerza sin aristas), **radial** (grupos en
@@ -147,6 +149,8 @@ datos, para saber qué está bien, qué está consultando y qué necesita atenci
 - `querying` usa el acento vivo y un flujo de partículas **dentro de la tarjeta** (no en una línea).
 - `slow` muestra una insignia ámbar que late despacio; `error` una insignia ✕ roja con una sacudida única;
   `offline` atenúa la tarjeta y muestra ⦸; `read-only` un candado ámbar; `prod` una insignia roja «PROD».
+- Los avisos de conexiones con error se pueden **marcar como leídos** (uno a uno o todos); la insignia cuenta solo
+  los no leídos. Si el error cambia, el aviso vuelve; al recuperarse la conexión desaparece.
 - Con movimiento reducido no hay partículas ni latidos; el estado sigue con icono, texto y patrón.
 
 ### F-03.5 Zoom semántico y niveles de detalle
@@ -218,6 +222,8 @@ sin leer DDL.
     inspector muestra su nombre; las relacionadas llevan «Relacionada»; las demás «Sin relación con la selección».
 - Si la tabla no tiene relaciones, se muestra igualmente en naranja y el inspector indica «Sin relaciones».
 - Doble clic abre la tabla; `Enter` abre el detalle; `Esc` limpia la selección.
+- **Ampliar**: el ERD se puede ver a pantalla completa conservando zoom, cámara y selección; se cierra con el mismo
+  botón, con «Reducir» o con `Esc`. Mientras está ampliado oculta el resto del espacio de trabajo sin perder estado.
 
 ### F-04.2 Layouts
 - **Jerárquico** (ELK layered, por defecto), **fuerza**, **radial**, **rejilla** y **manual**.
@@ -330,6 +336,9 @@ y sin errores de nombres.
 - **Ubicación de la consulta**: botón para acoplar el panel a la **derecha** (por defecto), **arriba** o abrirlo en una
   **ventana independiente**. La ventana conserva conexión, base, SQL y resultados, usa el mismo bus y se enfoca si ya
   existe; al cerrarla no se pierde la sesión.
+- **Panel ocultable y redimensionable**: se cierra desde su cabecera sin abandonar la base y se reabre desde el
+  lienzo; un separador ajusta ancho (derecha) o alto (arriba), con doble clic para restablecer y teclado accesible.
+  El tamaño se recuerda durante la sesión.
 - Pestañas por conexión; varias consultas por pestaña; selección para ejecutar solo un fragmento.
 - Restauración de borradores por pestaña; indicador de cambios sin guardar.
 - Números de línea, plegado, búsqueda y formato por dialecto (evolutivo).
@@ -371,6 +380,8 @@ Escenario: Autocompletar una columna
   ámbito (`Selección` / `Consulta completa`). Una selección solo de espacios se ignora y se ejecuta todo.
 - La selección se recorta por offsets UTF-16 del DOM, no por bytes; acentos y emojis no rompen el fragmento.
 - La selección se ejecuta como una consulta normal: mismas guardias de solo lectura, destructivos y cancelación.
+- La ejecución usa la **base abierta en el espacio de trabajo**, no solo la del perfil. Si no hay base seleccionada ni
+  por defecto, el error lo explica antes de enviar el SQL; cambiar de base cambia el destino de la siguiente consulta.
 - Múltiples sentencias separadas por `;`, ejecutadas en orden; parar en el primer error (configurable).
 - `EXPLAIN` y `EXPLAIN ANALYZE` desde el editor, con confirmación si `ANALYZE` ejecuta la consulta.
 - Transacción explícita (`BEGIN`/`COMMIT`/`ROLLBACK`) visible en la barra de estado.
@@ -686,6 +697,7 @@ datos con red de seguridad.
 - Clave propia en el llavero; proveedores OpenRouter, Anthropic, OpenAI y Ollama local.
 - Redacción de secretos/PII antes de enviar; consentimiento explícito por primera vez.
 - Detalle en [11](11-asistente-ia.md).
+- Panel lateral redimensionable (arrastre o teclado) y ocultable; el tamaño se recuerda durante la sesión.
 
 ---
 

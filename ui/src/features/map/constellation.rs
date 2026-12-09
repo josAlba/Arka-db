@@ -187,7 +187,24 @@ fn cluster(
     let primary = server
         .databases
         .first()
-        .map(|database| database.name.clone());
+        .map(|database| database.name.clone())
+        .or_else(|| {
+            // Si el snapshot del mapa falló pero el catálogo ya está cargado, la tarjeta
+            // sigue pudiendo abrir su primera base.
+            workspace.catalogs.with_untracked(|catalogs| {
+                catalogs.get(&connection).and_then(|snapshot| {
+                    snapshot
+                        .databases
+                        .first()
+                        .map(|database| database.name.clone())
+                })
+            })
+        });
+    let has_primary = primary.is_some();
+    let open_label = format!("Abrir {label}");
+    let title_primary = primary.clone();
+    let title_connection = connection.clone();
+    let core_primary = primary;
     let level = server.latency_ms.filter(|_| online).map_or(0, signal_level);
     let latency = server
         .latency_ms
@@ -208,7 +225,17 @@ fn cluster(
         >
             <header class="cluster__header">
                 <span class="cluster__dot" aria-hidden="true"></span>
-                <div class="cluster__title">
+                <button
+                    type="button"
+                    class="cluster__title cluster__title--button"
+                    disabled=!has_primary
+                    aria-label=open_label
+                    on:click=move |event| {
+                        if let Some(database) = &title_primary {
+                            enter(workspace, &title_connection, database, &event);
+                        }
+                    }
+                >
                     <strong>
                         {match icon {
                             Some(custom) => view! {
@@ -237,7 +264,7 @@ fn cluster(
                         {format!("{engine_name} · {environment_label} · {status}")}
                     </span>
                     {read_only.then(|| view! { <span class="cluster__lock">"🔒 Solo lectura"</span> })}
-                </div>
+                </button>
                 <div class="cluster__signal" title="Latencia">
                     <span class="cluster__bars" aria-hidden="true">
                         {(1..=5)
@@ -259,6 +286,15 @@ fn cluster(
                 </button>
             </header>
             {server.last_error.map(|message| view! { <p class="cluster__error">{message}</p> })}
+            {(!online && !has_primary).then(|| view! {
+                <button
+                    type="button"
+                    class="cluster__retry"
+                    on:click=move |_| workspace.refresh()
+                >
+                    "Reintentar"
+                </button>
+            })}
             <div class="cluster__body">
                 <div class="cluster__chips">
                     {move || {
@@ -285,7 +321,7 @@ fn cluster(
                     tabindex="-1"
                     aria-hidden="true"
                     on:click=move |event| {
-                        if let Some(database) = &primary {
+                        if let Some(database) = &core_primary {
                             enter(workspace, &connection, database, &event);
                         }
                     }
