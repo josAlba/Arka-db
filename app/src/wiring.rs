@@ -65,7 +65,7 @@ use arka_db_core::schema::application::ReadSchemaGraphHandler;
 use arka_db_core::shared::{AppResult, Bus, Clock, IdGenerator};
 use arka_db_core::system::{PingHandler, PingQuery};
 use arka_db_engines::{
-    BackupSettings, CatalogReaderRouter, DumpRouter, HealthRouter, KeyValueRouter,
+    BackupSettings, CatalogReaderRouter, DumpRouter, HealthRouter, KeyValueRouter, MapCatalogCache,
     QueryExecutorRouter, RestoreRouter, StaticDriverRegistry,
 };
 use arka_db_infra::{
@@ -99,8 +99,9 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
     let repository: Arc<dyn ConnectionRepository> = profile_store.clone();
     let connections_reader: Arc<dyn ConnectionsReader> = profile_store.clone();
     let connections_writer: Arc<dyn ConnectionWriter> = profile_store.clone();
-    let catalog_reader: Arc<dyn CatalogReader> =
-        Arc::new(CatalogReaderRouter::new(Arc::clone(&clock)));
+    let catalog_router = Arc::new(CatalogReaderRouter::new(Arc::clone(&clock)));
+    // Una sola caché de catálogo: el mapa la usa en lote y leer/refrescar invalida su entrada.
+    let catalog_reader: Arc<dyn CatalogReader> = Arc::new(MapCatalogCache::new(catalog_router));
     let query_executor: Arc<dyn QueryExecutor> = Arc::new(QueryExecutorRouter::new());
     let keyvalue_router = Arc::new(KeyValueRouter::new());
     let keyvalue_reader: Arc<dyn KeyValueReader> = keyvalue_router.clone();
