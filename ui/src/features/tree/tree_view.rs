@@ -213,6 +213,7 @@ fn row_view(workspace: Workspace, row: Row) -> impl IntoView {
         RowKind::Database(db) => Some(db.clone()),
         _ => None,
     };
+    let loading_db = selected_table.as_ref().map(|table| table.db.clone());
     let is_selected = move || {
         selected_table
             .as_ref()
@@ -295,6 +296,14 @@ fn row_view(workspace: Workspace, row: Row) -> impl IntoView {
                     .into_any(),
                 }}
                 <span class="tree-row__label">{row.label}</span>
+                {move || {
+                    loading_db
+                        .as_ref()
+                        .is_some_and(|db| workspace.is_graph_loading(db))
+                        .then(|| view! {
+                            <span class="tree-row__spinner" role="status" aria-label="Cargando esquema"></span>
+                        })
+                }}
                 {row.read_only.then(|| view! {
                     <span class="tree-row__lock" title=move || t("sidebar.read_only")>
                         "🔒 " {move || t("sidebar.read_only")}

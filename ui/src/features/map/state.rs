@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use arka_db_contract::catalog::CatalogSnapshotDto;
 use arka_db_contract::connection::{ConnectionSummaryDto, EngineKindDto, EnvironmentDto};
-use arka_db_contract::map::ServerMapDto;
+use arka_db_contract::map::{ServerMapDto, ServerNodeDto, ServerStatusDto};
 use arka_db_contract::schema::SchemaGraphDto;
 use leptos::prelude::*;
 
@@ -111,6 +111,8 @@ pub struct Workspace {
     pub assistant_height: RwSignal<f64>,
     /// El grafo ER ocupa toda la ventana (F-04).
     pub schema_expanded: RwSignal<bool>,
+    /// Alto del panel de Salud acoplado abajo (F-15).
+    pub health_height: RwSignal<f64>,
     /// Petición de ejecución desde la paleta; el panel consume el incremento.
     pub run_requested: RwSignal<u64>,
     /// Conexión desbloqueada para escritura en esta sesión (F-01.3). La comparten el editor
@@ -122,7 +124,7 @@ pub struct Workspace {
     /// `true` cuando la primera carga de conexiones y mapa ha terminado (o no aplica).
     pub loaded: RwSignal<bool>,
     loading: StoredValue<HashSet<String>>,
-    graph_loading: StoredValue<HashSet<DbRef>>,
+    graph_loading: RwSignal<HashSet<DbRef>>,
 }
 
 impl Workspace {
@@ -150,13 +152,14 @@ impl Workspace {
             assistant_width: RwSignal::new(380.0),
             assistant_height: RwSignal::new(240.0),
             schema_expanded: RwSignal::new(false),
+            health_height: RwSignal::new(420.0),
             run_requested: RwSignal::new(0),
             unlocked: RwSignal::new(None),
             selected: RwSignal::new(None),
             origin: RwSignal::new((50.0, 50.0)),
             loaded: RwSignal::new(false),
             loading: StoredValue::new(HashSet::new()),
-            graph_loading: StoredValue::new(HashSet::new()),
+            graph_loading: RwSignal::new(HashSet::new()),
         }
     }
 
@@ -164,6 +167,45 @@ impl Workspace {
     /// su visibilidad, así que scroll, expansión y selección se conservan.
     pub fn toggle_sidebar(self) {
         self.sidebar_open.update(|open| *open = !*open);
+    }
+
+    /// Inserta de inmediato una conexión recién creada mientras llega el mapa real (F-03).
+    pub fn add_pending_connection(
+        self,
+        id: String,
+        name: String,
+        engine: EngineKindDto,
+        environment: EnvironmentDto,
+    ) {
+        let summary = self
+            .targets
+            .with_untracked(|targets| targets.get(&id).cloned());
+        let group = model::grouping(summary.as_ref(), environment).key;
+        self.expanded.update(|expanded| {
+            expanded.insert(group);
+        });
+
+        let node = ServerNodeDto {
+            id: id.clone(),
+            name,
+            engine,
+            environment,
+            status: ServerStatusDto::Offline,
+            read_only: environment == EnvironmentDto::Prod,
+            latency_ms: None,
+            databases: Vec::new(),
+            last_error: Some("Leyendo catálogo…".to_owned()),
+        };
+        self.map.update(|map| {
+            let map = map.get_or_insert_with(|| ServerMapDto {
+                servers: Vec::new(),
+                generated_at_unix_ms: js_sys::Date::now() as i64,
+            });
+            match map.servers.iter().position(|server| server.id == id) {
+                Some(index) => map.servers[index] = node,
+                None => map.servers.push(node),
+            }
+        });
     }
 
     pub fn refresh(self) {
@@ -225,7 +267,7 @@ impl Workspace {
         let cached = self
             .graphs
             .with_untracked(|graphs| graphs.contains_key(&db));
-        if cached || self.graph_loading.with_value(|set| set.contains(&db)) {
+        if cached || self.graph_loading.with_untracked(|set| set.contains(&db)) {
             return;
         }
         self.fetch_graph(db, false);
@@ -233,7 +275,7 @@ impl Workspace {
 
     /// Fuerza una lectura nueva del grafo (reintento o DDL) sin duplicar peticiones en vuelo.
     pub fn refresh_graph(self, db: DbRef) {
-        if self.graph_loading.with_value(|set| set.contains(&db)) {
+        if self.graph_loading.with_untracked(|set| set.contains(&db)) {
             return;
         }
         self.fetch_graph(db, true);
@@ -247,7 +289,7 @@ impl Workspace {
         {
             return;
         }
-        self.graph_loading.update_value(|set| {
+        self.graph_loading.update(|set| {
             set.insert(db.clone());
         });
         let previous_error = self
@@ -281,10 +323,15 @@ impl Workspace {
                     self.error.set(Some(message));
                 }
             }
-            self.graph_loading.update_value(|set| {
+            self.graph_loading.update(|set| {
                 set.remove(&requested);
             });
         });
+    }
+
+    /// `true` mientras se calcula el grafo de esta base. Reactivo para pintar el indicador.
+    pub fn is_graph_loading(&self, db: &DbRef) -> bool {
+        self.graph_loading.with(|set| set.contains(db))
     }
 
     /// `true` mientras hay una introspección en curso para esta conexión.

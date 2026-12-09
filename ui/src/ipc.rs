@@ -514,9 +514,11 @@ fn command<M: Message + serde::Serialize>(message: &M) -> Result<DispatchRequest
     Ok(DispatchRequest::new(M::KIND, M::TYPE, payload))
 }
 
-pub async fn create_connection(draft: ConnectionDraft) -> Result<(), IpcError> {
+pub async fn create_connection(draft: ConnectionDraft) -> Result<String, IpcError> {
     let request = command(&CreateConnection(draft))?;
-    invoke::<MutationId>("dispatch", &request).await.map(|_| ())
+    invoke::<MutationId>("dispatch", &request)
+        .await
+        .map(|id| id.as_str().to_owned())
 }
 
 pub async fn test_connection(draft: ConnectionDraft) -> Result<ConnectionTestDto, IpcError> {

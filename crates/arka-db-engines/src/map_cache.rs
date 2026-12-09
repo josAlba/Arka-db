@@ -12,8 +12,8 @@
 //! - La clave es `connection id + location`. Editar el destino o el fichero de una conexión cambia
 //!   la clave; borrar una conexión deja de consultarla. Un cambio de usuario, TLS o túnel SSH no
 //!   altera la clave y puede tardar como máximo el TTL en reflejarse.
-//! - `snapshot()` (leer/refrescar catálogo) invalida la entrada de ese perfil antes de consultar
-//!   al motor, de modo que un refresco explícito no devuelve datos del mapa.
+//! - `snapshot()` (leer/refrescar catálogo) guarda el resultado correcto en la caché para que
+//!   el mapa lo reutilice dentro del TTL; un refresco explícito sigue yendo al motor.
 //! - El TTL es corto (15 s) y acota cualquier otro cambio que no se pueda invalidar de forma
 //!   fiable. No se cachean errores.
 
@@ -82,9 +82,19 @@ impl CatalogReader for MapCatalogCache {
         profile: &ConnectionProfile,
         secrets: &ConnectionSecrets,
     ) -> AppResult<CatalogSnapshot> {
-        // Leer o refrescar catálogo manda: el mapa debe ver el catálogo recién leído.
-        self.invalidate(profile);
-        self.inner.snapshot(profile, secrets).await
+        // Un catálogo recién leído también sirve al mapa: se guarda en la caché con su TTL en
+        // lugar de descartarse, para que el mapa no vuelva a introspeccionar y agote el timeout.
+        let result = self.inner.snapshot(profile, secrets).await;
+        if let Ok(snapshot) = &result {
+            self.lock().insert(
+                cache_key(profile),
+                CacheEntry {
+                    snapshot: snapshot.clone(),
+                    stored_at: Instant::now(),
+                },
+            );
+        }
+        result
     }
 
     async fn snapshots(
@@ -266,7 +276,7 @@ mod tests {
     }
 
     #[test]
-    fn f_03_7_map_cache_is_invalidated_by_a_catalog_read() {
+    fn f_03_7_map_cache_reuses_a_catalog_read() {
         let reader = Arc::new(CountingReader::new());
         let cache = MapCatalogCache::new(reader.clone());
         let profile = profile("Tienda", "/tmp/shop.db");
@@ -287,8 +297,8 @@ mod tests {
 
         assert_eq!(
             reader.calls(),
-            3,
-            "leer catálogo invalida la entrada y el mapa vuelve a introspeccionar"
+            2,
+            "el catálogo recién leído alimenta el mapa dentro del TTL"
         );
     }
 

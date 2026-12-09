@@ -104,6 +104,7 @@ pub fn TopBar() -> impl IntoView {
     });
     // Avisos leídos durante la sesión. La clave incluye el error: si cambia, vuelve a sonar.
     let read = RwSignal::new(HashSet::<String>::new());
+    let detail = RwSignal::new(None::<model::Notice>);
     let unread_notices = Memo::new(move |_| model::unread(&notices.get(), &read.get()));
     Effect::new(move |_| {
         let active: HashSet<String> = notices.get().iter().map(model::notice_key).collect();
@@ -122,6 +123,9 @@ pub fn TopBar() -> impl IntoView {
     };
     let toggle = move |target: Menu| {
         menu.update(|menu| *menu = (*menu != Some(target)).then_some(target));
+        if target == Menu::Notices {
+            detail.set(None);
+        }
     };
     let open_settings = move |tab: Tab| {
         menu.set(None);
@@ -319,6 +323,61 @@ pub fn TopBar() -> impl IntoView {
                         </Show>
                     </div>
                     {move || {
+                        if let Some(notice) = detail.get() {
+                            let id = notice.connection.clone();
+                            let open_id = id.clone();
+                            let mark_key = model::notice_key(&notice);
+                            let open_key = mark_key.clone();
+                            return view! {
+                                <div class="notice-detail">
+                                    <button
+                                        type="button"
+                                        class="popover__back"
+                                        on:click=move |_| detail.set(None)
+                                    >
+                                        "← Avisos"
+                                    </button>
+                                    <h3>{notice.title.clone()}</h3>
+                                    <p>{notice.detail.clone()}</p>
+                                    <div class="notice-detail__actions">
+                                        <button
+                                            type="button"
+                                            class="button button--primary"
+                                            on:click=move |_| {
+                                                read.update(|read| {
+                                                    read.insert(open_key.clone());
+                                                });
+                                                detail.set(None);
+                                                menu.set(None);
+                                                open_hit(workspace, Target::Connection(open_id.clone()));
+                                            }
+                                        >
+                                            "Abrir conexión"
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="button"
+                                            on:click=move |_| workspace.refresh()
+                                        >
+                                            "Reintentar"
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="button button--ghost"
+                                            on:click=move |_| {
+                                                read.update(|read| {
+                                                    read.insert(mark_key.clone());
+                                                });
+                                                detail.set(None);
+                                            }
+                                        >
+                                            "Marcar leído"
+                                        </button>
+                                    </div>
+                                </div>
+                            }
+                            .into_any();
+                        }
                         let list = unread_notices.get();
                         if list.is_empty() {
                             let text = if notices.with(Vec::is_empty) {
@@ -330,19 +389,12 @@ pub fn TopBar() -> impl IntoView {
                         }
                         list.into_iter()
                             .map(|notice| {
-                                let id = notice.connection.clone();
-                                let key = model::notice_key(&notice);
+                                let shown = notice.clone();
                                 view! {
                                     <button
                                         type="button"
                                         class="popover__item popover__item--notice"
-                                        on:click=move |_| {
-                                            menu.set(None);
-                                            read.update(|read| {
-                                                read.insert(key.clone());
-                                            });
-                                            open_hit(workspace, Target::Connection(id.clone()));
-                                        }
+                                        on:click=move |_| detail.set(Some(shown.clone()))
                                     >
                                         <span class="popover__label">{notice.title}</span>
                                         <span class="popover__detail">{notice.detail}</span>

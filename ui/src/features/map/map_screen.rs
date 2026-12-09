@@ -12,12 +12,24 @@ use crate::features::history::HistoryDialog;
 use crate::features::map::{Dialog, QueryPlacement, Workspace};
 use crate::features::onboarding::Onboarding;
 use crate::features::query::QueryPanel;
+use crate::features::resize::{Edge, PanelLimits, PanelResizer};
 use crate::features::schema::SchemaView;
 use crate::features::settings::{SettingsDialog, Shell};
 use crate::features::topbar::{CommandPalette, TopBar};
 use crate::features::tree::TreeView;
 use crate::features::wizard::ConnectionDialog;
 use crate::i18n::t;
+
+const HEALTH_LIMITS: PanelLimits = PanelLimits {
+    min_width: 640.0,
+    max_width: 1_400.0,
+    min_height: 240.0,
+    max_height: 760.0,
+    default_width: 980.0,
+    default_height: 420.0,
+    width_fraction: 0.9,
+    height_fraction: 0.7,
+};
 
 /// `true` cuando la columna izquierda se superpone como overlay (<= 900 px).
 fn narrow_viewport() -> bool {
@@ -185,6 +197,19 @@ pub fn MapScreen() -> impl IntoView {
                 <QueryPanel />
             </Show>
             <AssistantPanel />
+            <Show when=move || workspace.health_open.get()>
+                <div
+                    class="health-dock"
+                    style=move || format!("--health-height:{:.0}px", workspace.health_height.get())
+                >
+                    <PanelResizer
+                        edge=Signal::derive(|| Edge::Top)
+                        size=workspace.health_height
+                        limits=HEALTH_LIMITS
+                    />
+                    <HealthDialog />
+                </div>
+            </Show>
             </div>
             </div>
             <Show when=move || settings_open.get()>
@@ -192,9 +217,6 @@ pub fn MapScreen() -> impl IntoView {
             </Show>
             <Show when=move || shell.onboarding_open.get()>
                 <Onboarding />
-            </Show>
-            <Show when=move || workspace.health_open.get()>
-                <HealthDialog />
             </Show>
             <Show when=move || workspace.history_open.get()>
                 <HistoryDialog />
