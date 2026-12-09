@@ -296,6 +296,15 @@ fn es(key: &'static str) -> &'static str {
         "query.unlock" => "Desbloquear",
         "query.unlock_prompt" => "Escribe el nombre exacto de «{name}» para habilitar escrituras en esta sesión.",
         "query.unlocked" => "Escritura desbloqueada solo en esta sesión",
+        "query.placement.group" => "Ubicación del panel de consulta",
+        "query.placement.right" => "Acoplar a la derecha",
+        "query.placement.top" => "Acoplar arriba",
+        "query.placement.window" => "Abrir en ventana",
+        "detached.missing" => "La ventana de consulta necesita una conexión y una base de datos.",
+        "detached.unknown_connection" => "La conexión «{name}» no existe o ya no está disponible.",
+        "detached.unknown_database" => "La base de datos «{name}» no existe en esta conexión.",
+        "detached.browser" => "Las ventanas de consulta solo funcionan dentro de la app Tauri.",
+        "detached.close" => "Cerrar ventana",
 
         _ => key,
     }
@@ -507,6 +516,15 @@ fn en(key: &'static str) -> Option<&'static str> {
         "query.unlock" => "Unlock",
         "query.unlock_prompt" => "Type the exact name of \"{name}\" to enable writing in this session.",
         "query.unlocked" => "Writing unlocked for this session only",
+        "query.placement.group" => "Query panel placement",
+        "query.placement.right" => "Dock to the right",
+        "query.placement.top" => "Dock to the top",
+        "query.placement.window" => "Open in a window",
+        "detached.missing" => "The query window needs a connection and a database.",
+        "detached.unknown_connection" => "The connection \"{name}\" does not exist or is no longer available.",
+        "detached.unknown_database" => "The database \"{name}\" does not exist on this connection.",
+        "detached.browser" => "Query windows only work inside the Tauri app.",
+        "detached.close" => "Close window",
 
         _ => return None,
     })

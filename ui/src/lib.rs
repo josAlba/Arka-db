@@ -8,6 +8,7 @@ use leptos::prelude::*;
 
 mod app;
 pub mod brand;
+mod detached;
 pub mod features;
 pub mod i18n;
 pub mod ipc;

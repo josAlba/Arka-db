@@ -9,7 +9,7 @@ use crate::features::assistant::AssistantPanel;
 use crate::features::backup::BackupDialog;
 use crate::features::health::HealthDialog;
 use crate::features::history::HistoryDialog;
-use crate::features::map::{Dialog, Workspace};
+use crate::features::map::{Dialog, QueryPlacement, Workspace};
 use crate::features::query::QueryPanel;
 use crate::features::schema::SchemaView;
 use crate::features::settings::{SettingsDialog, Shell};
@@ -46,6 +46,8 @@ pub fn MapScreen() -> impl IntoView {
             .with(|map| map.as_ref().is_some_and(|map| !map.servers.is_empty()))
     });
     let is_open = Memo::new(move |_| workspace.open.with(Option::is_some));
+    let query_top =
+        Memo::new(move |_| is_open.get() && workspace.query_placement.get() == QueryPlacement::Top);
     let origin = move || {
         let (x, y) = workspace.origin.get();
         format!("--origin:{x:.1}% {y:.1}%")
@@ -100,7 +102,11 @@ pub fn MapScreen() -> impl IntoView {
 
             <div class="main-column">
             <TopBar />
-            <div class="main-row" class:main-row--query=move || is_open.get()>
+            <div
+                class="main-row"
+                class:main-row--query=move || is_open.get()
+                class:main-row--query-top=move || query_top.get()
+            >
             <main class="stage arka-canvas" style=origin>
                 <div
                     class="stage__layer stage__map"
