@@ -45,6 +45,8 @@ pub struct Row {
     pub label: String,
     pub detail: String,
     pub size: Option<String>,
+    /// Porcentaje 0..=100 frente a la tabla mayor de su carpeta (F-03.2).
+    pub size_percent: Option<u8>,
     pub expandable: bool,
     pub expanded: bool,
     pub production: bool,
@@ -163,6 +165,18 @@ pub fn format_size(bytes: u64) -> String {
     }
 }
 
+/// Porcentaje 0..=100 que ocupa una tabla frente a la mayor de su carpeta. Las tablas con
+/// tamaño conocido pero diminuto conservan al menos un 1 % para que la barra sea visible.
+pub fn size_percent(size: Option<u64>, largest: u64) -> Option<u8> {
+    let size = size?;
+    if largest == 0 {
+        return None;
+    }
+    let ratio = (size as f64 / largest as f64).clamp(0.0, 1.0);
+    let percent = (ratio * 100.0).round() as u8;
+    Some(if size == 0 { 0 } else { percent.max(1) })
+}
+
 struct Builder<'a> {
     expanded: &'a HashSet<String>,
     filter: String,
@@ -196,6 +210,7 @@ impl Builder<'_> {
             label: label.into(),
             detail: detail.into(),
             size: None,
+            size_percent: None,
             expandable,
             expanded,
             production,
@@ -213,7 +228,14 @@ impl Builder<'_> {
         }
     }
 
-    fn table(&mut self, reference: TableRef, table: &TableDto, label: String, production: bool) {
+    fn table(
+        &mut self,
+        reference: TableRef,
+        table: &TableDto,
+        label: String,
+        production: bool,
+        largest: u64,
+    ) {
         if !self.filter.is_empty() && !self.matches(&table.name) {
             return;
         }
@@ -222,8 +244,11 @@ impl Builder<'_> {
             TableKindDto::View => RowKind::View(reference.clone()),
         };
         let open = self.push(table_key(&reference), 5, kind, label, "", true, production);
-        if let (Some(size), Some(row)) = (table.size_bytes, self.rows.last_mut()) {
-            row.size = Some(format_size(size));
+        if let Some(size) = table.size_bytes {
+            if let Some(row) = self.rows.last_mut() {
+                row.size = Some(format_size(size));
+                row.size_percent = size_percent(Some(size), largest);
+            }
         }
         if open {
             for column in &table.columns {
@@ -286,6 +311,11 @@ impl Builder<'_> {
                     let folder_start = self.rows.len();
                     let id = key(&[folder, &server.id, &database.name]);
                     let count = tables.len().to_string();
+                    let largest = tables
+                        .iter()
+                        .filter_map(|(_, table)| table.size_bytes)
+                        .max()
+                        .unwrap_or(0);
                     if self.push(id, 4, RowKind::Folder, title, count, true, production) {
                         for (schema, table) in tables {
                             let label = if database.schemas.len() > 1 {
@@ -298,7 +328,7 @@ impl Builder<'_> {
                                 schema: schema.name.clone(),
                                 table: table.name.clone(),
                             };
-                            self.table(reference, table, label, production);
+                            self.table(reference, table, label, production, largest);
                         }
                     }
                     self.prune(folder_start, title);
@@ -581,6 +611,16 @@ mod tests {
         assert_eq!(format_size(16 * 1024), "16K");
         assert_eq!(format_size(1_782_579), "1,7M");
         assert_eq!(format_size(900), "900B");
+    }
+
+    #[test]
+    fn f_03_2_size_bar_is_relative_to_the_largest_table() {
+        assert_eq!(size_percent(Some(1_000), 1_000), Some(100));
+        assert_eq!(size_percent(Some(500), 1_000), Some(50));
+        assert_eq!(size_percent(Some(1), 1_000), Some(1));
+        assert_eq!(size_percent(Some(0), 1_000), Some(0));
+        assert_eq!(size_percent(None, 1_000), None);
+        assert_eq!(size_percent(Some(10), 0), None);
     }
 
     fn connection(

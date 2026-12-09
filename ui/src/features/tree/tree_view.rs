@@ -7,7 +7,8 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::features::backup::supports_backup;
-use crate::features::icons::ConnectionIcon;
+use crate::features::icons::{identity, ConnectionIcon};
+use crate::features::logos::{self, Logo};
 use crate::features::map::{Dialog, Workspace};
 use crate::features::tree::model::{self, Row, RowKind};
 use crate::i18n::{t, tf};
@@ -212,6 +213,7 @@ fn row_view(workspace: Workspace, row: Row) -> impl IntoView {
         RowKind::Database(db) => Some(db.clone()),
         _ => None,
     };
+    let loading_db = selected_table.as_ref().map(|table| table.db.clone());
     let is_selected = move || {
         selected_table
             .as_ref()
@@ -245,6 +247,7 @@ fn row_view(workspace: Workspace, row: Row) -> impl IntoView {
     };
     let connection_name = row.label.clone();
     let favorite = row.favorite;
+    let size_percent = row.size_percent;
     let engine = row.look.as_ref().map(|(kind, _, _)| *kind);
     view! {
         <div
@@ -270,23 +273,54 @@ fn row_view(workspace: Workspace, row: Row) -> impl IntoView {
             </button>
             <button type="button" class="tree-row__main" on:click=activate title=title>
                 {match row.look {
-                    Some((kind, custom, color)) => view! {
-                        <ConnectionIcon engine_kind=kind icon=custom color=color size=15 />
+                    Some((kind, custom, color)) => {
+                        // El logo oficial solo sustituye al monograma; el icono elegido manda.
+                        match custom.is_none().then(|| logos::engine_logo(kind)).flatten() {
+                            Some(svg) => view! {
+                                <Logo
+                                    svg=Some(svg)
+                                    size=16
+                                    color=identity(kind, color.as_deref())
+                                />
+                            }
+                            .into_any(),
+                            None => view! {
+                                <ConnectionIcon engine_kind=kind icon=custom color=color size=15 />
+                            }
+                            .into_any(),
+                        }
                     }
-                    .into_any(),
                     None => view! {
                         <span class=format!("tree-icon tree-icon--{}", icon(&row.kind)) aria-hidden="true"></span>
                     }
                     .into_any(),
                 }}
                 <span class="tree-row__label">{row.label}</span>
+                {move || {
+                    loading_db
+                        .as_ref()
+                        .is_some_and(|db| workspace.is_graph_loading(db))
+                        .then(|| view! {
+                            <span class="tree-row__spinner" role="status" aria-label="Cargando esquema"></span>
+                        })
+                }}
                 {row.read_only.then(|| view! {
                     <span class="tree-row__lock" title=move || t("sidebar.read_only")>
                         "🔒 " {move || t("sidebar.read_only")}
                     </span>
                 })}
                 <span class="tree-row__detail">{row.detail}</span>
-                {row.size.map(|size| view! { <span class="tree-row__size">{size}</span> })}
+                {row.size.map(|size| {
+                    let fill = size_percent
+                        .map(|percent| format!("--size-fill:{percent}%"))
+                        .unwrap_or_default();
+                    let title = size_percent
+                        .map(|percent| format!("{size} · {percent} % del mayor de la carpeta"))
+                        .unwrap_or_else(|| size.clone());
+                    view! {
+                        <span class="tree-row__size" style=fill title=title>{size}</span>
+                    }
+                })}
             </button>
             {connection.map(|id| connection_actions(workspace, id, connection_name, favorite, engine))}
         </div>

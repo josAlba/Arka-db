@@ -6,11 +6,14 @@
 //! El modelo (`ActionId`, [`actions`], [`filter_actions`]) es Rust puro y se prueba sin DOM.
 //! La vista solo conecta cada acción con los signals existentes de `Workspace` y `Shell`.
 
+use arka_db_contract::connection::EngineKindDto;
 use arka_db_contract::map::ServerStatusDto;
 use leptos::prelude::*;
 
 use super::model::{self, Target};
 use crate::features::backup::supports_backup;
+use crate::features::icons::identity;
+use crate::features::logos::{self, Logo};
 use crate::features::map::{Dialog, Workspace};
 use crate::features::settings::{Shell, Tab};
 use crate::i18n::{t, Language};
@@ -357,6 +360,8 @@ struct Entry {
     section: &'static str,
     glyph: Option<&'static str>,
     icon: Option<&'static str>,
+    /// Motor del resultado, para mostrar su logo oficial si lo tiene.
+    engine: Option<EngineKindDto>,
     target: EntryTarget,
 }
 
@@ -421,6 +426,7 @@ pub fn CommandPalette() -> impl IntoView {
                 section: t("palette.actions"),
                 glyph: Some(glyph(candidate.id)),
                 icon: None,
+                engine: None,
                 target: EntryTarget::Action(candidate.id),
             })
             .collect();
@@ -435,13 +441,21 @@ pub fn CommandPalette() -> impl IntoView {
                     .catalogs
                     .with(|catalogs| model::search(servers, catalogs, &text))
             });
-            rows.extend(hits.into_iter().map(|hit| Entry {
-                label: hit.label,
-                detail: hit.detail,
-                section: t("palette.results"),
-                glyph: None,
-                icon: Some(hit_icon(&hit.target)),
-                target: EntryTarget::Hit(hit.target),
+            rows.extend(hits.into_iter().map(|hit| {
+                let engine = match &hit.target {
+                    Target::Connection(id) => workspace.engine_of(id),
+                    Target::Database(db) => workspace.engine_of(&db.connection),
+                    Target::Table(table) => workspace.engine_of(&table.db.connection),
+                };
+                Entry {
+                    label: hit.label,
+                    detail: hit.detail,
+                    section: t("palette.results"),
+                    glyph: None,
+                    icon: Some(hit_icon(&hit.target)),
+                    engine,
+                    target: EntryTarget::Hit(hit.target),
+                }
             }));
         }
         rows
@@ -553,6 +567,13 @@ pub fn CommandPalette() -> impl IntoView {
                                                 move || (active.get() == index).to_string();
                                             let target = entry.target.clone();
                                             let id = format!("palette-item-{index}");
+                                            let logo = entry.engine.and_then(logos::engine_logo);
+                                            let logo_color = entry.engine.map(|engine| identity(engine, None));
+                                            let fallback_icon = if logo.is_some() {
+                                                None
+                                            } else {
+                                                entry.icon
+                                            };
                                             view! {
                                                 <button
                                                     type="button"
@@ -568,7 +589,15 @@ pub fn CommandPalette() -> impl IntoView {
                                                         {entry.glyph.map(|glyph| view! {
                                                             <span class="command-palette__glyph">{glyph}</span>
                                                         })}
-                                                        {entry.icon.map(|icon| view! {
+                                                        {logo.map(|svg| view! {
+                                                            <Logo
+                                                                svg=Some(svg)
+                                                                size=16
+                                                                class="engine-logo palette__logo"
+                                                                color=logo_color.unwrap_or_default()
+                                                            />
+                                                        })}
+                                                        {fallback_icon.map(|icon| view! {
                                                             <span class=format!("tree-icon tree-icon--{icon}")></span>
                                                         })}
                                                     </span>

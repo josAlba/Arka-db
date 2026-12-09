@@ -162,6 +162,54 @@ pub async fn ping() -> Result<PingOutput, IpcError> {
     invoke("dispatch", &request).await
 }
 
+/// Abre o enfoca la ventana independiente de consulta (F-06).
+///
+/// Solo viajan el id de conexión, la base y el SQL visible: nunca credenciales. En un
+/// navegador sin Tauri se devuelve un error claro en vez de fallar en silencio.
+pub async fn open_query_window(
+    connection: String,
+    database: String,
+    sql: Option<String>,
+) -> Result<(), IpcError> {
+    if !is_tauri() {
+        return Err(IpcError::new(
+            "ipc.not-tauri",
+            "Abrir una ventana de consulta solo está disponible dentro de la app Tauri",
+        ));
+    }
+
+    let args = js_sys::Object::new();
+    for (key, value) in [
+        ("connection", JsValue::from_str(&connection)),
+        ("database", JsValue::from_str(&database)),
+        (
+            "sql",
+            sql.as_deref().map_or(JsValue::NULL, JsValue::from_str),
+        ),
+    ] {
+        js_sys::Reflect::set(&args, &JsValue::from_str(key), &value)
+            .map_err(|_| IpcError::new("ipc.encode", "No se pudo preparar la petición"))?;
+    }
+
+    invoke_args::<Value>("open_query_window", &args)
+        .await
+        .map(|_| ())
+}
+
+/// Cierra la ventana que invoca el comando (modo consulta). En navegador cierra la pestaña.
+pub async fn close_window() -> Result<(), IpcError> {
+    if !is_tauri() {
+        if let Some(window) = web_sys::window() {
+            let _ = window.close();
+        }
+        return Ok(());
+    }
+
+    invoke_args::<Value>("close_query_window", &js_sys::Object::new())
+        .await
+        .map(|_| ())
+}
+
 pub async fn server_map() -> Result<ServerMapDto, IpcError> {
     let request = DispatchRequest::new(MessageKind::Query, ServerMapQuery::TYPE, Value::Null);
     invoke("dispatch", &request).await
@@ -466,9 +514,11 @@ fn command<M: Message + serde::Serialize>(message: &M) -> Result<DispatchRequest
     Ok(DispatchRequest::new(M::KIND, M::TYPE, payload))
 }
 
-pub async fn create_connection(draft: ConnectionDraft) -> Result<(), IpcError> {
+pub async fn create_connection(draft: ConnectionDraft) -> Result<String, IpcError> {
     let request = command(&CreateConnection(draft))?;
-    invoke::<MutationId>("dispatch", &request).await.map(|_| ())
+    invoke::<MutationId>("dispatch", &request)
+        .await
+        .map(|id| id.as_str().to_owned())
 }
 
 pub async fn test_connection(draft: ConnectionDraft) -> Result<ConnectionTestDto, IpcError> {
@@ -723,14 +773,28 @@ where
 ///
 /// La UI nunca decide si un SQL es destructivo: pide esta vista previa al dominio y usa el
 /// token devuelto para confirmar. `requires_typed_confirmation` exige el nombre de la conexión.
-pub async fn preview_query(connection: String, sql: String) -> Result<QueryPreviewDto, IpcError> {
-    invoke("dispatch", &command(&PreviewQuery { connection, sql })?).await
+pub async fn preview_query(
+    connection: String,
+    database: Option<String>,
+    sql: String,
+) -> Result<QueryPreviewDto, IpcError> {
+    invoke(
+        "dispatch",
+        &command(&PreviewQuery {
+            connection,
+            database,
+            sql,
+        })?,
+    )
+    .await
 }
 
 /// Ejecuta `query.execute` con streaming: cada evento del motor llega a `on_event`.
+#[allow(clippy::too_many_arguments)]
 pub async fn execute_query_stream<F>(
     request_id: String,
     connection: String,
+    database: Option<String>,
     sql: String,
     max_rows: Option<u32>,
     continue_on_error: bool,
@@ -743,6 +807,7 @@ where
     let handle = channel(on_event)?;
     let request = command(&ExecuteQuery {
         connection,
+        database,
         sql,
         max_rows,
         continue_on_error,

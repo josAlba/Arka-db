@@ -9,6 +9,7 @@ use leptos::prelude::*;
 use super::catalog;
 use super::model::{Form, SshMethod, Step};
 use crate::features::icons::{engine, ConnectionIcon, CUSTOM};
+use crate::features::logos::{self, Logo};
 use crate::features::map::{Dialog, Workspace};
 use crate::features::tree::model::display_environment_label;
 use crate::ipc;
@@ -90,17 +91,24 @@ fn driver_status_key(status: DriverStatusDto) -> &'static str {
     }
 }
 
-/// Icono propio del motor; para los planned sin adaptador, sus iniciales.
+/// Logo oficial del motor; para los planned sin logo, sus iniciales.
 fn driver_icon(driver: &DriverDescriptorDto) -> AnyView {
-    match catalog::engine_for_driver(&driver.id) {
-        Some(kind) => view! { <ConnectionIcon engine_kind=kind size=40 /> }.into_any(),
-        None => view! {
-            <span class="wz-driver__mark" aria-hidden="true">
-                {catalog::initials(&driver.name)}
-            </span>
-        }
-        .into_any(),
+    let kind = catalog::engine_for_driver(&driver.id);
+    let logo = kind
+        .and_then(logos::engine_logo)
+        .or_else(|| logos::driver_logo(&driver.id));
+    if let Some(svg) = logo {
+        let color = kind
+            .map(|kind| format!("var(--engine-{})", engine(kind).0))
+            .unwrap_or_else(|| "var(--brand-300)".to_owned());
+        return view! { <Logo svg=Some(svg) size=40 color=color /> }.into_any();
     }
+    view! {
+        <span class="wz-driver__mark" aria-hidden="true">
+            {catalog::initials(&driver.name)}
+        </span>
+    }
+    .into_any()
 }
 
 fn driver_card(
@@ -799,15 +807,28 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
             let appearance = appearance.clone();
             let editing = editing.clone();
             let draft = form.with_untracked(Form::draft);
+            let creating = appearance.is_none() && editing.is_none();
             outcome.set(Some(Outcome::Busy("Guardando…")));
             wasm_bindgen_futures::spawn_local(async move {
                 let result = match (appearance, editing) {
-                    (Some(id), _) => ipc::update_appearance(id, draft.color, draft.icon).await,
-                    (None, Some(id)) => ipc::update_connection(id, draft).await,
-                    (None, None) => ipc::create_connection(draft).await,
+                    (Some(id), _) => ipc::update_appearance(id, draft.color, draft.icon)
+                        .await
+                        .map(|_| None),
+                    (None, Some(id)) => ipc::update_connection(id, draft.clone())
+                        .await
+                        .map(|_| None),
+                    (None, None) => ipc::create_connection(draft.clone()).await.map(Some),
                 };
                 match result {
-                    Ok(()) => {
+                    Ok(id) => {
+                        if let (true, Some(id)) = (creating, id) {
+                            workspace.add_pending_connection(
+                                id,
+                                draft.name.clone(),
+                                draft.engine,
+                                draft.environment,
+                            );
+                        }
                         workspace.refresh();
                         workspace.dialog.set(None);
                     }
@@ -849,6 +870,52 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
             <footer class="wz-footer">
                 <button type="button" class="button button--ghost" on:click=move |_| close()>"Cancelar"</button>
                 <button type="button" class="button button--primary" disabled=busy on:click=save>"Guardar"</button>
+            </footer>
+        }
+        .into_any()
+    } else if editing.is_some() {
+        // Editar no repite el wizard de alta: toda la configuración en una sola vista (F-01).
+        let problem = move || {
+            form.with(|form| {
+                form.problem(Step::Server)
+                    .or_else(|| form.problem(Step::Look))
+            })
+        };
+        view! {
+            <header class="wz-header">
+                <h2>"Editar conexión"</h2>
+                <p class="wz-hint">
+                    "Cambia cualquier ajuste y guarda. Las contraseñas guardadas se conservan si no escribes otra."
+                </p>
+                <p class="wz-hint">
+                    {move || format!("Motor: {}", engine(form.with(|form| form.engine)).1)}
+                </p>
+            </header>
+            <div class="wz-body">
+                <section class="wz-section">
+                    <h3>"Conexión"</h3>
+                    {server_step(form)}
+                </section>
+                <section class="wz-section">
+                    <h3>"Apariencia y entorno"</h3>
+                    {look_step(form)}
+                </section>
+                {status}
+            </div>
+            <footer class="wz-footer">
+                <button type="button" class="button button--ghost" on:click=move |_| close()>"Cancelar"</button>
+                <span class="wz-footer__hint">{problem}</span>
+                <button type="button" class="button" disabled=busy on:click=test>
+                    "Probar conexión"
+                </button>
+                <button
+                    type="button"
+                    class="button button--primary"
+                    disabled=move || busy() || !loaded.get() || problem().is_some()
+                    on:click=save
+                >
+                    "Guardar cambios"
+                </button>
             </footer>
         }
         .into_any()
@@ -927,8 +994,20 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
     };
 
     view! {
-        <div class="wz-backdrop">
-            <div class="wz" role="dialog" aria-modal="true" aria-label="Conexión">{body}</div>
+        <div class="wz-backdrop" on:click=move |_| {
+            if !busy() {
+                close();
+            }
+        }>
+            <div
+                class="wz"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Conexión"
+                on:click=|event| event.stop_propagation()
+            >
+                {body}
+            </div>
         </div>
     }
 }

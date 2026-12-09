@@ -212,6 +212,16 @@ fn GeneralForm() -> impl IntoView {
                 </div>
             </section>
 
+            <section class="settings-section" aria-labelledby="settings-onboarding">
+                <h3 id="settings-onboarding">{move || t("settings.onboarding")}</h3>
+                <p class="form-hint">{move || t("settings.onboarding.hint")}</p>
+                <div class="settings-actions">
+                    <button type="button" class="button" on:click=move |_| shell.reset_onboarding()>
+                        {move || t("settings.onboarding.reset")}
+                    </button>
+                </div>
+            </section>
+
             {status_view(status)}
             <div class="settings-actions">
                 <button type="submit" class="button button--primary">
@@ -436,7 +446,6 @@ fn AssistantForm() -> impl IntoView {
     let key = RwSignal::new(String::new());
     let model = RwSignal::new(current.ai_model.unwrap_or_default());
     let models = RwSignal::new(Vec::<AiModelDto>::new());
-    let filter = RwSignal::new(String::new());
     let status = RwSignal::new(None::<Status>);
     let has_key = move || shell.settings.with(|settings| settings.has_api_key);
     let typed_key = move || {
@@ -444,7 +453,7 @@ fn AssistantForm() -> impl IntoView {
         (!key.trim().is_empty()).then_some(Secret(key))
     };
 
-    let load = move |_| {
+    let load = move || {
         status.set(Some(Status::Busy));
         let message = ListModels {
             api_key: typed_key(),
@@ -459,6 +468,13 @@ fn AssistantForm() -> impl IntoView {
             }
         });
     };
+
+    // Con una clave guardada, la lista se carga sola al abrir Ajustes › Asistente IA.
+    Effect::new(move |previous: Option<()>| {
+        if previous.is_none() && has_key() && models.with(Vec::is_empty) {
+            load();
+        }
+    });
 
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
@@ -506,19 +522,6 @@ fn AssistantForm() -> impl IntoView {
         });
     };
 
-    let visible = move || {
-        let needle = filter.get().to_lowercase();
-        models.with(|list| {
-            list.iter()
-                .filter(|item| {
-                    item.name.to_lowercase().contains(&needle)
-                        || item.id.to_lowercase().contains(&needle)
-                })
-                .cloned()
-                .collect::<Vec<_>>()
-        })
-    };
-
     view! {
         <form class="settings-form" on:submit=save>
             <p class="form-hint">{move || t("settings.assistant.hint")}</p>
@@ -534,7 +537,7 @@ fn AssistantForm() -> impl IntoView {
                     on:input=move |event| key.set(event_target_value(&event)) />
             </label>
             <div class="settings-row">
-                <button type="button" class="button" on:click=load>
+                <button type="button" class="button" on:click=move |_| load()>
                     {move || t("settings.assistant.load_models")}
                 </button>
                 <Show when=has_key>
@@ -545,30 +548,35 @@ fn AssistantForm() -> impl IntoView {
             </div>
             <label class="form-field">
                 <span>{move || t("settings.assistant.model")}</span>
-                <input class="field" placeholder="proveedor/modelo" prop:value=move || model.get()
-                    on:input=move |event| model.set(event_target_value(&event)) />
-            </label>
-            <Show when=move || !models.with(Vec::is_empty)>
-                <input class="field" type="search"
-                    aria-label=move || t("settings.assistant.filter_models")
-                    placeholder=move || t("settings.assistant.filter_models")
-                    on:input=move |event| filter.set(event_target_value(&event)) />
-                <div class="model-list" role="listbox" aria-label=move || t("settings.assistant.models")>
-                    <For each=visible key=|item| item.id.clone() children=move |item| {
-                        let (id, selected_id) = (item.id.clone(), item.id.clone());
+                {move || {
+                    if models.with(Vec::is_empty) {
                         view! {
-                            <button type="button" role="option" class="model-list__item"
-                                aria-selected=move || (model.get() == selected_id).to_string()
-                                on:click=move |_| model.set(id.clone())>
-                                <span>{item.name}</span>
-                                <span class="model-list__size">
-                                    {item.context_length.map(|tokens| format!("{} k", tokens / 1000))}
-                                </span>
-                            </button>
+                            <input class="field" placeholder="proveedor/modelo"
+                                prop:value=move || model.get()
+                                on:input=move |event| model.set(event_target_value(&event)) />
+                            <span class="form-hint">
+                                {move || t("settings.assistant.load_hint")}
+                            </span>
                         }
-                    } />
-                </div>
-            </Show>
+                        .into_any()
+                    } else {
+                        view! {
+                            <select class="field" prop:value=move || model.get()
+                                on:change=move |event| model.set(event_target_value(&event))>
+                                <option value="">{move || t("settings.assistant.choose_model")}</option>
+                                {models.get().into_iter().map(|item| {
+                                    let label = match item.context_length {
+                                        Some(tokens) => format!("{} · {} k", item.name, tokens / 1000),
+                                        None => item.name.clone(),
+                                    };
+                                    view! { <option value=item.id.clone()>{label}</option> }
+                                }).collect_view()}
+                            </select>
+                        }
+                        .into_any()
+                    }
+                }}
+            </label>
             {status_view(status)}
             <div class="settings-actions">
                 <button type="submit" class="button button--primary">

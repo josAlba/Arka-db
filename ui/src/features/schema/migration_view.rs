@@ -655,7 +655,13 @@ pub fn PlanDialog(plan: MigrationPlanDto, on_close: Callback<()>) -> impl IntoVi
         stage.set(ApplyStage::Previewing);
         let plan = review_plan.clone();
         spawn_local(async move {
-            match ipc::preview_query(plan.target.connection.clone(), plan.script.clone()).await {
+            match ipc::preview_query(
+                plan.target.connection.clone(),
+                Some(plan.target.database.clone()),
+                plan.script.clone(),
+            )
+            .await
+            {
                 Ok(result) => {
                     preview.set(Some(result));
                     stage.set(ApplyStage::Confirm);

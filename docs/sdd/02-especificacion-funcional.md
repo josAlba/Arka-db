@@ -22,6 +22,10 @@ trabajar sin escribir cadenas de conexión a mano.
    opcional), color e icono; favorito; **modo solo lectura** configurable por conexión.
 4. **Resumen y prueba** — lista de lo que se va a crear, botón «Probar conexión» y «Guardar».
 
+**Editar** una conexión no repite el wizard: abre una vista única con secciones (Conexión, Seguridad TLS/SSH,
+Apariencia y Entorno) y todos los valores actuales; las contraseñas guardadas se conservan salvo que se escriba otra.
+Al guardar se confirma visualmente y la conexión nueva aparece de inmediato en el mapa como «Leyendo catálogo…».
+
 ```gherkin
 Escenario: Crear una conexión PostgreSQL que funciona
   Dado que relleno el wizard con un PostgreSQL accesible
@@ -94,6 +98,8 @@ sin lanzar SQL a ciegas.
 ### F-02.4 Refresco, caché e invalidación
 - Instantánea de catálogo por conexión con `lastRefreshedAt` y estado (`fresh`, `stale`, `refreshing`, `error`).
 - Refresco manual e incremental; invalidación tras DDL propio y, si el motor lo permite, por notificaciones.
+- Introspección **por lotes**: columnas y claves se piden por esquema/base (sin N+1 por tabla); el mapa reutiliza
+  el catálogo recién leído dentro del TTL para no volver a introspeccionar y agotar el timeout.
 - La UI indica cuándo un dato es de caché y ofrece «Actualizar».
 
 ### F-02.5 Capacidades por motor
@@ -123,12 +129,17 @@ datos, para saber qué está bien, qué está consultando y qué necesita atenci
 - Fondo con rejilla de puntos sutil, zoom, pan y minimapa.
 
 ### F-03.2 Columna izquierda con todos los servidores
-- **Siempre visible** (colapsable a iconos) con todos los servidores, agrupados por grupo y ordenados por favoritos,
-  estado y nombre.
+- **Visible por defecto y ocultable** con un botón siempre accesible (`Ctrl/Cmd+B`) y un control en la barra superior;
+  al ocultarla, el área central ocupa todo el ancho sin perder selección, scroll ni estado del árbol. Se recuerda
+  durante la sesión y se puede restaurar con el mismo botón. En anchos estrechos se oculta automáticamente y se abre
+  como panel superpuesto.
+- Contiene todos los servidores, agrupados por grupo y ordenados por favoritos, estado y nombre.
 - Cada fila: punto de estado, icono del motor, nombre, host, entorno, latencia y un `+` para añadir conexión.
 - Búsqueda, filtros (motor, entorno, estado, grupo, favoritos) y acción rápida «Conectar / Consultar».
 - Seleccionar un servidor en la columna lo enfoca en el mapa y abre su inspector.
 - La columna y el mapa comparten selección; nunca se desincronizan.
+- El tamaño de cada tabla se muestra como texto y como **barra proporcional** al mayor de su carpeta
+  (Tablas/Vistas de la base), con el porcentaje en el tooltip; sin tamaño conocido no hay barra.
 
 ### F-03.3 Disposición y agrupación
 - Modos de disposición: **rejilla** (por defecto), **constelación** (fuerza sin aristas), **radial** (grupos en
@@ -144,6 +155,9 @@ datos, para saber qué está bien, qué está consultando y qué necesita atenci
 - `querying` usa el acento vivo y un flujo de partículas **dentro de la tarjeta** (no en una línea).
 - `slow` muestra una insignia ámbar que late despacio; `error` una insignia ✕ roja con una sacudida única;
   `offline` atenúa la tarjeta y muestra ⦸; `read-only` un candado ámbar; `prod` una insignia roja «PROD».
+- Los avisos de conexiones con error se pueden **marcar como leídos** (uno a uno o todos); la insignia cuenta solo
+  los no leídos. Si el error cambia, el aviso vuelve; al recuperarse la conexión desaparece. Pulsar un aviso abre su
+  **detalle** con mensaje completo y acciones («Abrir conexión», «Reintentar», «Marcar leído»), sin saltar al mapa.
 - Con movimiento reducido no hay partículas ni latidos; el estado sigue con icono, texto y patrón.
 
 ### F-03.5 Zoom semántico y niveles de detalle
@@ -215,6 +229,8 @@ sin leer DDL.
     inspector muestra su nombre; las relacionadas llevan «Relacionada»; las demás «Sin relación con la selección».
 - Si la tabla no tiene relaciones, se muestra igualmente en naranja y el inspector indica «Sin relaciones».
 - Doble clic abre la tabla; `Enter` abre el detalle; `Esc` limpia la selección.
+- **Ampliar**: el ERD se puede ver a pantalla completa conservando zoom, cámara y selección; se cierra con el mismo
+  botón, con «Reducir» o con `Esc`. Mientras está ampliado oculta el resto del espacio de trabajo sin perder estado.
 
 ### F-04.2 Layouts
 - **Jerárquico** (ELK layered, por defecto), **fuerza**, **radial**, **rejilla** y **manual**.
@@ -324,6 +340,12 @@ y sin errores de nombres.
   que se ejecuta. El badge muestra siempre el dialecto activo.
 - Fuente monoespaciada; palabras clave en semibold, funciones en color/estilo propio (no solo color), para distinguir
   a simple vista. Contraste AA en tema oscuro y claro.
+- **Ubicación de la consulta**: botón para acoplar el panel a la **derecha** (por defecto), **arriba** o abrirlo en una
+  **ventana independiente**. La ventana conserva conexión, base, SQL y resultados, usa el mismo bus y se enfoca si ya
+  existe; al cerrarla no se pierde la sesión.
+- **Panel ocultable y redimensionable**: se cierra desde su cabecera sin abandonar la base y se reabre desde el
+  lienzo; un separador ajusta ancho (derecha) o alto (arriba), con doble clic para restablecer y teclado accesible.
+  El tamaño se recuerda durante la sesión.
 - Pestañas por conexión; varias consultas por pestaña; selección para ejecutar solo un fragmento.
 - Restauración de borradores por pestaña; indicador de cambios sin guardar.
 - Números de línea, plegado, búsqueda y formato por dialecto (evolutivo).
@@ -365,6 +387,8 @@ Escenario: Autocompletar una columna
   ámbito (`Selección` / `Consulta completa`). Una selección solo de espacios se ignora y se ejecuta todo.
 - La selección se recorta por offsets UTF-16 del DOM, no por bytes; acentos y emojis no rompen el fragmento.
 - La selección se ejecuta como una consulta normal: mismas guardias de solo lectura, destructivos y cancelación.
+- La ejecución usa la **base abierta en el espacio de trabajo**, no solo la del perfil. Si no hay base seleccionada ni
+  por defecto, el error lo explica antes de enviar el SQL; cambiar de base cambia el destino de la siguiente consulta.
 - Múltiples sentencias separadas por `;`, ejecutadas en orden; parar en el primer error (configurable).
 - `EXPLAIN` y `EXPLAIN ANALYZE` desde el editor, con confirmación si `ANALYZE` ejecuta la consulta.
 - Transacción explícita (`BEGIN`/`COMMIT`/`ROLLBACK`) visible en la barra de estado.
@@ -526,6 +550,9 @@ Escenario: Continuar en error
 
 **Historia**: Como usuario quiero navegar y editar filas con seguridad, para corregir datos sin escribir SQL a mano.
 
+- **«Datos» es una pestaña del espacio de trabajo** (Esquema / Datos), no un modal: conserva consulta, asistente y
+  selección, y se vuelve al grafo sin perder zoom ni foco.
+
 ### F-08.1 Navegar datos
 - Abrir tabla/vista en grid; filtros por columna, orden, paginación y búsqueda.
 - `SELECT` generado visible y copiable; el grid nunca oculta el SQL que lo alimenta.
@@ -648,6 +675,17 @@ datos con red de seguridad.
 
 ## F-13 · Ajustes y apariencia — P0
 
+### F-13.1 Asistente de primera ejecución
+- La **primera vez** que se abre la app se muestra un wizard de bienvenida; no vuelve a aparecer en arranques
+  posteriores.
+- Pasos: **Perfil** (nombre, correo/avatar opcional) → **Apariencia** (tema, densidad, movimiento reducido) →
+  **IA opcional** (proveedor/modelo/clave o **Saltar**) → **Primera conexión** (crear o **Saltar**) → Resumen.
+- Cada paso opcional se puede saltar; «Saltar todo» termina el onboarding y guarda la marca de completado.
+- La marca (`onboarded`) se persiste en SQLite local; «Volver a mostrar el asistente» en Ajustes la resetea.
+- Si la app se cierra a mitad, no se pierde lo ya guardado; el wizard se reanuda o se puede saltar.
+- Accesibilidad: foco atrapado, teclado, `aria-current` en pasos, resumen de lo que se guardará.
+
+
 - General: idioma (es/en), tema (oscuro/claro/sistema), movimiento reducido, densidad, tamaño de fuente.
 - Editor: fuente, tamaño, tabulación, formato al guardar, límite de filas, timeout.
 - Conexiones: pool, timeouts, TLS por defecto, túnel SSH, solo lectura por entorno.
@@ -669,18 +707,22 @@ datos con red de seguridad.
 - Clave propia en el llavero; proveedores OpenRouter, Anthropic, OpenAI y Ollama local.
 - Redacción de secretos/PII antes de enviar; consentimiento explícito por primera vez.
 - Detalle en [11](11-asistente-ia.md).
+- Panel lateral redimensionable (arrastre o teclado) y ocultable; el tamaño se recuerda durante la sesión.
 
 ---
 
 ## F-15 · Salud y diagnóstico — P1
 
 ### F-15.1 Salud por conexión
+- **Salud se acopla como panel inferior** (o pestaña en ventanas estrechas), no como modal que tapa el mapa: se
+  oculta con su cierre/`Esc` y se puede redimensionar; conserva pestaña, scroll y selección.
 - Ping, latencia, versión, uptime, pool y errores.
 - **Conexiones**: actuales/máximas, por estado (activa, idle, idle in transaction), rechazadas y abortadas.
 - **Tamaño**: base de datos, tablas principales, índices, WAL/binlog, archivos temporales y crecimiento reciente.
 - **Actividad**: consultas activas/lentas, transacciones, commits/rollbacks, deadlocks, cache hit ratio y filas
   leídas/escritas.
-- **Bloqueos y sesiones**: bloqueos actuales, sesión bloqueadora, esperas y consultas de cada sesión.
+- **Bloqueos y sesiones**: bloqueos actuales, sesión bloqueadora, esperas y consultas de cada sesión. En MariaDB,
+  si `performance_schema` está desactivado, la tarjeta lo explica con el motivo en vez de un error genérico.
 - Estado en el mapa y en el inspector; histórico de 5 minutos con sparklines y umbrales configurables.
 - Si el usuario no tiene permisos para una métrica, se muestra «No disponible» con el motivo; nunca se inventa.
 - Las consultas de salud son de solo lectura, se ejecutan en segundo plano y se pueden cancelar.

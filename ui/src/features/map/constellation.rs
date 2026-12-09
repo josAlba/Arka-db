@@ -6,6 +6,7 @@ use arka_db_contract::map::{DatabaseNodeDto, ServerNodeDto, ServerStatusDto};
 use leptos::prelude::*;
 
 use crate::features::icons::{engine, identity, ConnectionIcon};
+use crate::features::logos::{self, Logo};
 use crate::features::map::{Dialog, Workspace};
 use crate::features::tree::model::{display_environment_label, environment_label, DbRef};
 
@@ -96,8 +97,8 @@ fn database_chip(
 ///
 /// El degradado de volumen vive dentro de este SVG: el mapa no dibuja ningún trazo
 /// que una tarjetas (F-03.1/ADR-0004). Solo se conservan los anillos de contención
-/// del propio cilindro.
-fn cylinder(monogram: &'static str, order: usize) -> impl IntoView {
+/// del propio cilindro. El logo del motor se superpone con HTML, no con un trazo.
+fn cylinder(order: usize) -> impl IntoView {
     let shade_id = format!("cyl-shade-{order}");
     let shade_fill = format!("url(#{shade_id})");
     let disc = |top: u32| {
@@ -125,7 +126,6 @@ fn cylinder(monogram: &'static str, order: usize) -> impl IntoView {
                 {disc(98)}
                 {disc(66)}
                 {disc(34)}
-                <text class="cyl__mark" x="60" y="41">{monogram}</text>
             </g>
         </svg>
     }
@@ -148,7 +148,8 @@ fn cluster(
     first: usize,
     density: Density,
 ) -> impl IntoView {
-    let (_, engine_name, monogram) = engine(server.engine);
+    let (_, engine_name, _) = engine(server.engine);
+    let logo = logos::engine_logo(server.engine);
     let (color, icon, environment_label, read_only) = workspace.targets.with_untracked(|targets| {
         targets
             .get(&server.id)
@@ -173,6 +174,7 @@ fn cluster(
             })
     });
     let accent = identity(server.engine, color.as_deref());
+    let logo_color = accent.clone();
     let online = server.status == ServerStatusDto::Online;
     let status = match server.status {
         ServerStatusDto::Online => "En línea",
@@ -185,7 +187,24 @@ fn cluster(
     let primary = server
         .databases
         .first()
-        .map(|database| database.name.clone());
+        .map(|database| database.name.clone())
+        .or_else(|| {
+            // Si el snapshot del mapa falló pero el catálogo ya está cargado, la tarjeta
+            // sigue pudiendo abrir su primera base.
+            workspace.catalogs.with_untracked(|catalogs| {
+                catalogs.get(&connection).and_then(|snapshot| {
+                    snapshot
+                        .databases
+                        .first()
+                        .map(|database| database.name.clone())
+                })
+            })
+        });
+    let has_primary = primary.is_some();
+    let open_label = format!("Abrir {label}");
+    let title_primary = primary.clone();
+    let title_connection = connection.clone();
+    let core_primary = primary;
     let level = server.latency_ms.filter(|_| online).map_or(0, signal_level);
     let latency = server
         .latency_ms
@@ -206,16 +225,46 @@ fn cluster(
         >
             <header class="cluster__header">
                 <span class="cluster__dot" aria-hidden="true"></span>
-                <div class="cluster__title">
+                <button
+                    type="button"
+                    class="cluster__title cluster__title--button"
+                    disabled=!has_primary
+                    aria-label=open_label
+                    on:click=move |event| {
+                        if let Some(database) = &title_primary {
+                            enter(workspace, &title_connection, database, &event);
+                        }
+                    }
+                >
                     <strong>
-                        <ConnectionIcon engine_kind=server.engine icon=icon color=color size=16 />
+                        {match icon {
+                            Some(custom) => view! {
+                                <ConnectionIcon
+                                    engine_kind=server.engine
+                                    icon=Some(custom)
+                                    color=color
+                                    size=16
+                                />
+                            }
+                            .into_any(),
+                            None => match logo {
+                                Some(svg) => view! {
+                                    <Logo svg=Some(svg) size=20 color=logo_color />
+                                }
+                                .into_any(),
+                                None => view! {
+                                    <ConnectionIcon engine_kind=server.engine color=color size=16 />
+                                }
+                                .into_any(),
+                            },
+                        }}
                         {server.name}
                     </strong>
                     <span class="cluster__meta">
                         {format!("{engine_name} · {environment_label} · {status}")}
                     </span>
                     {read_only.then(|| view! { <span class="cluster__lock">"🔒 Solo lectura"</span> })}
-                </div>
+                </button>
                 <div class="cluster__signal" title="Latencia">
                     <span class="cluster__bars" aria-hidden="true">
                         {(1..=5)
@@ -237,6 +286,15 @@ fn cluster(
                 </button>
             </header>
             {server.last_error.map(|message| view! { <p class="cluster__error">{message}</p> })}
+            {(!online && !has_primary).then(|| view! {
+                <button
+                    type="button"
+                    class="cluster__retry"
+                    on:click=move |_| workspace.refresh()
+                >
+                    "Reintentar"
+                </button>
+            })}
             <div class="cluster__body">
                 <div class="cluster__chips">
                     {move || {
@@ -263,12 +321,20 @@ fn cluster(
                     tabindex="-1"
                     aria-hidden="true"
                     on:click=move |event| {
-                        if let Some(database) = &primary {
+                        if let Some(database) = &core_primary {
                             enter(workspace, &connection, database, &event);
                         }
                     }
                 >
-                    {cylinder(monogram, first)}
+                    {cylinder(first)}
+                    {logo.map(|svg| view! {
+                        <Logo
+                            svg=Some(svg)
+                            size=48
+                            class="engine-logo cyl__logo"
+                            color="var(--brand-50)".to_owned()
+                        />
+                    })}
                 </button>
             </div>
         </section>

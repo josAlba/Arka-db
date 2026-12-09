@@ -270,11 +270,36 @@ impl Preferences {
     }
 }
 
+/// Marca del asistente de primera ejecución. Nace pendiente y solo cambia por sus métodos.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OnboardingState {
+    completed: bool,
+}
+
+impl OnboardingState {
+    pub fn new(completed: bool) -> Self {
+        Self { completed }
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.completed
+    }
+
+    pub fn complete(&mut self) {
+        self.completed = true;
+    }
+
+    pub fn reset(&mut self) {
+        self.completed = false;
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
     pub profile: UserProfile,
     pub ai: AiSettings,
     pub preferences: Preferences,
+    pub onboarding: OnboardingState,
 }
 
 #[cfg(test)]
@@ -314,6 +339,23 @@ mod tests {
         assert_eq!(chosen.context_length(), Some(128_000));
         let error = AiSettings::new(Some("dos palabras"), None).expect_err("espacios");
         assert_eq!(error.code(), "assistant.invalid-model");
+    }
+
+    #[test]
+    fn f_13_onboarding_starts_pending_and_can_be_completed_and_reset() {
+        let mut onboarding = OnboardingState::default();
+        assert!(!onboarding.is_complete());
+
+        onboarding.complete();
+        assert!(onboarding.is_complete());
+
+        onboarding.reset();
+        assert!(!onboarding.is_complete());
+    }
+
+    #[test]
+    fn f_13_settings_default_to_a_pending_onboarding() {
+        assert!(!Settings::default().onboarding.is_complete());
     }
 
     #[test]

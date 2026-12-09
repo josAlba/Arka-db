@@ -64,8 +64,11 @@ pub struct PromptContext {
 - Proveedor local (Ollama) para quien no quiera salir a la red.
 
 ## UX
-- Panel lateral `Ctrl/Cmd+I` con chat, contexto por chips (tabla, selección, consulta, plan), preview de tokens y
-  botón «Detener».
+- Panel lateral `Ctrl/Cmd+I` redimensionable: se arrastra el separador (o se usan las flechas con el foco en él) y
+  un doble clic restablece el tamaño; abajo ajusta el alto y a la derecha el ancho. Incluye chat, contexto por chips
+  (tabla, selección, consulta, plan), preview de tokens y botón «Detener».
+- **Modelo como selector**: al pulsar «Cargar modelos» (o al abrir la pestaña con clave guardada) se muestra un
+  desplegable con los modelos disponibles; el texto libre queda solo como respaldo si no hay lista.
 - Las respuestas con SQL se muestran en un bloque con «Copiar», «Abrir en el editor» y «Comparar con la actual».
 - **Caja de IA en el editor (F-20)**: campo de prompt bajo el editor, acciones rápidas y vista de diff con
   «Aplicar al editor», «Reemplazar selección», «Deshacer» y «Descartar».

@@ -304,6 +304,23 @@ impl ConnectionProfile {
         self
     }
 
+    /// Mismo perfil apuntando a otra base del mismo servidor (F-06/F-07).
+    ///
+    /// La base llega del espacio de trabajo y puede no coincidir con la del perfil. No toca
+    /// secretos ni otros ajustes; los motores sin destino de red (SQLite) no cambian.
+    pub fn with_database(self, database: &str) -> AppResult<Self> {
+        let Some(target) = self.location().server_target() else {
+            return Ok(self);
+        };
+        let target = super::ServerTarget::new(
+            target.host(),
+            target.port(),
+            Some(database.to_owned()),
+            target.username().map(str::to_owned),
+        )?;
+        Ok(self.redirected(target))
+    }
+
     pub fn tls(&self) -> TlsMode {
         self.tls
     }
@@ -392,6 +409,19 @@ mod tests {
             environment,
         )
         .expect("perfil")
+    }
+
+    #[test]
+    fn f_07_execute_can_target_the_open_database() {
+        let profile = postgres_profile("db.local", Environment::Dev)
+            .with_database("otra")
+            .expect("base válida");
+
+        let target = profile.location().server_target().expect("destino");
+        assert_eq!(target.database(), Some("otra"));
+        assert_eq!(target.host(), "db.local");
+        assert_eq!(target.username(), Some("ana"));
+        assert_eq!(profile.engine(), EngineKind::Postgres);
     }
 
     #[test]

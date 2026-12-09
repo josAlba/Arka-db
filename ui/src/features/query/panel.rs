@@ -26,10 +26,23 @@ use super::model::{
     StatementMark, OVERSCAN_ROWS, ROW_HEIGHT,
 };
 use super::timeline::{apply_phase, fail_running, finalize, PhaseView, QueryTimeline};
-use crate::features::map::Workspace;
+use crate::features::map::{QueryPlacement, Workspace};
+use crate::features::resize::{Edge, PanelLimits, PanelResizer};
 use crate::features::settings::{Shell, Tab};
 use crate::i18n::{t, tf};
 use crate::ipc;
+
+/// Límites del panel de consulta (F-06).
+const QUERY_LIMITS: PanelLimits = PanelLimits {
+    min_width: 320.0,
+    max_width: 900.0,
+    min_height: 180.0,
+    max_height: 560.0,
+    default_width: 620.0,
+    default_height: 320.0,
+    width_fraction: 0.70,
+    height_fraction: 0.60,
+};
 
 /// Estado reactivo del panel. Es `Copy` porque solo contiene signals.
 #[derive(Clone, Copy)]
@@ -72,6 +85,8 @@ struct QueryState {
     pending_offset_utf16: RwSignal<usize>,
     /// Conexión del preview: la confirmación ejecuta en la misma aunque se cambie de base.
     pending_connection: RwSignal<Option<String>>,
+    /// Base abierta al pedir la vista previa; se conserva hasta ejecutar la confirmación.
+    pending_database: RwSignal<Option<String>>,
     /// Secuencia de previews para descartar respuestas de peticiones ya abandonadas.
     preview_seq: RwSignal<u64>,
     /// Caja de IA (F-20): plegada, instrucción, carga, error, propuesta y diff base.
@@ -126,6 +141,7 @@ impl QueryState {
             pending_scope: RwSignal::new(None),
             pending_offset_utf16: RwSignal::new(0),
             pending_connection: RwSignal::new(None),
+            pending_database: RwSignal::new(None),
             preview_seq: RwSignal::new(0),
             ai_open: RwSignal::new(false),
             ai_instruction: RwSignal::new(String::new()),
@@ -222,7 +238,7 @@ impl QueryState {
     ///
     /// La UI nunca evalúa por su cuenta si el SQL es destructivo: el dominio divide el script,
     /// emite el token y exige (o no) el nombre tipado.
-    fn start(self, connection: String, all: bool) {
+    fn start(self, connection: String, database: Option<String>, all: bool) {
         let whole = self.sql.get_untracked();
         let selected = self.selection.get_untracked();
         let (sql, scope) = execution_sql(&whole, &selected, all);
@@ -249,6 +265,7 @@ impl QueryState {
         self.pending_scope.set(Some(scope));
         self.pending_offset_utf16.set(offset);
         self.pending_connection.set(Some(connection.clone()));
+        self.pending_database.set(database.clone());
         self.preview.set(None);
         self.confirm_pending.set(false);
         self.typed_confirmation.set(String::new());
@@ -257,7 +274,7 @@ impl QueryState {
 
         let state = self;
         spawn_local(async move {
-            match ipc::preview_query(connection, sql).await {
+            match ipc::preview_query(connection, database, sql).await {
                 Ok(preview) if state.preview_seq.get_untracked() == sequence => {
                     if preview.requires_confirmation {
                         state.preview.set(Some(preview));
@@ -283,6 +300,7 @@ impl QueryState {
         let Some(sql) = self.pending_sql.get_untracked() else {
             return;
         };
+        let database = self.pending_database.get_untracked();
         let sequence = self.preview_seq.get_untracked().wrapping_add(1);
         self.preview_seq.set(sequence);
         self.preview.set(None);
@@ -290,7 +308,7 @@ impl QueryState {
         self.typed_confirmation.set(String::new());
 
         spawn_local(async move {
-            match ipc::preview_query(connection, sql).await {
+            match ipc::preview_query(connection, database, sql).await {
                 Ok(preview) if self.preview_seq.get_untracked() == sequence => {
                     if preview.requires_confirmation {
                         self.preview.set(Some(preview));
@@ -315,6 +333,7 @@ impl QueryState {
         let Some(connection) = self.pending_connection.get_untracked() else {
             return;
         };
+        let database = self.pending_database.get_untracked();
         let scope = self
             .pending_scope
             .get_untracked()
@@ -339,6 +358,7 @@ impl QueryState {
             let result = ipc::execute_query_stream(
                 request_id.clone(),
                 connection,
+                database,
                 sql,
                 None,
                 continue_on_error,
@@ -630,6 +650,7 @@ impl QueryState {
         self.pending_scope.set(None);
         self.pending_offset_utf16.set(0);
         self.pending_connection.set(None);
+        self.pending_database.set(None);
         self.preview_seq
             .update(|sequence| *sequence = sequence.wrapping_add(1));
     }
@@ -639,7 +660,7 @@ fn start_query(workspace: Workspace, state: QueryState, all: bool) {
     let Some(db) = workspace.open.get_untracked() else {
         return;
     };
-    state.start(db.connection, all);
+    state.start(db.connection, Some(db.database), all);
 }
 
 fn confirm_query(workspace: Workspace, state: QueryState) {
@@ -737,6 +758,26 @@ fn spacer_row(rows: usize, columns: usize) -> AnyView {
     .into_any()
 }
 
+/// Icono del conmutador de ubicación: la barra naranja marca dónde queda el panel.
+fn placement_icon(placement: QueryPlacement) -> AnyView {
+    match placement {
+        QueryPlacement::Right => view! {
+            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                <path d="M15 4v16" />
+            </svg>
+        }
+        .into_any(),
+        QueryPlacement::Top => view! {
+            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                <path d="M3 10h18" />
+            </svg>
+        }
+        .into_any(),
+    }
+}
+
 #[component]
 pub fn QueryPanel() -> impl IntoView {
     let workspace = expect_context::<Workspace>();
@@ -762,7 +803,7 @@ pub fn QueryPanel() -> impl IntoView {
             return;
         }
         if let Some(db) = workspace.open.get_untracked() {
-            state.start(db.connection, false);
+            state.start(db.connection, Some(db.database), false);
         }
     });
 
@@ -1107,8 +1148,49 @@ pub fn QueryPanel() -> impl IntoView {
         confirmation_for(&preview, &name, &state.typed_confirmation.get()).is_ok()
     };
 
+    // Abrir en ventana (F-06): la ventana nueva reutiliza el mismo SQL visible, sin secretos.
+    // El panel actual no se remonta; si el navegador no es Tauri se explica sin romper nada.
+    let window_error = RwSignal::new(None::<String>);
+    let open_window = move |_| {
+        let Some(db) = workspace.open.get_untracked() else {
+            return;
+        };
+        let sql = state.sql.get_untracked();
+        let sql = (!sql.trim().is_empty()).then_some(sql);
+        window_error.set(None);
+        spawn_local(async move {
+            if let Err(error) = ipc::open_query_window(db.connection, db.database, sql).await {
+                window_error.set(Some(error.message().to_owned()));
+            }
+        });
+    };
+
     view! {
-        <aside class="query-panel" aria-label=move || t("query.panel_aria")>
+        <aside
+            class="query-panel"
+            aria-label=move || t("query.panel_aria")
+            style=move || {
+                format!(
+                    "--query-width:{:.0}px;--query-height:{:.0}px",
+                    workspace.query_width.get(),
+                    workspace.query_height.get(),
+                )
+            }
+        >
+            <Show when=move || workspace.query_placement.get() != QueryPlacement::Top>
+                <PanelResizer
+                    edge=Signal::derive(|| Edge::Left)
+                    size=workspace.query_width
+                    limits=QUERY_LIMITS
+                />
+            </Show>
+            <Show when=move || workspace.query_placement.get() == QueryPlacement::Top>
+                <PanelResizer
+                    edge=Signal::derive(|| Edge::Bottom)
+                    size=workspace.query_height
+                    limits=QUERY_LIMITS
+                />
+            </Show>
             <header class="query-panel__header">
                 <h2>{move || t("query.title")}</h2>
                 {move || db_label.get().map(|(database, connection)| {
@@ -1121,7 +1203,59 @@ pub fn QueryPanel() -> impl IntoView {
                     }
                     .into_any()
                 })}
+                <div
+                    class="query-panel__placement"
+                    role="group"
+                    aria-label=move || t("query.placement.group")
+                >
+                    {QueryPlacement::ALL
+                        .into_iter()
+                        .map(|placement| {
+                            view! {
+                                <button
+                                    type="button"
+                                    class="query-panel__placement-button"
+                                    aria-pressed=move || {
+                                        (workspace.query_placement.get() == placement).to_string()
+                                    }
+                                    title=move || t(placement.label_key())
+                                    aria-label=move || t(placement.label_key())
+                                    on:click=move |_| workspace.query_placement.set(placement)
+                                >
+                                    {placement_icon(placement)}
+                                </button>
+                            }
+                        })
+                        .collect_view()}
+                    <button
+                        type="button"
+                        class="query-panel__placement-button"
+                        title=move || t("query.placement.window")
+                        aria-label=move || t("query.placement.window")
+                        on:click=open_window
+                    >
+                        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                            <rect x="3" y="5" width="12" height="11" rx="2" />
+                            <path d="M9 20h9a3 3 0 0 0 3-3V8" />
+                        </svg>
+                    </button>
+                    <button
+                        type="button"
+                        class="query-panel__placement-button"
+                        title=move || t("query.hide")
+                        aria-label=move || t("query.hide")
+                        on:click=move |_| workspace.query_visible.set(false)
+                    >
+                        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                            <path d="M6 6l12 12M18 6L6 18" />
+                        </svg>
+                    </button>
+                </div>
             </header>
+
+            {move || window_error.get().map(|message| view! {
+                <p class="query-panel__window-error" role="alert">{message}</p>
+            })}
 
             <Show when=move || unlocked_here()>
                 <p class="query-unlock-banner" role="status">

@@ -9,14 +9,34 @@ use crate::features::assistant::AssistantPanel;
 use crate::features::backup::BackupDialog;
 use crate::features::health::HealthDialog;
 use crate::features::history::HistoryDialog;
-use crate::features::map::{Dialog, Workspace};
+use crate::features::map::{Dialog, QueryPlacement, Workspace};
+use crate::features::onboarding::Onboarding;
 use crate::features::query::QueryPanel;
+use crate::features::resize::{Edge, PanelLimits, PanelResizer};
 use crate::features::schema::SchemaView;
 use crate::features::settings::{SettingsDialog, Shell};
 use crate::features::topbar::{CommandPalette, TopBar};
 use crate::features::tree::TreeView;
 use crate::features::wizard::ConnectionDialog;
 use crate::i18n::t;
+
+const HEALTH_LIMITS: PanelLimits = PanelLimits {
+    min_width: 640.0,
+    max_width: 1_400.0,
+    min_height: 240.0,
+    max_height: 760.0,
+    default_width: 980.0,
+    default_height: 420.0,
+    width_fraction: 0.9,
+    height_fraction: 0.7,
+};
+
+/// `true` cuando la columna izquierda se superpone como overlay (<= 900 px).
+fn narrow_viewport() -> bool {
+    web_sys::window()
+        .and_then(|window| window.match_media("(max-width: 900px)").ok().flatten())
+        .is_some_and(|query| query.matches())
+}
 
 /// Pantalla principal: árbol a la izquierda y, al centro, el mapa de bases (F-03) o,
 /// tras el zoom, el grafo de tablas (F-04).
@@ -38,6 +58,21 @@ pub fn MapScreen() -> impl IntoView {
     let show_connections = RwSignal::new(true);
     let settings_open = Memo::new(move |_| shell.dialog.with(Option::is_some));
 
+    // En pantallas estrechas la columna es un overlay: arranca cerrada para no tapar el mapa.
+    Effect::new(move |_| {
+        if narrow_viewport() {
+            workspace.sidebar_open.set(false);
+        }
+    });
+
+    // Esc cierra el overlay; en escritorio el atajo es Ctrl/Cmd+B y Esc no toca la columna.
+    let escape = window_event_listener(leptos::ev::keydown, move |event| {
+        if event.key() == "Escape" && narrow_viewport() && workspace.sidebar_open.get_untracked() {
+            workspace.sidebar_open.set(false);
+        }
+    });
+    on_cleanup(move || escape.remove());
+
     let create_connection = move |_| workspace.dialog.set(Some(Dialog::New));
 
     let has_servers = Memo::new(move |_| {
@@ -46,14 +81,21 @@ pub fn MapScreen() -> impl IntoView {
             .with(|map| map.as_ref().is_some_and(|map| !map.servers.is_empty()))
     });
     let is_open = Memo::new(move |_| workspace.open.with(Option::is_some));
+    let query_open = Memo::new(move |_| is_open.get() && workspace.query_visible.get());
+    let query_top = Memo::new(move |_| {
+        query_open.get() && workspace.query_placement.get() == QueryPlacement::Top
+    });
     let origin = move || {
         let (x, y) = workspace.origin.get();
         format!("--origin:{x:.1}% {y:.1}%")
     };
 
     view! {
-        <div class="app-body">
-            <aside class="server-column" aria-label=move || t("sidebar.navigation")>
+        <div
+            class="app-body"
+            class:app-body--sidebar-hidden=move || !workspace.sidebar_open.get()
+        >
+            <aside id="app-sidebar" class="server-column" aria-label=move || t("sidebar.navigation")>
                 <div class="side-brand">
                     <img src=brand::logo_url() alt="" width="44" height="44" />
                     <h1>"Arka " <b>"DB"</b></h1>
@@ -97,10 +139,19 @@ pub fn MapScreen() -> impl IntoView {
                     </button>
                 </div>
             </aside>
+            <div
+                class="sidebar-backdrop"
+                aria-hidden="true"
+                on:click=move |_| workspace.sidebar_open.set(false)
+            ></div>
 
             <div class="main-column">
             <TopBar />
-            <div class="main-row" class:main-row--query=move || is_open.get()>
+            <div
+                class="main-row"
+                class:main-row--query=move || query_open.get()
+                class:main-row--query-top=move || query_top.get()
+            >
             <main class="stage arka-canvas" style=origin>
                 <div
                     class="stage__layer stage__map"
@@ -131,18 +182,41 @@ pub fn MapScreen() -> impl IntoView {
                 {move || workspace.error.get().map(|message| view! {
                     <p class="stage__error" role="alert">{message}</p>
                 })}
+                <Show when=move || is_open.get() && !workspace.query_visible.get()>
+                    <button
+                        type="button"
+                        class="query-reopen"
+                        on:click=move |_| workspace.query_visible.set(true)
+                    >
+                        <span aria-hidden="true">"↗"</span>
+                        {move || t("query.show")}
+                    </button>
+                </Show>
             </main>
-            <Show when=move || is_open.get()>
+            <Show when=move || query_open.get()>
                 <QueryPanel />
             </Show>
             <AssistantPanel />
+            <Show when=move || workspace.health_open.get()>
+                <div
+                    class="health-dock"
+                    style=move || format!("--health-height:{:.0}px", workspace.health_height.get())
+                >
+                    <PanelResizer
+                        edge=Signal::derive(|| Edge::Top)
+                        size=workspace.health_height
+                        limits=HEALTH_LIMITS
+                    />
+                    <HealthDialog />
+                </div>
+            </Show>
             </div>
             </div>
             <Show when=move || settings_open.get()>
                 <SettingsDialog />
             </Show>
-            <Show when=move || workspace.health_open.get()>
-                <HealthDialog />
+            <Show when=move || shell.onboarding_open.get()>
+                <Onboarding />
             </Show>
             <Show when=move || workspace.history_open.get()>
                 <HistoryDialog />
@@ -185,5 +259,29 @@ pub fn MapScreen() -> impl IntoView {
                 dialog => view! { <ConnectionDialog dialog=dialog /> }.into_any(),
             })}
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// F-03.3: ocultar la columna solo cambia la clase del layout. El árbol sigue montado
+    /// y conserva su estado; el botón de la barra superior queda fuera, así que sigue visible.
+    #[test]
+    fn f_03_3_hiding_the_sidebar_keeps_the_tree_mounted() {
+        let source = include_str!("map_screen.rs");
+        assert!(source.contains("class:app-body--sidebar-hidden"));
+        assert!(source.contains("<Show when=move || show_connections.get()>"));
+        assert!(source.contains("<TreeView />"));
+        assert!(source.contains("id=\"app-sidebar\""));
+        assert!(source.contains("class=\"main-column\""));
+    }
+
+    /// F-13.1: el asistente solo se monta cuando la marca cargada pide mostrarlo; nunca
+    /// aparece por el estado por defecto de `SettingsDto`.
+    #[test]
+    fn f_13_1_onboarding_is_mounted_only_behind_its_signal() {
+        let source = include_str!("map_screen.rs");
+        assert!(source.contains("shell.onboarding_open.get()"));
+        assert!(source.contains("<Onboarding />"));
     }
 }

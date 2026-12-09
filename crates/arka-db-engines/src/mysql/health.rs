@@ -250,10 +250,34 @@ impl HealthReader for MySqlHealth {
 
         ensure_active(ctx)?;
         let locks = metric("locks", &mut gaps, async {
+            // MariaDB trae performance_schema desactivado por defecto: sin esto el usuario
+            // solo ve un error genérico y no sabe cómo arreglarlo.
+            let performance_schema: Option<i64> = connection
+                .query_first("SELECT @@performance_schema")
+                .await
+                .map_err(|error| {
+                    DomainError::new(
+                        "health.performance-schema",
+                        "No se pudo comprobar performance_schema",
+                    )
+                    .with_detail("cause", error.to_string())
+                })?;
+            if performance_schema == Some(0) {
+                return Err(DomainError::new(
+                    "health.performance-schema-off",
+                    "performance_schema está desactivado en el servidor; actívalo para ver bloqueos",
+                ));
+            }
             let waits: Vec<(u64, u64)> = connection
                 .query("SELECT REQUESTING_THREAD_ID, BLOCKING_THREAD_ID FROM performance_schema.data_lock_waits")
                 .await
-                .unwrap_or_default();
+                .map_err(|error| {
+                    DomainError::new(
+                        "health.locks-unavailable",
+                        "No se pudieron leer las esperas de bloqueo de performance_schema",
+                    )
+                    .with_detail("cause", error.to_string())
+                })?;
             let blockers: BTreeMap<u64, i64> = waits
                 .into_iter()
                 .filter_map(|(requesting, blocking)| {
@@ -269,7 +293,13 @@ impl HealthReader for MySqlHealth {
                      LIMIT 100",
                 )
                 .await
-                .map_err(mysql_error)?;
+                .map_err(|error| {
+                    DomainError::new(
+                        "health.locks-unavailable",
+                        "No se pudieron leer los bloqueos de performance_schema",
+                    )
+                    .with_detail("cause", error.to_string())
+                })?;
             let mut locks = Vec::with_capacity(rows.len());
             for (thread, schema, object, mode, status) in rows {
                 let relation = match (schema, object) {
