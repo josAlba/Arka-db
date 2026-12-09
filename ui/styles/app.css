@@ -7576,3 +7576,323 @@ kbd {
     animation: none;
   }
 }
+
+/* Preferencias de la UI -------------------------------------------------- */
+
+:root {
+  /* El editor y el grid leen este token; Ajustes lo sobrescribe en <html>. */
+  --editor-font-size: 13px;
+}
+
+/* Tema claro: refuerza los tokens de marca cuando Ajustes cambia data-theme.
+   Los valores salen de docs/brand/tokens.css; no se inventa ningún color. */
+:root[data-theme="light"] {
+  --bg-0: #fff8f1;
+  --bg-1: #ffffff;
+  --bg-2: #fff1e4;
+  --bg-3: #ffe7d3;
+  --bg-elevated: #ffffff;
+  --fg-1: #1b120d;
+  --fg-2: #5a463b;
+  --fg-3: #8a7466;
+  --line: #e9d5c4;
+  --line-strong: #d4b8a3;
+  --grid-dot: #f0ddcd;
+  color-scheme: light;
+}
+
+/* La densidad compacta reduce espacios de chrome, nunca la altura de las tablas
+   virtualizadas (el grid SQL mantiene ROW_HEIGHT = 28 px). */
+:root[data-density="compact"] .tree-row {
+  height: 20px;
+}
+
+:root[data-density="compact"] .side-nav__item,
+:root[data-density="compact"] .column-footer {
+  padding-top: var(--space-1);
+  padding-bottom: var(--space-1);
+}
+
+:root[data-density="compact"] .settings-form {
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+}
+
+:root[data-density="compact"] .popover__item,
+:root[data-density="compact"] .command-palette__item {
+  padding-top: 5px;
+  padding-bottom: 5px;
+}
+
+:root[data-density="compact"] .data-cell {
+  height: 26px;
+}
+
+/* El tamaño de fuente del editor es una preferencia; el grid conserva su fila fija. */
+.sql-editor__gutter,
+.sql-editor__highlight,
+.sql-editor__input,
+.sql-editor__empty {
+  font-size: var(--editor-font-size, 13px);
+}
+
+.query-grid,
+.data-grid {
+  font-size: var(--editor-font-size, 13px);
+}
+
+.query-grid tbody td,
+.data-cell {
+  line-height: 1;
+}
+
+/* Lanzador de la paleta: mismo aspecto que el antiguo campo de búsqueda. */
+.global-search--launcher {
+  width: 100%;
+  min-height: 38px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.global-search--launcher:hover {
+  border-color: var(--line-strong);
+}
+
+.global-search--launcher:focus-visible {
+  border-color: var(--accent);
+  outline-offset: 0;
+}
+
+.global-search__placeholder {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Paleta de comandos ---------------------------------------------------- */
+
+.command-palette {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 10vh var(--space-4) var(--space-4);
+  background: color-mix(in oklab, var(--bg-0) 78%, transparent);
+}
+
+.command-palette__panel {
+  display: flex;
+  flex-direction: column;
+  width: min(680px, 100%);
+  max-height: min(72vh, 640px);
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-16);
+  background: var(--bg-1);
+  box-shadow: var(--shadow-3);
+  animation: node-in 220ms ease-out;
+}
+
+.command-palette__search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--line);
+  color: var(--fg-3);
+}
+
+.command-palette__search input {
+  flex: 1;
+  min-width: 0;
+  padding: 2px 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--fg-1);
+  font-size: var(--text-16);
+}
+
+.command-palette__list {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-2);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.command-palette__section {
+  padding: var(--space-2) var(--space-2) var(--space-1);
+  color: var(--fg-3);
+  font-size: var(--text-12);
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.command-palette__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: 9px var(--space-2);
+  border: 0;
+  border-left: 2px solid transparent;
+  border-radius: var(--radius-8);
+  background: none;
+  color: var(--fg-1);
+  text-align: left;
+  cursor: pointer;
+}
+
+.command-palette__item:hover,
+.command-palette__item[aria-selected="true"] {
+  border-left-color: var(--brand-500);
+  background: var(--selection);
+}
+
+.command-palette__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+}
+
+.command-palette__glyph {
+  color: var(--brand-300);
+  font-family: var(--font-mono);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.command-palette__label {
+  overflow: hidden;
+  font-size: var(--text-13);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.command-palette__detail {
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--fg-3);
+  font-size: var(--text-12);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.command-palette__empty {
+  padding: var(--space-4);
+  color: var(--fg-3);
+  font-size: var(--text-13);
+}
+
+.command-palette__footer {
+  flex: none;
+  padding: var(--space-2) var(--space-4);
+  border-top: 1px solid var(--line);
+  color: var(--fg-3);
+  font-size: var(--text-12);
+}
+
+/* Ajustes General/Editor ------------------------------------------------- */
+
+.settings-dialog {
+  width: min(700px, 100%);
+}
+
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.settings-section h3 {
+  font-size: var(--text-13);
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--fg-2);
+}
+
+.settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.form-label {
+  color: var(--fg-2);
+  font-size: var(--text-12);
+}
+
+.settings-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.settings-option,
+.settings-check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--fg-1);
+  font-size: var(--text-13);
+}
+
+.settings-option {
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-8);
+  background: var(--bg-2);
+  cursor: pointer;
+}
+
+.settings-option:hover {
+  border-color: var(--line-strong);
+}
+
+.settings-option:has(input:checked) {
+  border-color: var(--accent);
+  background: color-mix(in oklab, var(--brand-500) 12%, var(--bg-2));
+}
+
+.settings-option input,
+.settings-check input {
+  accent-color: var(--accent);
+}
+
+.settings-check {
+  cursor: pointer;
+}
+
+.form-error {
+  color: var(--danger);
+  font-size: var(--text-12);
+}
+
+/* Movimiento reducido: gana a cualquier animación o transición de componente. */
+:root[data-reduce-motion="true"] {
+  --motion-instant: var(--motion-reduced);
+  --motion-quick: var(--motion-reduced);
+  --motion-smooth: var(--motion-reduced);
+  --motion-spring-snappy: var(--motion-reduced);
+  --motion-spring-soft: var(--motion-reduced);
+  --motion-draw: var(--motion-reduced);
+}
+
+:root[data-reduce-motion="true"] *,
+:root[data-reduce-motion="true"] *::before,
+:root[data-reduce-motion="true"] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}

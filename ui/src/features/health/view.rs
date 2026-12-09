@@ -22,6 +22,7 @@ use super::model::{
     METRIC_LOCKS, METRIC_SIZES, METRIC_UPTIME, ORDERS,
 };
 use crate::features::map::Workspace;
+use crate::i18n::t;
 use crate::ipc;
 
 /// Cadencia del refresco automático de salud.
@@ -340,7 +341,7 @@ pub fn HealthDialog() -> impl IntoView {
     let header_status = move || {
         let Some(snapshot) = state.snapshot.get() else {
             return view! {
-                <p class="health-subtitle">"Leyendo el estado del motor…"</p>
+                <p class="health-subtitle">{move || t("health.loading")}</p>
             }
             .into_any();
         };
@@ -372,7 +373,7 @@ pub fn HealthDialog() -> impl IntoView {
         }
         let Some(snapshot) = state.snapshot.get() else {
             return view! {
-                <p class="health-empty" role="status">"Esperando la primera lectura…"</p>
+                <p class="health-empty" role="status">{move || t("health.waiting")}</p>
             }
             .into_any();
         };
@@ -593,10 +594,10 @@ pub fn HealthDialog() -> impl IntoView {
         if let Some(message) = queries.error.get() {
             return view! {
                 <div class="health-unavailable" role="alert" aria-live="assertive">
-                    <strong>"No disponible"</strong>
+                    <strong>{move || t("health.unavailable")}</strong>
                     <span>{message}</span>
                     <span class="health-unavailable__hint">
-                        "Habilita el rol de monitorización o revisa la conexión e inténtalo de nuevo."
+                        {move || t("health.unavailable_hint")}
                     </span>
                 </div>
             }
@@ -604,19 +605,19 @@ pub fn HealthDialog() -> impl IntoView {
         }
         if queries.loading.get() && queries.page.get().is_none() {
             return view! {
-                <p class="health-empty" role="status">"Cargando consultas…"</p>
+                <p class="health-empty" role="status">{move || t("health.loading_queries")}</p>
             }
             .into_any();
         }
         let Some(page) = queries.page.get() else {
             return view! {
-                <p class="health-empty">"Sin datos de consultas."</p>
+                <p class="health-empty">{move || t("health.no_query_data")}</p>
             }
             .into_any();
         };
         if page.items.is_empty() {
             return view! {
-                <p class="health-empty">"Sin consultas en esta ventana."</p>
+                <p class="health-empty">{move || t("health.no_queries")}</p>
             }
             .into_any();
         }
@@ -699,7 +700,7 @@ pub fn HealthDialog() -> impl IntoView {
                 <div class="settings-header health-header">
                     <div>
                         <h2 id="health-title">
-                            "Salud · " <span class="health-header__connection">{move || connection_name()}</span>
+                            {move || t("health.title")} " · " <span class="health-header__connection">{move || connection_name()}</span>
                         </h2>
                         {header_status}
                     </div>
@@ -707,15 +708,19 @@ pub fn HealthDialog() -> impl IntoView {
                         <button
                             type="button"
                             class="button button--ghost"
-                            title="Actualizar ahora"
+                            title=move || t("common.refresh")
                             on:click=refresh
                         >
-                            {move || if state.loading.get() { "Actualizando…" } else { "Actualizar" }}
+                            {move || if state.loading.get() {
+                                t("common.refreshing")
+                            } else {
+                                t("common.refresh")
+                            }}
                         </button>
                         <button
                             type="button"
                             class="icon-button"
-                            aria-label="Cerrar salud"
+                            aria-label=move || t("health.close")
                             on:click=move |_| close()
                         >
                             "✕"
@@ -723,7 +728,7 @@ pub fn HealthDialog() -> impl IntoView {
                     </div>
                 </div>
 
-                <div class="settings-tabs" role="tablist" aria-label="Secciones de salud" on:keydown=tab_keys>
+                <div class="settings-tabs" role="tablist" aria-label=move || t("health.sections") on:keydown=tab_keys>
                     <button
                         type="button"
                         role="tab"
@@ -735,7 +740,7 @@ pub fn HealthDialog() -> impl IntoView {
                         tabindex=move || if tab.get() == HealthTab::Summary { "0" } else { "-1" }
                         on:click=move |_| tab.set(HealthTab::Summary)
                     >
-                        "Resumen"
+                        {move || t("health.summary")}
                     </button>
                     <button
                         type="button"
@@ -748,7 +753,7 @@ pub fn HealthDialog() -> impl IntoView {
                         tabindex=move || if tab.get() == HealthTab::Queries { "0" } else { "-1" }
                         on:click=move |_| tab.set(HealthTab::Queries)
                     >
-                        "Consultas"
+                        {move || t("health.queries")}
                     </button>
                 </div>
 
@@ -766,7 +771,7 @@ pub fn HealthDialog() -> impl IntoView {
                 >
                     {move || state.error.get().map(|message| view! {
                         <div class="health-unavailable" role="alert" aria-live="assertive">
-                            <strong>"No disponible"</strong>
+                            <strong>{move || t("health.unavailable")}</strong>
                             <span>{message}</span>
                         </div>
                     })}

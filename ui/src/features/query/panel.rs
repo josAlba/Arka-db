@@ -28,6 +28,7 @@ use super::model::{
 use super::timeline::{apply_phase, fail_running, finalize, PhaseView, QueryTimeline};
 use crate::features::map::Workspace;
 use crate::features::settings::{Shell, Tab};
+use crate::i18n::{t, tf};
 use crate::ipc;
 
 /// Estado reactivo del panel. Es `Copy` porque solo contiene signals.
@@ -750,6 +751,21 @@ pub fn QueryPanel() -> impl IntoView {
         }
     });
 
+    // La paleta de comandos puede pedir «Ejecutar consulta»; el panel reutiliza su flujo real
+    // de vista previa, confirmación y streaming.
+    Effect::new(move |_| {
+        let requested = workspace.run_requested.get();
+        if requested == 0 {
+            return;
+        }
+        if state.running.get_untracked() || state.sql.with(|sql| sql.trim().is_empty()) {
+            return;
+        }
+        if let Some(db) = workspace.open.get_untracked() {
+            state.start(db.connection, false);
+        }
+    });
+
     // Al terminar una consulta con filas, la línea de tiempo se pliega para que el grid tenga
     // altura garantizada. «Progreso» sigue visible y se puede desplegar cuando se quiera.
     Effect::new(move |_| {
@@ -1092,9 +1108,9 @@ pub fn QueryPanel() -> impl IntoView {
     };
 
     view! {
-        <aside class="query-panel" aria-label="Editor SQL y resultados">
+        <aside class="query-panel" aria-label=move || t("query.panel_aria")>
             <header class="query-panel__header">
-                <h2>"Consulta SQL"</h2>
+                <h2>{move || t("query.title")}</h2>
                 {move || db_label.get().map(|(database, connection)| {
                     let title = format!("{connection} · {database}");
                     view! {
@@ -1110,7 +1126,7 @@ pub fn QueryPanel() -> impl IntoView {
             <Show when=move || unlocked_here()>
                 <p class="query-unlock-banner" role="status">
                     <span class="query-unlock-banner__icon" aria-hidden="true">"⚠"</span>
-                    <span>"Escritura desbloqueada solo en esta sesión"</span>
+                    <span>{move || t("query.unlocked")}</span>
                 </p>
             </Show>
 
@@ -1125,7 +1141,7 @@ pub fn QueryPanel() -> impl IntoView {
                             state.unlock_open.set(true);
                         }
                     >
-                        "Desbloquear escritura"
+                        {move || t("query.unlock_write")}
                     </button>
                 </div>
             </Show>
@@ -1133,9 +1149,9 @@ pub fn QueryPanel() -> impl IntoView {
             <Show when=move || locked() && state.unlock_open.get()>
                 <form class="query-unlock" on:submit=submit_unlock>
                     <label class="query-unlock__label" for="query-unlock-name">
-                        {move || format!(
-                            "Escribe el nombre exacto de «{}» para habilitar escrituras en esta sesión.",
-                            connection_name.get().unwrap_or_default(),
+                        {move || tf(
+                            "query.unlock_prompt",
+                            &[("name", &connection_name.get().unwrap_or_default())],
                         )}
                     </label>
                     <div class="query-unlock__row">
@@ -1153,7 +1169,7 @@ pub fn QueryPanel() -> impl IntoView {
                             class="button button--danger"
                             disabled=move || !valid_confirmation()
                         >
-                            "Desbloquear"
+                            {move || t("query.unlock")}
                         </button>
                         <button
                             type="button"
@@ -1164,7 +1180,7 @@ pub fn QueryPanel() -> impl IntoView {
                                 state.unlock_name.set(String::new());
                             }
                         >
-                            "Cancelar"
+                            {move || t("common.cancel")}
                         </button>
                     </div>
                     {move || state.unlock_error.get().map(|message| view! {
@@ -1491,9 +1507,9 @@ pub fn QueryPanel() -> impl IntoView {
                 >
                     {move || {
                         if can_run_selection() {
-                            "Ejecutar selección"
+                            t("query.execute_selection")
                         } else {
-                            "Ejecutar"
+                            t("query.execute")
                         }
                     }}
                 </button>
@@ -1503,16 +1519,16 @@ pub fn QueryPanel() -> impl IntoView {
                     disabled=move || !state.running.get() || state.cancelling.get()
                     on:click=move |_| state.cancel()
                 >
-                    "Cancelar"
+                    {move || t("query.cancel")}
                 </button>
                 <button
                     type="button"
                     class="button button--ghost"
-                    title="Limpiar resultados"
+                    title=move || t("query.clear_results")
                     disabled=move || state.running.get()
                     on:click=move |_| state.clear()
                 >
-                    "Limpiar"
+                    {move || t("query.clear")}
                 </button>
                 <label class="query-panel__toggle">
                     <input
@@ -1522,10 +1538,10 @@ pub fn QueryPanel() -> impl IntoView {
                             state.continue_on_error.set(event_target_checked(&event))
                         }
                     />
-                    <span>"Continuar en error"</span>
+                    <span>{move || t("query.continue_on_error")}</span>
                 </label>
                 <span class="query-panel__hint">
-                    "Ctrl/Cmd + Intro ejecuta · Ctrl/Cmd + Mayús + Intro todo · Esc cancela"
+                    {move || t("query.hint")}
                 </span>
             </div>
 
@@ -1609,9 +1625,9 @@ pub fn QueryPanel() -> impl IntoView {
 
                             <Show when=move || requires_typed>
                                 <label class="query-warning__typed" for="query-confirm-typed">
-                                    {move || format!(
-                                        "Escribe el nombre exacto de «{}» para confirmar.",
-                                        connection_name.get().unwrap_or_default(),
+                                    {move || tf(
+                                        "query.confirm_typed",
+                                        &[("name", &connection_name.get().unwrap_or_default())],
                                     )}
                                 </label>
                                 <input
@@ -1634,14 +1650,14 @@ pub fn QueryPanel() -> impl IntoView {
                                     disabled=move || !preview_ready()
                                     on:click=move |_| confirm_query(workspace, state)
                                 >
-                                    "Ejecutar"
+                                    {move || t("query.execute")}
                                 </button>
                                 <button
                                     type="button"
                                     class="button"
                                     on:click=move |_| state.cancel_confirmation()
                                 >
-                                    "Cancelar"
+                                    {move || t("query.cancel")}
                                 </button>
                             </div>
                         </div>
@@ -1804,14 +1820,14 @@ pub fn QueryPanel() -> impl IntoView {
                         && state.summary.get().is_none()
                         && state.error.get().is_none()
                 }>
-                    <p class="query-empty">"Escribe una consulta y pulsa Ejecutar."</p>
+                    <p class="query-empty">{move || t("query.empty")}</p>
                 </Show>
 
                 <Show when=move || {
                     state.columns.with(Vec::is_empty)
                         && state.summary.get().is_some_and(|summary| summary.rows == 0)
                 }>
-                    <p class="query-empty">"Sentencia ejecutada sin filas."</p>
+                    <p class="query-empty">{move || t("query.no_rows")}</p>
                 </Show>
 
                 <div

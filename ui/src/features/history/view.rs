@@ -22,6 +22,7 @@ use super::model::{
     statement_kind_label, truncate_chars, validate_saved_query, GAP, PAGE_SIZE,
 };
 use crate::features::map::Workspace;
+use crate::i18n::{t, tf};
 use crate::ipc;
 
 /// Pestañas del diálogo.
@@ -35,11 +36,11 @@ enum HistoryTab {
 impl HistoryTab {
     const ALL: [HistoryTab; 3] = [HistoryTab::History, HistoryTab::Saved, HistoryTab::Audit];
 
-    fn label(self) -> &'static str {
+    fn label_key(self) -> &'static str {
         match self {
-            HistoryTab::History => "Historial",
-            HistoryTab::Saved => "Guardadas",
-            HistoryTab::Audit => "Auditoría",
+            HistoryTab::History => "history.tab.history",
+            HistoryTab::Saved => "history.tab.saved",
+            HistoryTab::Audit => "history.tab.audit",
         }
     }
 
@@ -553,7 +554,7 @@ pub fn HistoryDialog() -> impl IntoView {
                         runtime.connection.set((!value.is_empty()).then_some(value));
                     }
                 >
-                    <option value="" selected=all_selected>"Todas las conexiones"</option>
+                    <option value="" selected=all_selected>{move || t("history.all_connections")}</option>
                     {move || {
                         connection_options
                             .get()
@@ -568,15 +569,15 @@ pub fn HistoryDialog() -> impl IntoView {
         }
     };
 
-    let text_filter = move |label: &'static str, placeholder: &'static str| {
+    let text_filter = move |label_key: &'static str, placeholder_key: &'static str| {
         view! {
             <label class="history-filter history-filter--search">
-                <span class="history-filter__label">{label}</span>
+                <span class="history-filter__label">{move || t(label_key)}</span>
                 <input
                     class="field"
                     type="search"
                     autocomplete="off"
-                    placeholder=placeholder
+                    placeholder=move || t(placeholder_key)
                     prop:value=move || runtime.text.get()
                     on:input=move |event| runtime.text.set(event_target_value(&event))
                 />
@@ -603,7 +604,7 @@ pub fn HistoryDialog() -> impl IntoView {
                             }
                         }
                     >
-                        "Anterior"
+                        {move || t("common.previous")}
                     </button>
                     <button
                         type="button"
@@ -615,7 +616,7 @@ pub fn HistoryDialog() -> impl IntoView {
                             }
                         }
                     >
-                        "Siguiente"
+                        {move || t("common.next")}
                     </button>
                 </div>
             </div>
@@ -627,13 +628,13 @@ pub fn HistoryDialog() -> impl IntoView {
             <div class="history-toolbar">
                 {connection_select()}
                 {text_filter(
-                    "Filtrar esta página",
-                    "SQL, conexión, estado o tipo…",
+                    "history.filter_page",
+                    "history.filter_placeholder",
                 )}
                 <span class="history-toolbar__status" role="status" aria-live="polite">
                     {move || {
                         if runtime.history_loading.get() {
-                            "Actualizando…".to_owned()
+                            t("common.refreshing").to_owned()
                         } else {
                             String::new()
                         }
@@ -644,7 +645,7 @@ pub fn HistoryDialog() -> impl IntoView {
                     class="button button--ghost"
                     on:click=move |_| runtime.load_history()
                 >
-                    "Actualizar"
+                    {move || t("common.refresh")}
                 </button>
             </div>
         };
@@ -654,14 +655,14 @@ pub fn HistoryDialog() -> impl IntoView {
                 <div class="history-panel">
                     {toolbar}
                     <div class="history-error" role="alert" aria-live="assertive">
-                        <strong>"Historial no disponible"</strong>
+                        <strong>{move || t("history.unavailable")}</strong>
                         <span>{message}</span>
                         <button
                             type="button"
                             class="button button--ghost"
                             on:click=move |_| runtime.load_history()
                         >
-                            "Reintentar"
+                            {move || t("common.retry")}
                         </button>
                     </div>
                 </div>
@@ -672,7 +673,7 @@ pub fn HistoryDialog() -> impl IntoView {
             return view! {
                 <div class="history-panel">
                     {toolbar}
-                    <p class="history-empty" role="status">"Cargando historial…"</p>
+                    <p class="history-empty" role="status">{move || t("history.loading")}</p>
                 </div>
             }
             .into_any();
@@ -681,7 +682,7 @@ pub fn HistoryDialog() -> impl IntoView {
             return view! {
                 <div class="history-panel">
                     {toolbar}
-                    <p class="history-empty">"Sin datos del historial."</p>
+                    <p class="history-empty">{move || t("history.no_data")}</p>
                 </div>
             }
             .into_any();
@@ -692,13 +693,16 @@ pub fn HistoryDialog() -> impl IntoView {
         let page_has_items = !page.items.is_empty();
         let entries = filter_history(&page.items, &runtime.text.get());
         let scope = match runtime.connection.get() {
-            Some(connection) => format!("de «{}»", connection_name(workspace, &connection)),
-            None => "completo".to_owned(),
+            Some(connection) => tf(
+                "history.scope_connection",
+                &[("name", &connection_name(workspace, &connection))],
+            ),
+            None => t("history.scope_all").to_owned(),
         };
         let empty = if !page_has_items {
-            "Aún no hay consultas registradas. Ejecuta una consulta para verla aquí.".to_owned()
+            t("history.empty").to_owned()
         } else {
-            "Ninguna entrada de esta página coincide con el filtro.".to_owned()
+            t("history.filter_empty").to_owned()
         };
 
         let table = if entries.is_empty() {
@@ -808,7 +812,7 @@ pub fn HistoryDialog() -> impl IntoView {
                             view! {
                                 <div class="history-confirm" role="alert">
                                     <span>
-                                        "¿Limpiar el historial " {scope.clone()} "? No se puede deshacer."
+                                        {tf("history.clear_confirm", &[("scope", &scope)])}
                                     </span>
                                     <button
                                         type="button"
@@ -816,14 +820,18 @@ pub fn HistoryDialog() -> impl IntoView {
                                         disabled=move || runtime.clear_busy.get()
                                         on:click=move |_| runtime.clear_history()
                                     >
-                                        {move || if runtime.clear_busy.get() { "Limpiando…" } else { "Sí, limpiar" }}
+                                        {move || if runtime.clear_busy.get() {
+                                            t("history.clearing")
+                                        } else {
+                                            t("history.clear_yes")
+                                        }}
                                     </button>
                                     <button
                                         type="button"
                                         class="button button--ghost"
                                         on:click=move |_| runtime.confirm_clear.set(false)
                                     >
-                                        "Cancelar"
+                                        {move || t("common.cancel")}
                                     </button>
                                 </div>
                             }
@@ -854,7 +862,7 @@ pub fn HistoryDialog() -> impl IntoView {
         let toolbar = view! {
             <div class="history-toolbar">
                 {connection_select()}
-                {text_filter("Filtrar", "Nombre, carpeta, conexión, SQL o etiqueta…")}
+                {text_filter("history.filter", "history.saved_filter_placeholder")}
                 <span class="history-toolbar__status" role="status" aria-live="polite">
                     {move || {
                         if runtime.saved_loading.get() {
@@ -1080,7 +1088,7 @@ pub fn HistoryDialog() -> impl IntoView {
         let toolbar = view! {
             <div class="history-toolbar">
                 {connection_select()}
-                {text_filter("Filtrar esta página", "Acción, riesgo, resultado, conexión…")}
+                {text_filter("history.filter_page", "history.audit_filter_placeholder")}
                 <span class="history-toolbar__status" role="status" aria-live="polite">
                     {move || {
                         if runtime.audit_loading.get() {
@@ -1342,16 +1350,16 @@ pub fn HistoryDialog() -> impl IntoView {
             >
                 <div class="settings-header history-header">
                     <div>
-                        <h2 id="history-title">"Historial"</h2>
+                        <h2 id="history-title">{move || t("history.title")}</h2>
                         <p class="history-subtitle">
-                            "Consultas ejecutadas, consultas guardadas y auditoría. El SQL se muestra redactado."
+                            {move || t("history.tabs_aria")}
                         </p>
                     </div>
                     <div class="history-header__actions">
                         <button
                             type="button"
                             class="icon-button"
-                            aria-label="Cerrar historial"
+                            aria-label=move || t("history.close")
                             on:click=move |_| close()
                         >
                             "✕"
@@ -1362,7 +1370,7 @@ pub fn HistoryDialog() -> impl IntoView {
                 <div
                     class="settings-tabs history-tabs"
                     role="tablist"
-                    aria-label="Historial, consultas guardadas y auditoría"
+                    aria-label=move || t("history.tabs_aria")
                     on:keydown=tab_keys
                 >
                     {HistoryTab::ALL
@@ -1389,7 +1397,7 @@ pub fn HistoryDialog() -> impl IntoView {
                                         runtime.tab.set(tab);
                                     }
                                 >
-                                    {tab.label()}
+                                    {move || t(tab.label_key())}
                                 </button>
                             }
                         })
