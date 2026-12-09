@@ -25,10 +25,11 @@ Una app de escritorio local, escrita en Rust.
 </div>
 
 > [!NOTE]
-> Arka DB está **en desarrollo**. La versión 0.5.0 incluye mapa, ERD, editor SQL con streaming, edición de datos,
-> DDL/diff/migraciones, salud/optimizador, dumps, Redis, historial, IA inline, ajustes con tema claro y paleta de
-> comandos. La i18n cubre el chrome principal; algunos formularios profundos siguen en español. Los instaladores de
-> la [página de releases](https://github.com/josAlba/Arka-db/releases) no están firmados.
+> Arka DB está **en desarrollo**. La versión 0.6.0 incluye mapa, ERD, editor SQL con streaming, edición de datos,
+> DDL/diff/migraciones, salud/optimizador, dumps, Redis, historial, IA inline, ajustes con tema claro, paleta de
+> comandos, onboarding de primera ejecución, logos oficiales, columna izquierda ocultable y consulta acoplable a la
+> derecha/arriba o en ventana. La i18n cubre el chrome principal; algunos formularios profundos siguen en español.
+> Los instaladores de la [página de releases](https://github.com/josAlba/Arka-db/releases) no están firmados.
 >
 > Las capturas son de la interfaz real con datos de ejemplo.
 
@@ -36,8 +37,9 @@ Una app de escritorio local, escrita en Rust.
 
 ### Todo de un vistazo
 
-La pantalla de inicio muestra cada servidor con su estado, latencia y bases de datos, sin líneas entre ellos. A
-partir de cinco conexiones las tarjetas se compactan para que sigan cabiendo.
+La pantalla de inicio muestra cada servidor con su estado, latencia, logo oficial del motor y bases de datos, sin
+líneas entre ellos. A partir de cinco conexiones las tarjetas se compactan para que sigan cabiendo. La **columna
+izquierda** se oculta y muestra con un botón o `Ctrl/⌘ B` sin perder selección, scroll ni nodos expandidos.
 
 <img src="docs/screenshots/server-map-many.png" alt="Pantalla de inicio con diez conexiones en tarjetas compactas" />
 
@@ -56,6 +58,21 @@ catálogo, ejecuta solo la selección, muestra una línea de tiempo por fases y 
 falló. Las sentencias destructivas piden confirmación firmada.
 
 <img src="docs/screenshots/query.png" alt="Editor SQL con resultados, línea de tiempo y estado por sentencia" />
+
+### Primera ejecución
+
+La primera vez que abres la app, un wizard de bienvenida te guía por **Perfil → Apariencia → IA opcional → Primera
+conexión** y termina con un resumen. Cada paso se puede saltar (`Saltar`, `Saltar todo`), el paso de IA no hace
+ninguna llamada si lo saltas y la marca se guarda: **no vuelve a aparecer**. En Ajustes › General puedes volver a
+mostrarlo.
+
+<img src="docs/screenshots/onboarding.png" alt="Wizard de primeros pasos con Perfil, Apariencia, IA opcional y Primera conexión" />
+
+### Ubicación de la consulta
+
+La consulta puede acoplarse a la **derecha** (por defecto), **arriba** o abrirse en una **ventana independiente**
+desde los iconos de su cabecera. Cambiar de sitio conserva SQL, resultados, selección y línea de tiempo; la ventana
+usa el mismo bus CQRS y se enfoca si ya está abierta.
 
 ### Salud, consultas y optimización
 
@@ -230,7 +247,7 @@ flowchart LR
 | Área | Estado |
 |---|---|
 | Fundaciones: workspace, contrato IPC, bus CQRS y CI | ✅ |
-| Mapa de inicio y árbol de conexiones | ✅ Con grupos, favoritos, entornos y solo lectura |
+| Mapa de inicio y árbol de conexiones | ✅ Logos oficiales, grupos, favoritos, entornos, solo lectura y columna ocultable |
 | Grafo de tablas | 🟡 Núcleo y render; faltan filtros, layouts y virtualización |
 | Conexiones | ✅ Crear, editar, duplicar, borrar, grupos, favoritos y desbloqueo |
 | Asistente IA | 🟡 OpenRouter + IA inline con diff; faltan streaming y otros proveedores |
@@ -242,7 +259,8 @@ flowchart LR
 | Catálogo de motores | 🟡 25 motores; 6 con adaptador |
 | Edición de datos | ✅ Grid, edición por PK y borrado; faltan INSERT/duplicar |
 | DDL, diff y migraciones | ✅ DDL, comparación, plan y apply con token; faltan índices/rutinas |
-| Ajustes, paleta e i18n | 🟡 Tema/densidad/idioma/paleta; i18n profundo parcial |
+| Ajustes, paleta e i18n | 🟡 Tema/densidad/idioma/paleta/onboarding; i18n profundo parcial |
+| Ubicación de consulta y ventana | ✅ Derecha, arriba o ventana independiente |
 
 El plan por versiones está en el [roadmap](docs/sdd/10-roadmap.md).
 
@@ -279,8 +297,9 @@ databases; opening one reveals an ER graph of its tables. It connects to Postgre
 and InfluxDB, with TLS and SSH tunnels. It has a SQL editor with dialect highlighting, autocomplete, selection
 execution, streaming results, cancellation, per-statement status and a phase timeline; health/query inspection;
 rule-based optimization; dumps/restore; Redis keyspace and console; history/audit; and an opt-in AI assistant that can
-rewrite SQL with a diff. It also has data editing, DDL/schema diff/migrations, settings with light theme and a
-command palette; installers are unsigned.
+rewrite SQL with a diff. It also has data editing, DDL/schema diff/migrations, settings with light theme, a command
+palette, a first-run onboarding wizard, official engine logos, a collapsible sidebar, and a query panel that can dock
+right/top or open in its own window; installers are unsigned.
 
 ## Licencia
 

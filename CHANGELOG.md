@@ -6,6 +6,20 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
 > **En desarrollo.** `v0.1.0` se etiquetó pero no llegó a publicarse. El changelog registra la documentación, las
 > decisiones y el código que ya compila y pasa CI.
 
+## [0.6.0] - 2026-12-09
+
+### Added
+- Onboarding de primera ejecución en pasos (perfil, apariencia, IA opcional con Saltar, primera conexión) que solo se
+  muestra una vez y puede repetirse desde Ajustes.
+- Logos oficiales de motores (Simple Icons, CC0) en catálogo, wizard, mapa, árbol y paleta, con fallback a iniciales.
+- Columna izquierda ocultable con botón y `Ctrl/Cmd+B`, conservando selección/scroll/expansión; overlay en estrecho.
+- Consulta acoplable a la derecha o arriba sin perder estado, y apertura en ventana independiente con el mismo bus CQRS.
+
+### Known limitations
+- La ventana independiente no hereda resultados/timeline ya pintados; recibe conexión, base y SQL.
+- Logos no disponibles en Simple Icons (Greenplum, QuestDB, Yugabyte) usan iniciales.
+- El estado de la columna no se persiste entre sesiones.
+
 ## [0.5.0] - 2026-12-09
 
 Oleadas **Datos/esquema** y **Productividad**: edición de datos, DDL/diff/migraciones, ajustes, tema claro, paleta de

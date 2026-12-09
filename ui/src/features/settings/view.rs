@@ -212,6 +212,16 @@ fn GeneralForm() -> impl IntoView {
                 </div>
             </section>
 
+            <section class="settings-section" aria-labelledby="settings-onboarding">
+                <h3 id="settings-onboarding">{move || t("settings.onboarding")}</h3>
+                <p class="form-hint">{move || t("settings.onboarding.hint")}</p>
+                <div class="settings-actions">
+                    <button type="button" class="button" on:click=move |_| shell.reset_onboarding()>
+                        {move || t("settings.onboarding.reset")}
+                    </button>
+                </div>
+            </section>
+
             {status_view(status)}
             <div class="settings-actions">
                 <button type="submit" class="button button--primary">

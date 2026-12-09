@@ -29,6 +29,9 @@ pub struct SettingsDto {
     pub row_limit: u32,
     /// `0` significa sin timeout.
     pub statement_timeout_ms: u32,
+    /// `true` cuando el asistente de primera ejecución ya se completó.
+    #[serde(default)]
+    pub onboarded: bool,
 }
 
 impl Default for SettingsDto {
@@ -46,6 +49,7 @@ impl Default for SettingsDto {
             editor_font_size: 13,
             row_limit: 10_000,
             statement_timeout_ms: 0,
+            onboarded: false,
         }
     }
 }
@@ -69,6 +73,28 @@ impl Message for SavePreferences {
     type Output = ();
 }
 impl CommandMessage for SavePreferences {}
+
+/// Marca el asistente de primera ejecución como completado. No toca perfil, IA ni preferencias.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompleteOnboarding;
+
+impl Message for CompleteOnboarding {
+    const TYPE: &'static str = "settings.complete_onboarding";
+    const KIND: MessageKind = MessageKind::Command;
+    type Output = ();
+}
+impl CommandMessage for CompleteOnboarding {}
+
+/// Vuelve a mostrar el asistente de primera ejecución en el siguiente arranque.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResetOnboarding;
+
+impl Message for ResetOnboarding {
+    const TYPE: &'static str = "settings.reset_onboarding";
+    const KIND: MessageKind = MessageKind::Command;
+    type Output = ();
+}
+impl CommandMessage for ResetOnboarding {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GetSettings;
@@ -267,6 +293,24 @@ mod tests {
         assert_eq!(dto.editor_font_size, 13);
         assert_eq!(dto.row_limit, 10_000);
         assert_eq!(dto.statement_timeout_ms, 0);
+    }
+
+    #[test]
+    fn f_13_settings_dto_defaults_onboarded_to_false_when_it_is_absent() {
+        let dto: SettingsDto =
+            serde_json::from_str(r#"{"displayName":"Ada"}"#).expect("deserializa");
+        assert!(!dto.onboarded);
+
+        let payload = serde_json::to_value(SettingsDto::default()).expect("serializa");
+        assert_eq!(payload["onboarded"].as_bool(), Some(false));
+    }
+
+    #[test]
+    fn f_13_onboarding_commands_are_commands_with_stable_types() {
+        assert_eq!(CompleteOnboarding::TYPE, "settings.complete_onboarding");
+        assert_eq!(CompleteOnboarding::KIND, MessageKind::Command);
+        assert_eq!(ResetOnboarding::TYPE, "settings.reset_onboarding");
+        assert_eq!(ResetOnboarding::KIND, MessageKind::Command);
     }
 
     #[test]

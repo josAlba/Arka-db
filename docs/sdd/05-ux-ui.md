@@ -35,7 +35,9 @@
 ```
 
 - **Barra superior**: marca, navegación (Inicio, Esquema, Consultas, Datos, Historial), paleta, ajustes.
-- **Columna izquierda**: todos los servidores, agrupados, con búsqueda, filtros y `+ Añadir`. Se puede colapsar a iconos.
+- **Columna izquierda**: todos los servidores, agrupados, con búsqueda, filtros y `+ Añadir`. Se puede **ocultar/mostrar**
+  con un botón en la barra superior y `Ctrl/Cmd+B`; al ocultarla, el centro ocupa todo el ancho y conserva selección,
+  scroll y estado. En móvil/estrecho se abre como panel superpuesto.
 - **Centro**: el mapa (sin aristas) o, al entrar en un esquema, el grafo ER (con aristas).
 - **Inspector derecho**: detalle del servidor/base/objeto seleccionado; se pliega en anchos pequeños.
 - **Dock inferior**: ejecuciones activas, progreso, cancelar; solo aparece si hay algo en curso o si se abre.
@@ -255,6 +257,24 @@
 `MapCanvas` · `ServerCard` · `DatabaseChip` · `SchemaGraph` · `PlanGraph` · `KeyInspector` · `CommandPalette` ·
 `Inspector` · `StatusBadge` · `EnvironmentBadge`.
 
+## Onboarding de primera ejecución
+
+```
+┌ Bienvenido a Arka DB ─────────────────────────────────────────────── 1/4 ┐
+│  Tu mapa de datos, tus consultas y tu esquema. Configuremos lo básico.   │
+│                                                                          │
+│  Nombre: [Ada Lovelace________]   Correo (opcional): [____________]     │
+│  [ ] Usar Gravatar                                                        │
+│                                                                          │
+│                                              [Saltar todo]  [Siguiente]  │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+- Cuatro pasos con «Atrás»/«Siguiente»; el paso de IA y el de primera conexión tienen **Saltar**.
+- Al terminar (o saltar todo) se guarda `onboarded=true`; no vuelve a mostrarse.
+- «Volver a mostrar el asistente» en Ajustes › General.
+- Sin red salvo que se configure IA y se pulse probar; sin telemetría.
+
 ## Patrón Wizard
 ```
 ┌ Nueva conexión ─────────────────────────────────────────── ① Motor ─ ② Servidor ─ ③ Contexto ─ ④ Resumen ┐
@@ -304,6 +324,9 @@
   `Esc`, `Ctrl/Cmd+Space`. Al insertar, respeta el prefijo ya escrito y no duplica comillas.
 - **Estados**: vacío con ejemplo, cargando catálogo (solo keywords/funciones), error de tokenización (texto plano, sin
   bloquear), consulta en curso (borde de acento y barra de estado).
+- **Ubicación**: en la cabecera del panel hay tres iconos — acoplar a la derecha, acoplar arriba y abrir en ventana
+  independiente. El elegido se recuerda por sesión. En «arriba», el editor ocupa el ancho completo y el mapa/esquema
+  queda debajo; en ventana, la UI muestra solo la consulta con su conexión/base.
 - **Teclado**: `Tab` inserta dos espacios si no hay popup; `Ctrl/Cmd+Enter` ejecuta la selección si hay texto
   seleccionado (si no, todo); `Ctrl/Cmd+Shift+Enter` ejecuta todo; `Esc` cierra el popup o cancela.
 - **Ejecutar selección**: el botón principal y la barra de estado cambian a «Ejecutar selección» cuando hay una

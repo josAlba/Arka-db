@@ -26,7 +26,7 @@ use super::model::{
     StatementMark, OVERSCAN_ROWS, ROW_HEIGHT,
 };
 use super::timeline::{apply_phase, fail_running, finalize, PhaseView, QueryTimeline};
-use crate::features::map::Workspace;
+use crate::features::map::{QueryPlacement, Workspace};
 use crate::features::settings::{Shell, Tab};
 use crate::i18n::{t, tf};
 use crate::ipc;
@@ -737,6 +737,26 @@ fn spacer_row(rows: usize, columns: usize) -> AnyView {
     .into_any()
 }
 
+/// Icono del conmutador de ubicación: la barra naranja marca dónde queda el panel.
+fn placement_icon(placement: QueryPlacement) -> AnyView {
+    match placement {
+        QueryPlacement::Right => view! {
+            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                <path d="M15 4v16" />
+            </svg>
+        }
+        .into_any(),
+        QueryPlacement::Top => view! {
+            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                <path d="M3 10h18" />
+            </svg>
+        }
+        .into_any(),
+    }
+}
+
 #[component]
 pub fn QueryPanel() -> impl IntoView {
     let workspace = expect_context::<Workspace>();
@@ -1107,6 +1127,23 @@ pub fn QueryPanel() -> impl IntoView {
         confirmation_for(&preview, &name, &state.typed_confirmation.get()).is_ok()
     };
 
+    // Abrir en ventana (F-06): la ventana nueva reutiliza el mismo SQL visible, sin secretos.
+    // El panel actual no se remonta; si el navegador no es Tauri se explica sin romper nada.
+    let window_error = RwSignal::new(None::<String>);
+    let open_window = move |_| {
+        let Some(db) = workspace.open.get_untracked() else {
+            return;
+        };
+        let sql = state.sql.get_untracked();
+        let sql = (!sql.trim().is_empty()).then_some(sql);
+        window_error.set(None);
+        spawn_local(async move {
+            if let Err(error) = ipc::open_query_window(db.connection, db.database, sql).await {
+                window_error.set(Some(error.message().to_owned()));
+            }
+        });
+    };
+
     view! {
         <aside class="query-panel" aria-label=move || t("query.panel_aria")>
             <header class="query-panel__header">
@@ -1121,7 +1158,48 @@ pub fn QueryPanel() -> impl IntoView {
                     }
                     .into_any()
                 })}
+                <div
+                    class="query-panel__placement"
+                    role="group"
+                    aria-label=move || t("query.placement.group")
+                >
+                    {QueryPlacement::ALL
+                        .into_iter()
+                        .map(|placement| {
+                            view! {
+                                <button
+                                    type="button"
+                                    class="query-panel__placement-button"
+                                    aria-pressed=move || {
+                                        (workspace.query_placement.get() == placement).to_string()
+                                    }
+                                    title=move || t(placement.label_key())
+                                    aria-label=move || t(placement.label_key())
+                                    on:click=move |_| workspace.query_placement.set(placement)
+                                >
+                                    {placement_icon(placement)}
+                                </button>
+                            }
+                        })
+                        .collect_view()}
+                    <button
+                        type="button"
+                        class="query-panel__placement-button"
+                        title=move || t("query.placement.window")
+                        aria-label=move || t("query.placement.window")
+                        on:click=open_window
+                    >
+                        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                            <rect x="3" y="5" width="12" height="11" rx="2" />
+                            <path d="M9 20h9a3 3 0 0 0 3-3V8" />
+                        </svg>
+                    </button>
+                </div>
             </header>
+
+            {move || window_error.get().map(|message| view! {
+                <p class="query-panel__window-error" role="alert">{message}</p>
+            })}
 
             <Show when=move || unlocked_here()>
                 <p class="query-unlock-banner" role="status">

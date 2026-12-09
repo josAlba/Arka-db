@@ -13,6 +13,51 @@ use leptos::prelude::*;
 use crate::features::tree::model::{self, DbRef, TableRef};
 use crate::ipc;
 
+/// Ubicación del panel de consulta dentro del espacio de trabajo (F-06).
+///
+/// El panel no se remonta al cambiar de sitio: solo cambia el contenedor y su clase.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum QueryPlacement {
+    /// Columna a la derecha del mapa (disposición histórica).
+    #[default]
+    Right,
+    /// Franja horizontal encima del mapa y del grafo.
+    Top,
+}
+
+impl QueryPlacement {
+    pub const ALL: [Self; 2] = [Self::Right, Self::Top];
+
+    /// Clave i18n del botón que acopla el panel en esta ubicación.
+    pub const fn label_key(self) -> &'static str {
+        match self {
+            Self::Right => "query.placement.right",
+            Self::Top => "query.placement.top",
+        }
+    }
+
+    pub const fn is_top(self) -> bool {
+        matches!(self, Self::Top)
+    }
+
+    /// La otra ubicación disponible; base de los atajos y de los tests.
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Right => Self::Top,
+            Self::Top => Self::Right,
+        }
+    }
+}
+
+/// Clave i18n del botón que oculta o muestra la columna izquierda.
+pub const fn sidebar_label_key(open: bool) -> &'static str {
+    if open {
+        "topbar.sidebar_hide"
+    } else {
+        "topbar.sidebar_show"
+    }
+}
+
 /// Diálogo abierto sobre la pantalla principal.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dialog {
@@ -41,6 +86,9 @@ pub struct Workspace {
     pub error: RwSignal<Option<String>>,
     /// Base abierta en el grafo; `None` es el mapa de inicio.
     pub open: RwSignal<Option<DbRef>>,
+    /// Columna izquierda visible. Al ocultarla no se desmonta el árbol: conserva scroll,
+    /// expansión y selección.
+    pub sidebar_open: RwSignal<bool>,
     /// Diálogo de salud y consultas del motor (F-15.1/F-15.2).
     pub health_open: RwSignal<bool>,
     /// Historial, consultas guardadas y auditoría (F-11.1/F-11.2/F-11.3).
@@ -49,6 +97,8 @@ pub struct Workspace {
     pub optimize_open: RwSignal<bool>,
     /// SQL que «Abrir en el editor» deja pendiente; el panel lo consume y lo limpia.
     pub editor_sql: RwSignal<Option<String>>,
+    /// Ubicación del panel de consulta (derecha o arriba); no remonta el panel.
+    pub query_placement: RwSignal<QueryPlacement>,
     /// Petición de ejecución desde la paleta; el panel consume el incremento.
     pub run_requested: RwSignal<u64>,
     /// Conexión desbloqueada para escritura en esta sesión (F-01.3). La comparten el editor
@@ -57,6 +107,8 @@ pub struct Workspace {
     pub selected: RwSignal<Option<TableRef>>,
     /// Punto (en % del lienzo) hacia el que se hace el zoom.
     pub origin: RwSignal<(f64, f64)>,
+    /// `true` cuando la primera carga de conexiones y mapa ha terminado (o no aplica).
+    pub loaded: RwSignal<bool>,
     loading: StoredValue<HashSet<String>>,
     graph_loading: StoredValue<HashSet<DbRef>>,
 }
@@ -74,21 +126,31 @@ impl Workspace {
             expanded: RwSignal::new(HashSet::new()),
             error: RwSignal::new(None),
             open: RwSignal::new(None),
+            sidebar_open: RwSignal::new(true),
             health_open: RwSignal::new(false),
             history_open: RwSignal::new(false),
             optimize_open: RwSignal::new(false),
             editor_sql: RwSignal::new(None),
+            query_placement: RwSignal::new(QueryPlacement::default()),
             run_requested: RwSignal::new(0),
             unlocked: RwSignal::new(None),
             selected: RwSignal::new(None),
             origin: RwSignal::new((50.0, 50.0)),
+            loaded: RwSignal::new(false),
             loading: StoredValue::new(HashSet::new()),
             graph_loading: StoredValue::new(HashSet::new()),
         }
     }
 
+    /// Alterna la columna izquierda. El `<aside>` y el árbol siguen montados: solo cambia
+    /// su visibilidad, así que scroll, expansión y selección se conservan.
+    pub fn toggle_sidebar(self) {
+        self.sidebar_open.update(|open| *open = !*open);
+    }
+
     pub fn refresh(self) {
         if !ipc::is_tauri() {
+            self.loaded.set(true);
             return;
         }
         wasm_bindgen_futures::spawn_local(async move {
@@ -112,6 +174,7 @@ impl Workspace {
                 }
                 Err(error) => self.error.set(Some(error.message().to_owned())),
             }
+            self.loaded.set(true);
         });
     }
 
@@ -338,5 +401,52 @@ impl Workspace {
 impl Default for Workspace {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f_03_3_sidebar_starts_open_and_toggles_both_ways() {
+        let workspace = Workspace::new();
+        assert!(workspace.sidebar_open.get_untracked());
+
+        workspace.toggle_sidebar();
+        assert!(!workspace.sidebar_open.get_untracked());
+
+        workspace.toggle_sidebar();
+        assert!(workspace.sidebar_open.get_untracked());
+    }
+
+    #[test]
+    fn f_03_3_sidebar_button_label_matches_the_next_action() {
+        assert_eq!(sidebar_label_key(true), "topbar.sidebar_hide");
+        assert_eq!(sidebar_label_key(false), "topbar.sidebar_show");
+        assert_ne!(sidebar_label_key(true), sidebar_label_key(false));
+    }
+
+    #[test]
+    fn f_06_1_query_placement_defaults_to_right() {
+        assert_eq!(QueryPlacement::default(), QueryPlacement::Right);
+        assert!(!QueryPlacement::Right.is_top());
+        assert!(QueryPlacement::Top.is_top());
+    }
+
+    #[test]
+    fn f_06_1_query_placement_toggles_between_both_sides() {
+        assert_eq!(QueryPlacement::Right.toggle(), QueryPlacement::Top);
+        assert_eq!(QueryPlacement::Top.toggle(), QueryPlacement::Right);
+    }
+
+    #[test]
+    fn f_06_1_query_placement_labels_match_their_side() {
+        assert_eq!(QueryPlacement::Right.label_key(), "query.placement.right");
+        assert_eq!(QueryPlacement::Top.label_key(), "query.placement.top");
+        assert_eq!(
+            QueryPlacement::ALL,
+            [QueryPlacement::Right, QueryPlacement::Top]
+        );
     }
 }
