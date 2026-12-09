@@ -7,7 +7,8 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::features::backup::supports_backup;
-use crate::features::icons::ConnectionIcon;
+use crate::features::icons::{identity, ConnectionIcon};
+use crate::features::logos::{self, Logo};
 use crate::features::map::{Dialog, Workspace};
 use crate::features::tree::model::{self, Row, RowKind};
 use crate::i18n::{t, tf};
@@ -270,10 +271,23 @@ fn row_view(workspace: Workspace, row: Row) -> impl IntoView {
             </button>
             <button type="button" class="tree-row__main" on:click=activate title=title>
                 {match row.look {
-                    Some((kind, custom, color)) => view! {
-                        <ConnectionIcon engine_kind=kind icon=custom color=color size=15 />
+                    Some((kind, custom, color)) => {
+                        // El logo oficial solo sustituye al monograma; el icono elegido manda.
+                        match custom.is_none().then(|| logos::engine_logo(kind)).flatten() {
+                            Some(svg) => view! {
+                                <Logo
+                                    svg=Some(svg)
+                                    size=16
+                                    color=identity(kind, color.as_deref())
+                                />
+                            }
+                            .into_any(),
+                            None => view! {
+                                <ConnectionIcon engine_kind=kind icon=custom color=color size=15 />
+                            }
+                            .into_any(),
+                        }
                     }
-                    .into_any(),
                     None => view! {
                         <span class=format!("tree-icon tree-icon--{}", icon(&row.kind)) aria-hidden="true"></span>
                     }

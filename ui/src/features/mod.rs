@@ -10,6 +10,7 @@ mod fixtures;
 pub mod health;
 pub mod history;
 pub mod icons;
+pub mod logos;
 pub mod map;
 pub mod query;
 pub mod redis;
