@@ -1,0 +1,871 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Lectura y edición de datos para SQLite (F-08).
+//!
+//! `rusqlite` es síncrono: todo corre en `spawn_blocking`. La cancelación usa
+//! `sqlite3_interrupt` y la escritura se aplica en una transacción. Los identificadores se citan
+//! y los valores viajan como parámetros nativos.
+
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use arka_db_core::connections::{ConnectionProfile, ConnectionSecrets};
+use arka_db_core::data::{
+    CellEdit, DataApplyRequest, DataApplyResult, DataPage, DataReader, DataWriter, PageRequest,
+    RowPatch,
+};
+use arka_db_core::query::{CellValue, ColumnMeta};
+use arka_db_core::shared::{AppResult, Ctx, DomainError};
+use rusqlite::types::{Value as SqlValue, ValueRef};
+use rusqlite::{Connection, ErrorCode, OpenFlags};
+
+use crate::data_sql::{guard_write, preview, qualified_name, DataDialect};
+
+const CANCEL_POLL: Duration = Duration::from_millis(50);
+
+/// Adaptador de datos SQLite.
+pub struct SqliteData;
+
+impl SqliteData {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl Default for SqliteData {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl DataReader for SqliteData {
+    async fn page(
+        &self,
+        profile: &ConnectionProfile,
+        _secrets: &ConnectionSecrets,
+        request: &PageRequest,
+        ctx: &Ctx,
+    ) -> AppResult<DataPage> {
+        let path = sqlite_path(profile)?;
+        let read_only = profile.read_only().is_locked();
+        let request = request.clone();
+        let ctx = ctx.clone();
+
+        tokio::task::spawn_blocking(move || page_blocking(&path, read_only, &request, &ctx))
+            .await
+            .map_err(join_error)?
+    }
+}
+
+#[async_trait::async_trait]
+impl DataWriter for SqliteData {
+    async fn apply(
+        &self,
+        profile: &ConnectionProfile,
+        _secrets: &ConnectionSecrets,
+        request: &DataApplyRequest,
+        ctx: &Ctx,
+    ) -> AppResult<DataApplyResult> {
+        guard_write(profile, request)?;
+        let path = sqlite_path(profile)?;
+        let request = request.clone();
+        let ctx = ctx.clone();
+
+        tokio::task::spawn_blocking(move || apply_blocking(&path, &request, &ctx))
+            .await
+            .map_err(join_error)?
+    }
+}
+
+fn page_blocking(
+    path: &str,
+    read_only: bool,
+    request: &PageRequest,
+    ctx: &Ctx,
+) -> AppResult<DataPage> {
+    if ctx.is_cancelled() {
+        return Err(cancelled());
+    }
+
+    let connection = open(path, read_only)?;
+    let schema = schema_name(request);
+    let shape = read_shape(&connection, &schema, request.table())?;
+    let select = select_sql(&schema, request, &shape)?;
+
+    let _interrupt = InterruptGuard::start(connection.get_interrupt_handle(), ctx.clone());
+    let mut statement = connection
+        .prepare(&select)
+        .map_err(|error| sqlite_error(error, ctx))?;
+    let limit = i64::from(request.limit());
+    let offset = i64::from(request.offset());
+    let mut rows = statement
+        .query(rusqlite::params![limit, offset])
+        .map_err(|error| sqlite_error(error, ctx))?;
+
+    let mut data = Vec::with_capacity(request.limit() as usize);
+    loop {
+        if ctx.is_cancelled() {
+            return Err(cancelled());
+        }
+        let row = match rows.next() {
+            Ok(Some(row)) => row,
+            Ok(None) => break,
+            Err(error) => return Err(sqlite_error(error, ctx)),
+        };
+
+        let mut values = Vec::with_capacity(shape.columns.len());
+        for (index, column) in shape.columns.iter().enumerate() {
+            let value = row
+                .get_ref(index)
+                .map_err(|error| sqlite_error(error, ctx))?;
+            values.push(cell_from_sqlite(value, &column.data_type));
+        }
+        data.push(values);
+    }
+    drop(rows);
+    drop(statement);
+
+    let total = if ctx.is_cancelled() {
+        return Err(cancelled());
+    } else {
+        match count_rows(&connection, &schema, request.table(), ctx) {
+            Ok(total) => Some(total),
+            Err(error) if error.code() == "data.cancelled" => return Err(error),
+            Err(_) => None,
+        }
+    };
+    let next_offset = next_offset(request.offset(), request.limit(), data.len(), total);
+
+    let columns = shape
+        .columns
+        .iter()
+        .map(|column| {
+            ColumnMeta::new(
+                column.name.as_str(),
+                column.data_type.as_str(),
+                column.nullable,
+            )
+        })
+        .collect::<AppResult<Vec<_>>>()?;
+
+    DataPage::new(columns, data, total, next_offset)
+}
+
+fn apply_blocking(path: &str, request: &DataApplyRequest, ctx: &Ctx) -> AppResult<DataApplyResult> {
+    if ctx.is_cancelled() {
+        return Err(cancelled());
+    }
+
+    let mut connection = open(path, false)?;
+    let schema = schema_name_apply(request);
+    let shape = read_shape(&connection, &schema, request.table())?;
+    if shape.primary_key.is_empty() {
+        return Err(DomainError::new(
+            "data.no-primary-key",
+            "La tabla no tiene clave primaria: la edición está deshabilitada",
+        )
+        .with_detail("table", request.table()));
+    }
+    for patch in request.patches() {
+        validate_patch(patch, &shape, request.table())?;
+    }
+
+    let sql_preview = preview(
+        DataDialect::Sqlite,
+        &schema,
+        request.table(),
+        request.patches(),
+    )?;
+
+    let _interrupt = InterruptGuard::start(connection.get_interrupt_handle(), ctx.clone());
+    let transaction = connection
+        .transaction()
+        .map_err(|error| sqlite_error(error, ctx))?;
+    let mut affected = 0u64;
+
+    for patch in request.patches() {
+        if ctx.is_cancelled() {
+            let _ = transaction.rollback();
+            return Err(cancelled());
+        }
+        let (sql, values) = patch_sql(&schema, request.table(), patch)?;
+        let changed = transaction
+            .execute(&sql, rusqlite::params_from_iter(values.iter()))
+            .map_err(|error| sqlite_error(error, ctx))?;
+        affected = affected.saturating_add(changed as u64);
+    }
+
+    transaction
+        .commit()
+        .map_err(|error| sqlite_error(error, ctx))?;
+
+    DataApplyResult::new(affected, sql_preview)
+}
+
+fn open(path: &str, read_only: bool) -> AppResult<Connection> {
+    let flags = if read_only {
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
+    };
+    Connection::open_with_flags(path, flags).map_err(|error| {
+        if error.sqlite_error_code() == Some(ErrorCode::CannotOpen) {
+            DomainError::new("sqlite.open-failed", "No se pudo abrir el archivo SQLite")
+                .with_detail("cause", error.to_string())
+        } else {
+            sqlite_error(error, &Ctx::new())
+        }
+    })
+}
+
+fn sqlite_path(profile: &ConnectionProfile) -> AppResult<String> {
+    profile
+        .location()
+        .sqlite_path()
+        .map(|path| path.as_str().to_owned())
+        .ok_or_else(|| {
+            DomainError::new(
+                "sqlite.invalid-location",
+                "La conexión no apunta a un archivo SQLite",
+            )
+        })
+}
+
+fn schema_name(request: &PageRequest) -> String {
+    request
+        .schema()
+        .or_else(|| request.database())
+        .unwrap_or("main")
+        .to_owned()
+}
+
+fn schema_name_apply(request: &DataApplyRequest) -> String {
+    request
+        .schema()
+        .or_else(|| request.database())
+        .unwrap_or("main")
+        .to_owned()
+}
+
+#[derive(Debug)]
+struct ColumnShape {
+    name: String,
+    data_type: String,
+    nullable: bool,
+}
+
+#[derive(Debug)]
+struct TableShape {
+    columns: Vec<ColumnShape>,
+    primary_key: Vec<String>,
+}
+
+impl TableShape {
+    fn has_column(&self, name: &str) -> bool {
+        self.columns.iter().any(|column| column.name == name)
+    }
+}
+
+fn read_shape(connection: &Connection, schema: &str, table: &str) -> AppResult<TableShape> {
+    let dialect = DataDialect::Sqlite;
+    let sql = format!(
+        "PRAGMA {}.table_info({})",
+        dialect.quote(schema)?,
+        dialect.quote(table)?
+    );
+    let mut statement = connection
+        .prepare(&sql)
+        .map_err(|error| sqlite_error(error, &Ctx::new()))?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(5)?,
+            ))
+        })
+        .map_err(|error| sqlite_error(error, &Ctx::new()))?;
+
+    let mut columns = Vec::new();
+    let mut primary_key: Vec<(i64, String)> = Vec::new();
+    for row in rows {
+        let (name, data_type, not_null, pk_order) =
+            row.map_err(|error| sqlite_error(error, &Ctx::new()))?;
+        let data_type = if data_type.trim().is_empty() {
+            "UNKNOWN".to_owned()
+        } else {
+            data_type
+        };
+        if pk_order > 0 {
+            primary_key.push((pk_order, name.clone()));
+        }
+        columns.push(ColumnShape {
+            name,
+            data_type,
+            nullable: not_null == 0,
+        });
+    }
+
+    if columns.is_empty() {
+        return Err(DomainError::new(
+            "data.unknown-table",
+            "No existe la tabla o vista solicitada",
+        )
+        .with_detail("schema", schema)
+        .with_detail("table", table));
+    }
+
+    primary_key.sort_by_key(|(order, _)| *order);
+    Ok(TableShape {
+        columns,
+        primary_key: primary_key.into_iter().map(|(_, name)| name).collect(),
+    })
+}
+
+fn select_sql(schema: &str, request: &PageRequest, shape: &TableShape) -> AppResult<String> {
+    let dialect = DataDialect::Sqlite;
+    let target = qualified_name(dialect, schema, request.table())?;
+    let columns = shape
+        .columns
+        .iter()
+        .map(|column| dialect.quote(&column.name))
+        .collect::<AppResult<Vec<_>>>()?
+        .join(", ");
+
+    let order = match request.order_by() {
+        Some(column) => {
+            if !shape.has_column(column) {
+                return Err(unknown_column(column));
+            }
+            format!(
+                " ORDER BY {} {}",
+                dialect.quote(column)?,
+                if request.descending() { "DESC" } else { "ASC" }
+            )
+        }
+        None => String::new(),
+    };
+
+    Ok(format!(
+        "SELECT {columns} FROM {target}{order} LIMIT ? OFFSET ?"
+    ))
+}
+
+fn count_rows(connection: &Connection, schema: &str, table: &str, ctx: &Ctx) -> AppResult<u64> {
+    if ctx.is_cancelled() {
+        return Err(cancelled());
+    }
+    let target = qualified_name(DataDialect::Sqlite, schema, table)?;
+    connection
+        .query_row(&format!("SELECT COUNT(*) FROM {target}"), [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .map(|total| u64::try_from(total).unwrap_or(0))
+        .map_err(|error| sqlite_error(error, ctx))
+}
+
+fn validate_patch(patch: &RowPatch, shape: &TableShape, table: &str) -> AppResult<()> {
+    let actual: HashSet<&str> = shape.primary_key.iter().map(String::as_str).collect();
+    let given: HashSet<&str> = patch.primary_key().iter().map(CellEdit::column).collect();
+    if given != actual || patch.primary_key().len() != shape.primary_key.len() {
+        return Err(DomainError::new(
+            "data.invalid-primary-key",
+            "La clave primaria enviada no coincide con la de la tabla",
+        )
+        .with_detail("table", table));
+    }
+
+    for edit in patch.primary_key().iter().chain(patch.changes().iter()) {
+        if !shape.has_column(edit.column()) {
+            return Err(unknown_column(edit.column()));
+        }
+    }
+    Ok(())
+}
+
+fn patch_sql(schema: &str, table: &str, patch: &RowPatch) -> AppResult<(String, Vec<SqlValue>)> {
+    let dialect = DataDialect::Sqlite;
+    let target = qualified_name(dialect, schema, table)?;
+    let mut values = Vec::with_capacity(patch.primary_key().len() + patch.changes().len());
+
+    if patch.is_delete() {
+        let mut conditions = Vec::with_capacity(patch.primary_key().len());
+        for edit in patch.primary_key() {
+            conditions.push(format!("{} = ?", dialect.quote(edit.column())?));
+            values.push(sqlite_value(edit.value())?);
+        }
+        return Ok((
+            format!("DELETE FROM {target} WHERE {}", conditions.join(" AND ")),
+            values,
+        ));
+    }
+
+    let mut assignments = Vec::with_capacity(patch.changes().len());
+    for edit in patch.changes() {
+        assignments.push(format!("{} = ?", dialect.quote(edit.column())?));
+        values.push(sqlite_value(edit.value())?);
+    }
+    let mut conditions = Vec::with_capacity(patch.primary_key().len());
+    for edit in patch.primary_key() {
+        conditions.push(format!("{} = ?", dialect.quote(edit.column())?));
+        values.push(sqlite_value(edit.value())?);
+    }
+
+    Ok((
+        format!(
+            "UPDATE {target} SET {} WHERE {}",
+            assignments.join(", "),
+            conditions.join(" AND ")
+        ),
+        values,
+    ))
+}
+
+fn sqlite_value(value: &CellValue) -> AppResult<SqlValue> {
+    Ok(match value {
+        CellValue::Null => SqlValue::Null,
+        CellValue::Bool(value) => SqlValue::Integer(if *value { 1 } else { 0 }),
+        CellValue::Int(value) => SqlValue::Integer(*value),
+        CellValue::Float(value) => SqlValue::Real(*value),
+        CellValue::Decimal(value)
+        | CellValue::Text(value)
+        | CellValue::Json(value)
+        | CellValue::Date(value)
+        | CellValue::Time(value)
+        | CellValue::Timestamp(value) => SqlValue::Text(value.clone()),
+        CellValue::Bytes(value) => SqlValue::Blob(decode_hex(value)?),
+    })
+}
+
+fn decode_hex(value: &str) -> AppResult<Vec<u8>> {
+    let hex = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+        .unwrap_or(value);
+    if !hex.len().is_multiple_of(2) || !hex.chars().all(|character| character.is_ascii_hexdigit()) {
+        return Err(DomainError::new(
+            "data.invalid-value",
+            "El valor binario debe ser hexadecimal (0x…)",
+        ));
+    }
+
+    (0..hex.len())
+        .step_by(2)
+        .map(|index| {
+            u8::from_str_radix(&hex[index..index + 2], 16).map_err(|_| {
+                DomainError::new(
+                    "data.invalid-value",
+                    "El valor binario debe ser hexadecimal (0x…)",
+                )
+            })
+        })
+        .collect()
+}
+
+fn cell_from_sqlite(value: ValueRef<'_>, data_type: &str) -> CellValue {
+    let upper = data_type.to_ascii_uppercase();
+    match value {
+        ValueRef::Null => CellValue::Null,
+        ValueRef::Integer(number) => {
+            if upper.contains("BOOL") {
+                CellValue::Bool(number != 0)
+            } else {
+                CellValue::Int(number)
+            }
+        }
+        ValueRef::Real(number) => CellValue::Float(number),
+        ValueRef::Text(bytes) => {
+            let text = String::from_utf8_lossy(bytes).into_owned();
+            if upper.contains("JSON") {
+                CellValue::Json(text)
+            } else if upper.contains("TIMESTAMP") || upper.contains("DATETIME") {
+                CellValue::Timestamp(text)
+            } else if upper.contains("TIME") {
+                CellValue::Time(text)
+            } else if upper.contains("DATE") {
+                CellValue::Date(text)
+            } else if upper.contains("DECIMAL") || upper.contains("NUMERIC") {
+                CellValue::Decimal(text)
+            } else {
+                CellValue::Text(text)
+            }
+        }
+        ValueRef::Blob(bytes) => CellValue::Bytes(to_hex(bytes)),
+    }
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+
+    let mut output = String::with_capacity(2 + bytes.len() * 2);
+    output.push_str("0x");
+    for byte in bytes {
+        let _ = write!(output, "{byte:02x}");
+    }
+    output
+}
+
+fn next_offset(offset: u32, limit: u32, rows: usize, total: Option<u64>) -> Option<u32> {
+    if rows < limit as usize {
+        return None;
+    }
+    let next = offset.saturating_add(limit);
+    match total {
+        Some(total) if u64::from(next) >= total => None,
+        _ => Some(next),
+    }
+}
+
+fn unknown_column(column: &str) -> DomainError {
+    DomainError::new("data.invalid-column", "La columna no existe en la tabla")
+        .with_detail("column", column)
+}
+
+fn cancelled() -> DomainError {
+    DomainError::new("data.cancelled", "La operación de datos fue cancelada")
+}
+
+fn join_error(error: tokio::task::JoinError) -> DomainError {
+    DomainError::new(
+        "data.execution-failed",
+        "La operación de datos SQLite se interrumpió",
+    )
+    .with_detail("cause", error.to_string())
+}
+
+fn sqlite_error(error: rusqlite::Error, ctx: &Ctx) -> DomainError {
+    if ctx.is_cancelled() || error.sqlite_error_code() == Some(ErrorCode::OperationInterrupted) {
+        return cancelled();
+    }
+    match error.sqlite_error_code() {
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => {
+            DomainError::new("sqlite.busy", "La base de datos SQLite está bloqueada")
+                .with_detail("cause", error.to_string())
+        }
+        Some(ErrorCode::ConstraintViolation) => DomainError::new(
+            "sqlite.constraint-violation",
+            "El cambio viola una restricción de la tabla",
+        )
+        .with_detail("cause", error.to_string()),
+        _ => DomainError::new(
+            "data.execution-failed",
+            "No se pudo ejecutar la operación de datos SQLite",
+        )
+        .with_detail("cause", error.to_string()),
+    }
+}
+
+/// Hilo que llama a `sqlite3_interrupt` mientras el contexto siga cancelado.
+struct InterruptGuard {
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl InterruptGuard {
+    fn start(interrupt: rusqlite::InterruptHandle, ctx: Ctx) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            while !thread_stop.load(Ordering::SeqCst) {
+                if ctx.is_cancelled() {
+                    interrupt.interrupt();
+                    break;
+                }
+                std::thread::sleep(CANCEL_POLL);
+            }
+        });
+        Self {
+            stop,
+            handle: Some(handle),
+        }
+    }
+}
+
+impl Drop for InterruptGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use arka_db_core::connections::{ConnectionId, ConnectionName, Environment, SqlitePath};
+    use arka_db_core::data::{CellEdit, DataApplyRequest, PageRequest, RowPatch};
+    use arka_db_core::query::CellValue;
+    use arka_db_core::shared::{CancelToken, Ctx};
+
+    fn profile(path: &std::path::Path, environment: Environment) -> ConnectionProfile {
+        ConnectionProfile::sqlite(
+            ConnectionId::new("data-conn").expect("id"),
+            ConnectionName::new("Tienda").expect("nombre"),
+            SqlitePath::new(path.display().to_string()).expect("ruta"),
+            environment,
+        )
+        .expect("perfil")
+    }
+
+    fn seed(path: &std::path::Path) {
+        let connection = Connection::open(path).expect("abrir");
+        connection
+            .execute_batch(
+                "CREATE TABLE customers (
+                     id INTEGER PRIMARY KEY,
+                     name TEXT NOT NULL,
+                     active INTEGER NOT NULL DEFAULT 1
+                 );
+                 INSERT INTO customers (id, name, active) VALUES
+                     (1, 'Ana', 1),
+                     (2, 'Luis', 0);",
+            )
+            .expect("datos");
+    }
+
+    fn page_request() -> PageRequest {
+        PageRequest::new("", "main", "customers", 10, 0, Some("id".to_owned()), false)
+            .expect("página")
+    }
+
+    fn patch_id(id: i64) -> CellEdit {
+        CellEdit::new("id", CellValue::Int(id)).expect("id")
+    }
+
+    #[tokio::test]
+    async fn f_08_1_sqlite_pages_columns_rows_total_and_next_offset() {
+        let directory = tempfile::tempdir().expect("dir");
+        let path = directory.path().join("data.db");
+        seed(&path);
+
+        let page = SqliteData::new()
+            .page(
+                &profile(&path, Environment::Dev),
+                &ConnectionSecrets::default(),
+                &page_request(),
+                &Ctx::new(),
+            )
+            .await
+            .expect("página");
+
+        assert_eq!(page.columns().len(), 3);
+        assert_eq!(page.columns()[0].name(), "id");
+        assert_eq!(page.columns()[1].name(), "name");
+        assert_eq!(page.rows().len(), 2);
+        assert_eq!(page.rows()[0][0], CellValue::Int(1));
+        assert_eq!(page.rows()[0][1], CellValue::Text("Ana".to_owned()));
+        assert_eq!(page.total(), Some(2));
+        assert_eq!(page.next_offset(), None);
+    }
+
+    #[tokio::test]
+    async fn f_08_1_sqlite_orders_descending_and_computes_the_next_offset() {
+        let directory = tempfile::tempdir().expect("dir");
+        let path = directory.path().join("data.db");
+        seed(&path);
+
+        let request = PageRequest::new("", "main", "customers", 1, 0, Some("id".to_owned()), true)
+            .expect("página");
+        let page = SqliteData::new()
+            .page(
+                &profile(&path, Environment::Dev),
+                &ConnectionSecrets::default(),
+                &request,
+                &Ctx::new(),
+            )
+            .await
+            .expect("página");
+
+        assert_eq!(page.rows().len(), 1);
+        assert_eq!(page.rows()[0][0], CellValue::Int(2));
+        assert_eq!(page.total(), Some(2));
+        assert_eq!(page.next_offset(), Some(1));
+
+        let error = SqliteData::new()
+            .page(
+                &profile(&path, Environment::Dev),
+                &ConnectionSecrets::default(),
+                &PageRequest::new(
+                    "",
+                    "main",
+                    "customers",
+                    1,
+                    0,
+                    Some("missing".to_owned()),
+                    false,
+                )
+                .expect("petición"),
+                &Ctx::new(),
+            )
+            .await
+            .expect_err("columna inexistente");
+        assert_eq!(error.code(), "data.invalid-column");
+    }
+
+    #[tokio::test]
+    async fn f_08_2_sqlite_updates_and_deletes_by_primary_key() {
+        let directory = tempfile::tempdir().expect("dir");
+        let path = directory.path().join("data.db");
+        seed(&path);
+        let adapter = SqliteData::new();
+        let profile = profile(&path, Environment::Dev);
+        let secrets = ConnectionSecrets::default();
+
+        let update = RowPatch::new(
+            vec![patch_id(1)],
+            vec![CellEdit::new("name", CellValue::Text("Ana María".to_owned())).expect("nombre")],
+        )
+        .expect("fila");
+        let request =
+            DataApplyRequest::new("", "main", "customers", vec![update], None).expect("petición");
+        let result = adapter
+            .apply(&profile, &secrets, &request, &Ctx::new())
+            .await
+            .expect("update");
+        assert_eq!(result.affected(), 1);
+        assert!(result
+            .sql_preview()
+            .contains("UPDATE \"main\".\"customers\""));
+        assert!(result.sql_preview().contains("\"name\" = ?"));
+        assert!(!result.sql_preview().contains("Ana María"));
+
+        let page = adapter
+            .page(&profile, &secrets, &page_request(), &Ctx::new())
+            .await
+            .expect("página");
+        assert_eq!(
+            page.rows()[0][1],
+            CellValue::Text("Ana María".to_owned()),
+            "el update se persiste"
+        );
+
+        let delete = RowPatch::new(vec![patch_id(2)], Vec::new()).expect("borrado");
+        let request =
+            DataApplyRequest::new("", "main", "customers", vec![delete], None).expect("petición");
+        let result = adapter
+            .apply(&profile, &secrets, &request, &Ctx::new())
+            .await
+            .expect("delete");
+        assert_eq!(result.affected(), 1);
+        assert!(result
+            .sql_preview()
+            .starts_with("DELETE FROM \"main\".\"customers\""));
+
+        let page = adapter
+            .page(&profile, &secrets, &page_request(), &Ctx::new())
+            .await
+            .expect("página");
+        assert_eq!(page.rows().len(), 1);
+        assert_eq!(page.total(), Some(1));
+    }
+
+    #[tokio::test]
+    async fn f_08_3_sqlite_tables_without_primary_key_are_read_only() {
+        let directory = tempfile::tempdir().expect("dir");
+        let path = directory.path().join("data.db");
+        let connection = Connection::open(&path).expect("abrir");
+        connection
+            .execute_batch(
+                "CREATE TABLE logs (message TEXT);
+                 INSERT INTO logs (message) VALUES ('hola');",
+            )
+            .expect("datos");
+        drop(connection);
+
+        let adapter = SqliteData::new();
+        let profile = profile(&path, Environment::Dev);
+        let secrets = ConnectionSecrets::default();
+
+        let page = adapter
+            .page(
+                &profile,
+                &secrets,
+                &PageRequest::new("", "main", "logs", 10, 0, None, false).expect("página"),
+                &Ctx::new(),
+            )
+            .await
+            .expect("lectura");
+        assert_eq!(page.rows().len(), 1);
+
+        let patch = RowPatch::new(
+            vec![CellEdit::new("rowid", CellValue::Int(1)).expect("rowid")],
+            vec![CellEdit::new("message", CellValue::Text("otra".to_owned())).expect("texto")],
+        )
+        .expect("fila");
+        let request =
+            DataApplyRequest::new("", "main", "logs", vec![patch], None).expect("petición");
+        let error = adapter
+            .apply(&profile, &secrets, &request, &Ctx::new())
+            .await
+            .expect_err("sin PK");
+        assert_eq!(error.code(), "data.no-primary-key");
+    }
+
+    #[tokio::test]
+    async fn f_08_4_sqlite_locked_connections_read_but_never_write() {
+        let directory = tempfile::tempdir().expect("dir");
+        let path = directory.path().join("data.db");
+        seed(&path);
+        let adapter = SqliteData::new();
+        let profile = profile(&path, Environment::Prod);
+        let secrets = ConnectionSecrets::default();
+
+        let page = adapter
+            .page(&profile, &secrets, &page_request(), &Ctx::new())
+            .await
+            .expect("lectura permitida");
+        assert_eq!(page.rows().len(), 2);
+
+        let patch = RowPatch::new(
+            vec![patch_id(1)],
+            vec![CellEdit::new("name", CellValue::Text("X".to_owned())).expect("texto")],
+        )
+        .expect("fila");
+        let request =
+            DataApplyRequest::new("", "main", "customers", vec![patch], None).expect("petición");
+        let error = adapter
+            .apply(&profile, &secrets, &request, &Ctx::new())
+            .await
+            .expect_err("solo lectura");
+        assert_eq!(error.code(), "data.read-only");
+    }
+
+    #[tokio::test]
+    async fn f_08_1_sqlite_reports_unknown_tables_and_cancellation() {
+        let directory = tempfile::tempdir().expect("dir");
+        let path = directory.path().join("data.db");
+        seed(&path);
+        let adapter = SqliteData::new();
+        let profile = profile(&path, Environment::Dev);
+
+        let error = adapter
+            .page(
+                &profile,
+                &ConnectionSecrets::default(),
+                &PageRequest::new("", "main", "missing", 10, 0, None, false).expect("petición"),
+                &Ctx::new(),
+            )
+            .await
+            .expect_err("tabla inexistente");
+        assert_eq!(error.code(), "data.unknown-table");
+
+        let token = CancelToken::new();
+        token.cancel();
+        let error = adapter
+            .page(
+                &profile,
+                &ConnectionSecrets::default(),
+                &page_request(),
+                &Ctx::with_cancel(token),
+            )
+            .await
+            .expect_err("cancelada");
+        assert_eq!(error.code(), "data.cancelled");
+    }
+}

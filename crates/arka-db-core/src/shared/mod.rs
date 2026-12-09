@@ -11,6 +11,7 @@ mod ctx;
 mod error;
 mod ids;
 mod page;
+pub mod redaction;
 mod timestamp;
 mod value_object;
 
@@ -21,5 +22,6 @@ pub use ctx::{Ctx, EventSink};
 pub use error::{AppResult, DomainError};
 pub use ids::IdGenerator;
 pub use page::Page;
+pub use redaction::redact_secrets;
 pub use timestamp::Timestamp;
 pub use value_object::ValueObject;

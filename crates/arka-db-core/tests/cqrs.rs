@@ -10,6 +10,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use arka_db_contract::{CommandMessage, Message, MessageKind, QueryMessage};
+use arka_db_core::connections::application::{
+    ConnectionReader, ListConnectionsHandler, ReadConnectionHandler, SecretReader,
+};
+use arka_db_core::connections::domain::{ConnectionId, ConnectionProfile, SecretKind};
 use arka_db_core::shared::{AppResult, Bus, Ctx, Handler};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -160,6 +164,61 @@ fn f_00_xi_kind_is_validated_at_registration_and_dispatch() {
     ))
     .expect_err("una query no se despacha como comando");
     assert_eq!(dispatch.code(), "cqrs.kind-mismatch");
+}
+
+/// Lector en memoria que **no** implementa ningún puerto de escritura.
+struct ReadOnlyConnections;
+
+impl ConnectionReader for ReadOnlyConnections {
+    fn list(&self) -> AppResult<Vec<ConnectionProfile>> {
+        Ok(Vec::new())
+    }
+
+    fn find(&self, _id: &ConnectionId) -> AppResult<Option<ConnectionProfile>> {
+        Ok(None)
+    }
+}
+
+/// Lector de secretos en memoria que **no** implementa escritura.
+struct ReadOnlySecrets;
+
+impl SecretReader for ReadOnlySecrets {
+    fn get(&self, _id: &ConnectionId, _kind: SecretKind) -> AppResult<Option<String>> {
+        Ok(None)
+    }
+}
+
+/// Los handlers de query deben construirse solo con puertos de lectura. Si alguien vuelve a
+/// exigir un puerto con métodos de escritura, este test deja de compilar.
+fn wire_read_connection(
+    connections: Arc<dyn ConnectionReader>,
+    secrets: Arc<dyn SecretReader>,
+) -> ReadConnectionHandler {
+    ReadConnectionHandler::new(connections, secrets)
+}
+
+#[test]
+fn f_00_xi_query_handlers_depend_only_on_reader_ports() {
+    let connections: Arc<dyn ConnectionReader> = Arc::new(ReadOnlyConnections);
+    let secrets: Arc<dyn SecretReader> = Arc::new(ReadOnlySecrets);
+
+    let read = wire_read_connection(Arc::clone(&connections), Arc::clone(&secrets));
+    let list = ListConnectionsHandler::new(Arc::clone(&connections));
+
+    let ctx = Ctx::new();
+    let detail = pollster::block_on(read.handle(
+        arka_db_contract::connection::ReadConnection {
+            connection: "conn-404".to_owned(),
+        },
+        &ctx,
+    ))
+    .expect_err("la conexión no existe");
+    assert_eq!(detail.code(), "connections.not-found");
+
+    let summaries =
+        pollster::block_on(list.handle(arka_db_contract::connection::ListConnections, &ctx))
+            .expect("lista vacía");
+    assert!(summaries.is_empty());
 }
 
 #[test]

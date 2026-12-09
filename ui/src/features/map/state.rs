@@ -5,8 +5,9 @@
 use std::collections::{HashMap, HashSet};
 
 use arka_db_contract::catalog::CatalogSnapshotDto;
-use arka_db_contract::connection::{ConnectionSummaryDto, EnvironmentDto};
+use arka_db_contract::connection::{ConnectionSummaryDto, EngineKindDto, EnvironmentDto};
 use arka_db_contract::map::ServerMapDto;
+use arka_db_contract::schema::SchemaGraphDto;
 use leptos::prelude::*;
 
 use crate::features::tree::model::{self, DbRef, TableRef};
@@ -16,8 +17,12 @@ use crate::ipc;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dialog {
     New,
-    /// Cambiar color e icono de una conexión.
+    /// Cambiar color e icono de una conexión (editor rápido del mapa).
     Appearance(String),
+    /// Editar todos los datos de una conexión (formulario completo).
+    Edit(String),
+    /// Copias de seguridad y restauración de una conexión (F-18).
+    Backup(String),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -26,14 +31,29 @@ pub struct Workspace {
     pub map: RwSignal<Option<ServerMapDto>>,
     pub targets: RwSignal<HashMap<String, ConnectionSummaryDto>>,
     pub catalogs: RwSignal<HashMap<String, CatalogSnapshotDto>>,
+    /// Grafo ER ya calculado por el núcleo para cada base abierta.
+    pub graphs: RwSignal<HashMap<DbRef, SchemaGraphDto>>,
+    /// Último error al leer el grafo, por base; el grafo cacheado no se descarta.
+    pub graph_errors: RwSignal<HashMap<DbRef, String>>,
+    /// Conexiones cuya introspección se está refrescando ahora mismo.
+    pub refreshing: RwSignal<HashSet<String>>,
     pub expanded: RwSignal<HashSet<String>>,
     pub error: RwSignal<Option<String>>,
     /// Base abierta en el grafo; `None` es el mapa de inicio.
     pub open: RwSignal<Option<DbRef>>,
+    /// Diálogo de salud y consultas del motor (F-15.1/F-15.2).
+    pub health_open: RwSignal<bool>,
+    /// Historial, consultas guardadas y auditoría (F-11.1/F-11.2/F-11.3).
+    pub history_open: RwSignal<bool>,
+    /// Panel del asesor de optimización (F-21).
+    pub optimize_open: RwSignal<bool>,
+    /// SQL que «Abrir en el editor» deja pendiente; el panel lo consume y lo limpia.
+    pub editor_sql: RwSignal<Option<String>>,
     pub selected: RwSignal<Option<TableRef>>,
     /// Punto (en % del lienzo) hacia el que se hace el zoom.
     pub origin: RwSignal<(f64, f64)>,
     loading: StoredValue<HashSet<String>>,
+    graph_loading: StoredValue<HashSet<DbRef>>,
 }
 
 impl Workspace {
@@ -43,12 +63,20 @@ impl Workspace {
             map: RwSignal::new(None),
             targets: RwSignal::new(HashMap::new()),
             catalogs: RwSignal::new(HashMap::new()),
+            graphs: RwSignal::new(HashMap::new()),
+            graph_errors: RwSignal::new(HashMap::new()),
+            refreshing: RwSignal::new(HashSet::new()),
             expanded: RwSignal::new(HashSet::new()),
             error: RwSignal::new(None),
             open: RwSignal::new(None),
+            health_open: RwSignal::new(false),
+            history_open: RwSignal::new(false),
+            optimize_open: RwSignal::new(false),
+            editor_sql: RwSignal::new(None),
             selected: RwSignal::new(None),
             origin: RwSignal::new((50.0, 50.0)),
             loading: StoredValue::new(HashSet::new()),
+            graph_loading: StoredValue::new(HashSet::new()),
         }
     }
 
@@ -67,12 +95,11 @@ impl Workspace {
             match ipc::server_map().await {
                 Ok(map) => {
                     self.error.set(None);
+                    let targets = self.targets.get_untracked();
                     self.expanded.update(|expanded| {
-                        expanded.extend(
-                            map.servers
-                                .iter()
-                                .map(|server| model::group_key(server.environment)),
-                        );
+                        expanded.extend(map.servers.iter().map(|server| {
+                            model::grouping(targets.get(&server.id), server.environment).key
+                        }));
                     });
                     self.map.set(Some(map));
                 }
@@ -104,6 +131,127 @@ impl Workspace {
         });
     }
 
+    /// Carga el grafo de una base si aún no está en caché. Varias llamadas seguidas comparten
+    /// la misma petición: el núcleo calcula el layout y la UI solo lo pinta.
+    pub fn load_graph(self, db: DbRef) {
+        let cached = self
+            .graphs
+            .with_untracked(|graphs| graphs.contains_key(&db));
+        if cached || self.graph_loading.with_value(|set| set.contains(&db)) {
+            return;
+        }
+        self.fetch_graph(db, false);
+    }
+
+    /// Fuerza una lectura nueva del grafo (reintento o DDL) sin duplicar peticiones en vuelo.
+    pub fn refresh_graph(self, db: DbRef) {
+        if self.graph_loading.with_value(|set| set.contains(&db)) {
+            return;
+        }
+        self.fetch_graph(db, true);
+    }
+
+    fn fetch_graph(self, db: DbRef, refresh: bool) {
+        if !refresh
+            && self
+                .graphs
+                .with_untracked(|graphs| graphs.contains_key(&db))
+        {
+            return;
+        }
+        self.graph_loading.update_value(|set| {
+            set.insert(db.clone());
+        });
+        let previous_error = self
+            .graph_errors
+            .with_untracked(|errors| errors.get(&db).cloned());
+        self.graph_errors.update(|errors| {
+            errors.remove(&db);
+        });
+        let requested = db.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            match ipc::schema_graph(requested.connection.clone(), requested.database.clone()).await
+            {
+                Ok(graph) => {
+                    self.graphs.update(|graphs| {
+                        graphs.insert(requested.clone(), graph);
+                    });
+                    // Un reintento correcto retira el error que había dejado el fallo anterior.
+                    if let Some(previous) = previous_error {
+                        self.error.update(|error| {
+                            if error.as_ref() == Some(&previous) {
+                                *error = None;
+                            }
+                        });
+                    }
+                }
+                Err(error) => {
+                    let message = error.message().to_owned();
+                    self.graph_errors.update(|errors| {
+                        errors.insert(requested.clone(), message.clone());
+                    });
+                    self.error.set(Some(message));
+                }
+            }
+            self.graph_loading.update_value(|set| {
+                set.remove(&requested);
+            });
+        });
+    }
+
+    /// `true` mientras hay una introspección en curso para esta conexión.
+    pub fn is_refreshing(&self, connection: &str) -> bool {
+        self.refreshing.with(|set| set.contains(connection))
+    }
+
+    /// Refresca el catálogo saltándose la caché; ignora clics repetidos mientras ya está en curso.
+    pub fn refresh_catalog(self, connection: String) {
+        let refreshing = self
+            .refreshing
+            .with_untracked(|set| set.contains(&connection));
+        if refreshing || !ipc::is_tauri() {
+            return;
+        }
+        self.refreshing.update(|set| {
+            set.insert(connection.clone());
+        });
+        wasm_bindgen_futures::spawn_local(async move {
+            match ipc::refresh_catalog(connection.clone()).await {
+                Ok(snapshot) => {
+                    self.catalogs.update(|catalogs| {
+                        catalogs.insert(connection.clone(), snapshot);
+                    });
+                    self.error.set(None);
+                    // El catálogo cambió: los grafos cacheados de la conexión ya no valen.
+                    let cached: Vec<DbRef> = self.graphs.with_untracked(|graphs| {
+                        graphs
+                            .keys()
+                            .filter(|db| db.connection == connection)
+                            .cloned()
+                            .collect()
+                    });
+                    for db in cached {
+                        self.refresh_graph(db);
+                    }
+                    if let Some(db) = self
+                        .open
+                        .get_untracked()
+                        .filter(|db| db.connection == connection)
+                    {
+                        self.load_graph(db);
+                    }
+                }
+                Err(error) => self.error.set(Some(error.message().to_owned())),
+            }
+            self.loading.update_value(|set| {
+                set.remove(&connection);
+            });
+            self.refreshing.update(|set| {
+                set.remove(&connection);
+            });
+        });
+    }
+
     fn environment(self, connection: &str) -> EnvironmentDto {
         self.map
             .with_untracked(|map| {
@@ -116,8 +264,29 @@ impl Workspace {
             .unwrap_or(EnvironmentDto::Dev)
     }
 
+    /// Motor de una conexión: el resumen de conexiones manda; el mapa es el respaldo.
+    ///
+    /// Redis no tiene grafo ER: `enter` lo usa para no pedir `schema.graph`.
+    pub fn engine_of(self, connection: &str) -> Option<EngineKindDto> {
+        self.targets
+            .with(|targets| targets.get(connection).map(|summary| summary.engine))
+            .or_else(|| {
+                self.map.with(|map| {
+                    map.as_ref()?
+                        .servers
+                        .iter()
+                        .find(|server| server.id == connection)
+                        .map(|server| server.engine)
+                })
+            })
+    }
+
     pub fn enter(self, db: DbRef) {
         self.load_catalog(db.connection.clone());
+        // Redis abre su propia vista; pedirle un grafo ER solo generaría un error.
+        if self.engine_of(&db.connection) != Some(EngineKindDto::Redis) {
+            self.load_graph(db.clone());
+        }
         if self.open.get_untracked().as_ref() != Some(&db) {
             self.selected.set(None);
             self.open.set(Some(db));
@@ -129,12 +298,32 @@ impl Workspace {
         self.open.set(None);
     }
 
+    /// Abre el formulario completo de edición para una conexión guardada.
+    pub fn edit(self, connection: String) {
+        self.dialog.set(Some(Dialog::Edit(connection)));
+    }
+
+    /// Abre el diálogo de copias y restauración para una conexión guardada.
+    pub fn open_backup(self, connection: String) {
+        self.dialog.set(Some(Dialog::Backup(connection)));
+    }
+
+    /// Abre el historial global: no exige una base abierta y comparte el filtro por conexión.
+    pub fn open_history(self) {
+        self.health_open.set(false);
+        self.optimize_open.set(false);
+        self.history_open.set(true);
+    }
+
     /// Selecciona una tabla en el grafo y la expande en la columna.
     pub fn select(self, table: TableRef) {
         let environment = self.environment(&table.db.connection);
+        let group = self.targets.with_untracked(|targets| {
+            model::grouping(targets.get(&table.db.connection), environment).key
+        });
         self.enter(table.db.clone());
         self.expanded
-            .update(|expanded| expanded.extend(model::reveal_keys(&table, environment)));
+            .update(|expanded| expanded.extend(model::reveal_keys(&table, &group)));
         self.selected.set(Some(table));
     }
 }

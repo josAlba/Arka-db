@@ -160,3 +160,41 @@ impl Message for AskAssistant {
     type Output = AssistantAnswerDto;
 }
 impl QueryMessage for AskAssistant {}
+
+/// Propuesta de reescritura del SQL actual (F-20). Nunca se ejecuta ni se aplica sola.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SqlRewriteSuggestionDto {
+    /// Consulta completa propuesta. La UI la muestra como diff antes de aplicarla.
+    pub sql: String,
+    /// Explicación breve del cambio, fuera del bloque SQL.
+    pub explanation: String,
+    /// Destructivo, no analizable o esquema recortado.
+    pub warnings: Vec<String>,
+    /// `true` si la propuesta contiene operaciones destructivas: exige confirmación tipada.
+    pub destructive: bool,
+    /// Estimación de tokens del prompt enviado, si el proveedor no la informa.
+    pub estimated_prompt_tokens: Option<u32>,
+}
+
+/// Pide reescribir el SQL actual con una instrucción en lenguaje natural.
+///
+/// Es una consulta: solo produce una sugerencia, no muta el editor ni la base de datos.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewriteSql {
+    pub target: ContextTargetDto,
+    pub current_sql: String,
+    /// Fragmento seleccionado sobre el que aplicar el cambio, si lo hay.
+    pub selection: Option<String>,
+    pub instruction: String,
+    /// Dialecto del motor, p. ej. `postgresql`, `mysql`, `sqlite`.
+    pub dialect: String,
+}
+
+impl Message for RewriteSql {
+    const TYPE: &'static str = "assistant.rewrite_sql";
+    const KIND: MessageKind = MessageKind::Query;
+    type Output = SqlRewriteSuggestionDto;
+}
+impl QueryMessage for RewriteSql {}

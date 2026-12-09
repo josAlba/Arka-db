@@ -63,9 +63,8 @@ jobs:
         continue-on-error: true
         run: cargo llvm-cov --workspace --fail-under-lines 80
 
-      - name: Licencias y advisories
+      - name: Licencias y advisories (bloqueante)
         uses: EmbarkStudios/cargo-deny-action@v2
-        continue-on-error: true
 
   ui:
     name: ui
@@ -111,3 +110,57 @@ jobs:
       - name: Build WASM con Trunk
         working-directory: ui
         run: trunk build --release
+
+  ui-smoke:
+    # Abre la ventana de la app y falla si la interfaz no llega a llamar al motor.
+    name: ui-smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Rust stable (WASM)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Caché de Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            ui -> target
+
+      - name: Dependencias del sistema (Tauri/WebKitGTK)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf xvfb
+
+      - name: Trunk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: trunk
+
+      - name: Compilar interfaz y app
+        shell: bash
+        run: |
+          (cd ui && trunk build --release)
+          # `custom-protocol` empaqueta la interfaz y aplica la CSP, como en un instalador.
+          cargo build -p arka-db-app --release --features tauri/custom-protocol
+
+      - name: Humo de la interfaz
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a target/release/arka-db --smoke-ui
+          else
+            target/release/arka-db --smoke-ui
+          fi

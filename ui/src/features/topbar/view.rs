@@ -36,7 +36,10 @@ fn open_hit(workspace: Workspace, target: Target) {
                         .map(|server| server.environment)
                 });
                 if let Some(environment) = environment {
-                    expanded.insert(tree::group_key(environment));
+                    let group = workspace.targets.with_untracked(|targets| {
+                        tree::grouping(targets.get(&id), environment).key
+                    });
+                    expanded.insert(group);
                 }
                 expanded.insert(tree::connection_key(&id));
                 expanded.insert(format!("dbs\u{1f}{id}"));
@@ -237,6 +240,46 @@ pub fn TopBar() -> impl IntoView {
         <header class="topbar">
             <Search />
             <div class="topbar__actions">
+                <button
+                    type="button"
+                    class="icon-button"
+                    title="Historial, consultas guardadas y auditoría"
+                    aria-label="Historial de consultas"
+                    on:click=move |_| workspace.open_history()
+                >
+                    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                        <circle cx="12" cy="12" r="8.5" />
+                        <path d="M12 7.5V12l3 2" />
+                    </svg>
+                </button>
+                <button
+                    type="button"
+                    class="icon-button"
+                    title="Salud y consultas del motor"
+                    aria-label="Salud del motor"
+                    disabled=move || workspace.open.with(Option::is_none)
+                    on:click=move |_| workspace.health_open.set(true)
+                >
+                    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                        <path d="M3 12h4l3-8 4 16 3-8h4" />
+                    </svg>
+                </button>
+                <button
+                    type="button"
+                    class="icon-button"
+                    title="Optimizar la base abierta"
+                    aria-label="Optimizar base de datos"
+                    disabled=move || workspace.open.with(Option::is_none)
+                    on:click=move |_| {
+                        workspace.health_open.set(false);
+                        workspace.optimize_open.set(true);
+                    }
+                >
+                    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                        <path d="M9 18h6M10 21h4" />
+                        <path d="M12 3a6 6 0 0 0-4 10.5c.8.8 1.3 1.6 1.5 2.5h5c.2-.9.7-1.7 1.5-2.5A6 6 0 0 0 12 3z" />
+                    </svg>
+                </button>
                 <button
                     type="button"
                     class="icon-button icon-button--ai"

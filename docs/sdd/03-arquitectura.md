@@ -75,22 +75,77 @@ flowchart TB
 `crates/arka-db-core/tests/architecture.rs` verifica que el núcleo no declara dependencias de E/S ni usa
 `std::fs`, `std::process`, `std::net`, `std::env`, reloj del sistema ni async.
 
+## Organización interna de módulos
+
+Cada contexto del núcleo sigue la misma forma; no hay carpetas `utils`, `helpers` ni `misc`:
+
+```
+crates/arka-db-core/src/<contexto>/
+├─ mod.rs                 # API pública del contexto (reexports mínimos)
+├─ domain/
+│  ├─ mod.rs
+│  ├─ <agregado>.rs       # agregado + invariantes
+│  └─ <value_object>.rs   # VO con constructor privado/factoría -> AppResult
+└─ application/
+   ├─ mod.rs
+   ├─ ports.rs            # traits pequeños, uno por responsabilidad
+   ├─ dto.rs              # mapeo dominio -> contrato (sin lógica de negocio)
+   └─ <caso_de_uso>.rs    # un handler por mensaje
+```
+
+- `domain` no conoce `serde`, `Ctx`, `Bus`, reloj, drivers ni el contrato.
+- `application` conoce dominio, contrato y sus puertos; nunca infraestructura.
+- Un contexto no importa el dominio de otro: se comunica por IDs, DTOs o eventos.
+- Los handlers son finos: validan la entrada, orquestan puertos y mapean a DTO. La regla vive en el dominio.
+- `pub` solo para la API del contexto; el resto `pub(crate)`.
+
+Contrato: un módulo por contexto (`connection`, `catalog`, `query`, `health`, `backup`, `advisor`…), con DTOs planos
+y mensajes CQRS. Motors: un módulo por motor + routers. Infra: un adaptador por archivo. UI:
+`features/<feature>/{mod.rs, model.rs, view.rs, state.rs}`, con `model` puro y testeable.
+
+## Shared kernel
+
+`crates/arka-db-core/src/shared/` es deliberadamente pequeño y **sin reglas de negocio**:
+
+| Pieza | Para qué |
+|---|---|
+| `AppResult`, `DomainError` | Errores con `code` estable, mensaje y detalles redactados |
+| `Bus`, `Handler` | Registro y despacho CQRS; un handler por mensaje |
+| `Ctx`, `EventSink`, `CancelToken` | Streaming y cancelación cooperativa |
+| `Clock`, `Timestamp` | Tiempo inyectado; el dominio no lee el reloj |
+| `IdGenerator` | IDs inyectados; el dominio no usa UUID directamente |
+| `Page` | Paginación común de read models |
+| `ValueObject` | Helper de validación de VOs |
+
+Reglas:
+- Nada específico de un contexto (`ConnectionId`, `SqlStatement`, `HealthSnapshot`…) vive en `shared`.
+- Si una pieza solo la usan dos contextos, se queda en uno y se expone por su API; no se sube a `shared` por comodidad.
+- `shared` no depende de infraestructura ni de motores; solo de `arka-db-contract`.
+- Un tipo compartido con invariantes sigue siendo un VO con factoría, no un `struct` público con campos mutables.
+
 ## Bounded contexts
 
 | Contexto | Responsabilidad | Agregados / modelos clave |
 |---|---|---|
-| `connections` | Perfiles, credenciales, grupos, entornos, salud | `ConnectionProfile`, `ConnectionGroup`, `Endpoint`, `Environment`, `ReadOnlyPolicy` |
+| `connections` | Perfiles, credenciales, grupos, entornos, salud | `ConnectionProfile`, `ConnectionGroup`, `Endpoint`, `Environment` (`development`/`test`/`staging`/`production` + etiqueta), `ReadOnlyPolicy` |
 | `catalog` | Introspección y metadatos normalizados | `CatalogSnapshot`, `DbObject`, `Table`, `Column`, `Index`, `Constraint`, `Routine` |
 | `map` | Read model del inicio: estado de servidores y bases | `ServerMap`, `ServerNode`, `DatabaseNode`, `ServerStatus` |
+| `health` | Salud, conexiones, tamaño, actividad, sesiones y bloqueos | `HealthSnapshot`, `ConnectionStats`, `QueryActivity`, `LockInfo`, `SizeStat` |
 | `schema` | Grafo ER, relaciones, selección/foco, DDL, diff y migraciones | `SchemaGraph`, `Relation`, `Cardinality`, `SchemaSelection`, `SchemaDiff`, `MigrationPlan` |
 | `query` | Editor, ejecución, resultados, planes, historial | `QuerySession`, `SqlStatement`, `QueryResult`, `ExecutionPlan` |
 | `data` | Navegación y edición de filas | `DataPage`, `RowDraft`, `CellChange`, `OptimisticLock` |
 | `keyvalue` | Redis: keyspace, claves, TTL, consola | `RedisKey`, `KeyValue`, `Namespace`, `KeyTtl` |
+| `backup` | Dumps, restauración, copias programadas y retención | `BackupJob`, `DumpRequest`, `BackupArtifact`, `RestorePlan` |
+| `drivers` | Catálogo de motores, protocolos y capacidades | `DriverDescriptor`, `EngineFamily`, `EngineCapabilities`, `DriverStatus` |
+| `advisor` | Optimización: reglas, evidencia y propuestas | `OptimizationReport`, `OptimizationFinding`, `IndexCandidate`, `QuerySample` |
 | `workspace` | Pestañas, disposición, favoritos, consultas guardadas | `WorkspaceLayout`, `Tab`, `SavedQuery`, `RecentObject` |
 | `assistant` | IA opcional multi-proveedor | `AiProviderConfig`, `PromptContext`, `Suggestion` |
 | `audit` | Registro de acciones y consultas | `AuditEntry`, `AuditFilter` |
 
 Relaciones (context map):
+- `connections` es **upstream compartido** (identidad, perfil, secretos resueltos, solo lectura) y `catalog` publica
+  `CatalogSnapshot` como lenguaje publicado; `query`, `catalog`, `map` y `assistant` pueden consumirlos. Cualquier
+  otro cruce de dominios exige ADR. Ver [ADR-0016](../adr/0016-mapa-de-contextos.md).
 - `map` es **downstream** de `connections` y `catalog` (read model, *conformist*).
 - `schema` consume `CatalogSnapshot` y produce `SchemaGraph` y `SchemaDiff`; no conoce drivers.
 - `query` consume `CatalogSnapshot` para autocompletado; `data` consume `query` para paginar.
@@ -150,6 +205,11 @@ UI ─▶ invoke("dispatch", {type:"schema.apply_migration", payload}) ─▶ Bu
 | `SchemaWriter` | schema | DDL por dialecto + transacciones |
 | `DataWriter` | data | `INSERT`/`UPDATE`/`DELETE` parametrizados |
 | `KeyValueReader/Writer` | keyvalue | `RedisKeyspace` |
+| `BackupRunner` / `RestoreRunner` | backup | `PgDumpRunner`, `MySqlDumpRunner`, `SqliteBackupRunner` (nativos o binarios externos) |
+| `DriverRegistry` | drivers | Registro estático en `arka-db-engines`; descriptores por motor y protocolo |
+| `HealthReader` | health | `PgHealth`, `MySqlHealth`, `SqliteHealth`, `RedisHealth` |
+| `QueryStatsReader` | health | `PgQueryStats`, `MySqlQueryStats`, `RedisSlowLog`, historial local |
+| `AdvisorCollector` / `OptimizationRules` | advisor | Estadísticas + esquema + historial; reglas locales; `AiAdvisor` opcional |
 | `MapReader` | map | Proyección SQLite + salud en vivo |
 | `WorkspaceStore<T>` | workspace | `JsonDocumentStore` / SQLite con escritura atómica |
 | `AiCompletionPort` | assistant | `OpenRouterProvider`, `AnthropicProvider`, `OpenAIProvider`, `OllamaProvider` |

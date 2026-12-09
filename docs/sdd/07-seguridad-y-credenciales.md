@@ -34,9 +34,8 @@
 ### `ReadOnlyPolicy`
 ```rust
 pub enum ReadOnlyPolicy {
-    ReadWrite,
-    ReadOnly,
-    Locked, // prod: solo lectura hasta desbloqueo explícito
+    Writable, // dev/staging: escritura permitida
+    Locked,   // prod: solo lectura hasta desbloqueo explícito de sesión
 }
 ```
 
@@ -61,6 +60,42 @@ pub enum ReadOnlyPolicy {
   4. **Confirmación** (checkbox + nombre del objeto para `breaking` en prod).
 - Si el motor no soporta transacciones DDL, se avisa y se ofrece backup/instantánea previa.
 - La auditoría registra la sentencia, el usuario, la hora, la duración y el resultado.
+
+## Salud y diagnóstico
+
+- Las consultas de salud son de solo lectura y usan catálogos/vistas del sistema; nunca leen filas de usuario.
+- Se ejecutan con el usuario de la conexión: si no tiene permiso, la métrica se marca «No disponible»; no se eleva
+  privilegio ni se pide la contraseña de superusuario.
+- Las consultas activas y de bloqueo se redactan (sin literales sensibles) antes de mostrarse o auditarse.
+- Sin telemetría: el histórico de 5 minutos es local y se descarta al cerrar la sesión.
+- Cancelar una sesión desde el inspector exige confirmación y respeta `ReadOnlyPolicy` (cancelar no es escribir datos,
+  pero se audita).
+- Las consultas del motor (`pg_stat_statements`, `performance_schema`, `SLOWLOG`) se muestran **redactadas**: sin
+  literales, valores ni datos de usuario. Abrir una en el editor no la ejecuta.
+- Nunca se instala una extensión ni se cambia la configuración del servidor para obtener métricas; si falta, se
+  explica cómo hacerlo y se marca «No disponible».
+
+## Optimización asistida
+
+- El asesor es de **solo lectura**: recopila estadísticas, esquema e historial; nunca crea índices ni ejecuta DDL.
+- Las propuestas `CREATE INDEX`/`DROP INDEX` se abren en el editor o en el wizard de migración; aplicar exige F-09.4.
+- El historial local y las muestras se redactan: sin literales, valores ni filas.
+- La IA es opt-in; el informe de reglas funciona sin red. Si se activa, se muestra qué se envía y se puede usar Ollama
+  local.
+- El muestreo periódico tiene intervalo, retención y cancelación; no se ejecuta en bucle sin consentimiento.
+- Si no hay permisos, no se eleva privilegio ni se instala una extensión: se marca «No disponible» con instrucciones.
+
+## Dumps y restauración
+
+- Las credenciales **nunca** van en la línea de comandos, en el nombre del archivo ni en logs.
+- Se pasan por un archivo temporal con permisos `0600` (`PGPASSFILE`, `--defaults-extra-file`), se borra al terminar y
+  se redacta cualquier error que lo mencione.
+- El destino se escribe en un temporal del mismo directorio y se renombra al completar; un dump cancelado no deja un
+  archivo válido a medias.
+- Restaurar es una operación destructiva: en producción exige confirmación tipada del nombre de la base y una copia
+  de seguridad previa por defecto.
+- El dump avisa si contiene datos sensibles; nunca incluye credenciales ni el contenido del llavero.
+- Cada dump/restore se audita con conexión, archivo, hash, tamaño, duración y resultado, sin secretos.
 
 ## SQL generado
 

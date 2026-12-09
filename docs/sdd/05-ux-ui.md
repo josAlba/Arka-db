@@ -102,6 +102,53 @@
 - **Cerca**: métricas, últimas consultas y acciones.
 - El detalle aparece al acercarse; no se recorta texto de forma abrupta (crossfade).
 
+### Salud en el inspector
+
+```
+┌ Salud · shop ─────────────────────────────────────────────┐
+│ ● En línea · 12 ms · PostgreSQL 16.3 · uptime 4d 12h      │
+│                                                           │
+│ Conexiones   18 / 100   ▓▓▓░░░░░░░   activas 4 · idle 14  │
+│ Consultas    3 activas · 2 lentas · 1 bloqueo             │
+│ Tamaño       2,4 GB     tablas 36 · índices 84            │
+│ Cache hit    98,7 %     commits 1,2 M · rollbacks 3       │
+│                                                           │
+│ Latencia (5 min)   ▁▂▂▃▂▁▂▃▄▃▂▁▂▃▂                        │
+│ Conexiones (5 min) ▃▄▄▅▅▄▃▄▅▅▄▄▅▅▄                        │
+│                                                           │
+│ Tablas más grandes: orders 1,1 GB · events 640 MB · …     │
+│ Bloqueos: pid 8421 espera a pid 8310 (orders, RowExclusive)│
+│ [Refrescar] [Ver sesiones] [Cancelar sesión…]             │
+└───────────────────────────────────────────────────────────┘
+```
+
+- Tarjetas compactas con valor, umbral y tendencia; el color solo refuerza la insignia y el texto.
+- `↑/↓` recorre métricas; `Enter` abre el detalle; las acciones destructivas piden confirmación.
+- Si una métrica no está disponible, se muestra `—` con el motivo en un tooltip, no un cero engañoso.
+- El inspector se actualiza en segundo plano sin bloquear; durante el refresco conserva el último valor y lo marca
+  como «actualizando».
+
+### Consultas del motor
+
+```
+┌ Consultas · shop ─────────────────────────────────────────────────────────────┐
+│ [Recientes] [Más lentas] [Más frecuentes] [Más filas]     Ventana: 1 h ▾      │
+│ ┌───────────────────────────────────────────────────────────────────────────┐ │
+│ │ SQL (redactado)                    Llam.  Medio  Máx.   Filas  Última      │ │
+│ │ SELECT … FROM orders WHERE …        128   240ms  1,2s   12k    hace 2 min  │ │
+│ │ UPDATE customers SET … WHERE id=$1   42    80ms  300ms  42     hace 5 min  │ │
+│ └───────────────────────────────────────────────────────────────────────────┘ │
+│ [Abrir en el editor] [Copiar] [Ver plan]                         [Refrescar] │
+└───────────────────────────────────────────────────────────────────────────────┘
+```
+
+- Pestañas por criterio; filtros por usuario, base, tipo y texto; la tabla se ordena localmente si el motor no lo hace.
+- El SQL va redactado y truncado; el detalle abre el texto completo redactado y el plan si existe.
+- «Abrir en el editor» solo rellena el editor; nunca ejecuta.
+- Si la fuente no está disponible, una franja explica el motivo y cómo habilitarla; no se muestra una tabla vacía
+  como si no hubiera consultas.
+- En SQLite se muestra el historial local con una nota de que no hay estadísticas del servidor.
+
 ### Accesibilidad del mapa
 - La columna izquierda es una lista (`role="listbox"`) con `aria-activedescendant`; `↑/↓` recorren servidores.
 - El mapa expone una lista accesible equivalente con nombre, motor, entorno y estado.
@@ -213,6 +260,8 @@
 ┌ Nueva conexión ─────────────────────────────────────────── ① Motor ─ ② Servidor ─ ③ Contexto ─ ④ Resumen ┐
 │  ¿A qué motor te vas a conectar?                                                                        │
 │  (•) PostgreSQL   ( ) MySQL   ( ) MariaDB   ( ) SQLite   ( ) Redis                                      │
+│  Entorno: (•) Development  ( ) Test  ( ) Staging  ( ) Production  ( ) Personalizado: [________]          │
+│  [x] Solo lectura   ·   Producción nace bloqueada; desbloquear requiere confirmación tipada             │
 │                                                                                                         │
 │  Puerto por defecto: 5432 · TLS: prefer · Túnel SSH: opcional                                           │
 │                                                                                                         │
@@ -224,6 +273,132 @@
 - Paso «Resumen» con lista de efectos y el SQL/comando equivalente cuando aplique.
 - Acciones destructivas: botón rojo, resumen y escribir el nombre para confirmar cuando la pérdida es irreversible.
 - Con movimiento reducido, los pasos cambian con un fade de 120 ms.
+
+## Editor SQL
+
+```
+┌ Consulta SQL ─────────────────────────────── PostgreSQL ▾ ─────────────────────┐
+│  1 │ SELECT o.id, o.total, c.name                                              │
+│  2 │ FROM orders o                                                             │
+│  3 │ JOIN customers c ON c.id = o.customer_id                                  │
+│  4 │ WHERE o.total > 100                                                       │
+│    │                                                                           │
+│    │ ┌─────────────────────────────┐                                           │
+│    │ │ ▦ orders        tabla        │                                           │
+│    │ │ ▦ order_items   tabla        │                                           │
+│    │ │ ƒ COUNT         función      │                                           │
+│    │ │ K WHERE         palabra clave│                                           │
+│    │ └─────────────────────────────┘                                           │
+├────┴───────────────────────────────────────────────────────────────────────────┤
+│ Ejecutar  Cancelar  Limpiar      Ctrl/Cmd+Intro ejecuta · Ctrl+Space autocompleta│
+└────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **Capa de resaltado + textarea transparente**: el texto real vive en un `<textarea>` (accesible, selección, IME) y
+  debajo se pinta el mismo texto tokenizado. El cursor y la selección se ven; el scroll se sincroniza.
+- **Estilos**: palabras clave semibold, funciones en color de acento suave, tipos en otro tono, cadenas/números/
+  comentarios con sus colores. El estilo no depende solo del color: peso y subrayado en funciones.
+- **Selector de dialecto** en la cabecera; por defecto el motor de la conexión. Cambiarlo solo cambia resaltado y
+  autocompletado. En Redis se resaltan comandos y se avisa de que la consola Redis es otra vista.
+- **Autocompletado**: popup bajo el cursor (o anclado al editor), icono por tipo, detalle, `↑/↓`, `Enter`/`Tab`,
+  `Esc`, `Ctrl/Cmd+Space`. Al insertar, respeta el prefijo ya escrito y no duplica comillas.
+- **Estados**: vacío con ejemplo, cargando catálogo (solo keywords/funciones), error de tokenización (texto plano, sin
+  bloquear), consulta en curso (borde de acento y barra de estado).
+- **Teclado**: `Tab` inserta dos espacios si no hay popup; `Ctrl/Cmd+Enter` ejecuta la selección si hay texto
+  seleccionado (si no, todo); `Ctrl/Cmd+Shift+Enter` ejecuta todo; `Esc` cierra el popup o cancela.
+- **Ejecutar selección**: el botón principal y la barra de estado cambian a «Ejecutar selección» cuando hay una
+  selección no vacía. La selección se resalta con el color de selección normal del editor y se ejecuta con las mismas
+  guardias que una consulta completa.
+- **Sentencias en vivo (F-07.8)**: al ejecutar, el editor se bloquea para escritura y cada sentencia se colorea según
+  su estado: pendiente gris, ejecutando acento, correcta verde, error rojo y omitida atenuada. La barra de estado dice
+  «Sentencia 2 de 3» y, si falla, muestra su rango y el error. El estado lleva icono/texto, no solo color. Al editar o
+  limpiar, los colores desaparecen.
+- **Continuar en error**: interruptor en la barra del editor; por defecto parar en el primer error. Las sentencias
+  posteriores se marcan «omitida».
+- **Rendimiento**: tokenizar en cada tecla está permitido hasta 20 000 caracteres; por encima, se degrada a resaltado
+  por líneas y se avisa. No se bloquea la UI.
+
+## Línea de tiempo de la consulta (F-07.7)
+
+```
+┌ Progreso ─────────────────────────────────────────────── 298 ms total ┐
+│ ✓ Conectar            12 ms   PostgreSQL 16.3                          │
+│ ✓ Preparar             1 ms                                           │
+│ ✓ Enviar sentencia     1 ms   SELECT * FROM orders                     │
+│ ✓ Ejecutar           240 ms                                           │
+│ ✓ Primera fila         8 ms                                           │
+│ ✓ Recibir filas       35 ms   3 lotes · 768 filas                      │
+│ ✓ Cerrar               2 ms                                           │
+│ ─────────────────────────────────────────────────────────────────────  │
+│ Total                298 ms                                           │
+└────────────────────────────────────────────────────────────────────────┘
+```
+
+- Se muestra debajo del editor; se puede colapsar y conserva el último resultado.
+- Cada línea: icono de estado, nombre de fase, tiempo y detalle. La fase en curso tiene un indicador animado; con
+  movimiento reducido, solo texto «en curso».
+- Error: la fase exacta en rojo con el mensaje; las posteriores como «omitida».
+- `aria-live="polite"` anuncia la fase actual y el total; nada depende solo del color.
+- El detalle no incluye literales sensibles; el SQL de la fase «Enviar» se muestra redactado.
+
+## Pestaña Optimizar (F-21)
+
+```
+┌ Optimizar ──────────────────────────────────────────────── 24 h ▾  [Refrescar] ┐
+│ Fuentes: ● Estadísticas del motor  ● Esquema  ● Historial local   IA: [○]     │
+│                                                                                │
+│ ┌ Consultas lentas ─────┐ ┌ Seq scans ──────────┐ ┌ Índices sin uso ────────┐ │
+│ │ 12 consultas · 4,2 s  │ │ orders     18 241   │ │ idx_orders_status  0    │ │
+│ │ de media 350 ms       │ │ events      9 884   │ │ idx_users_email    0    │ │
+│ └───────────────────────┘ └─────────────────────┘ └─────────────────────────┘ │
+│                                                                                │
+│ ● Crítico  Falta índice en orders(customer_id)          confianza alta         │
+│   Evidencia: 18 241 seq scans · 42 consultas filtran por customer_id           │
+│   CREATE INDEX CONCURRENTLY idx_orders_customer_id ON orders (customer_id);    │
+│   [Abrir en el editor] [Crear migración…]                                      │
+│                                                                                │
+│ ● Aviso    Consulta repetida: SELECT … FROM events WHERE created_at …          │
+│   Evidencia: 128 ejecuciones · 240 ms de media · historial local               │
+│   [Ver consulta] [Proponer reescritura]                                        │
+└────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- Solo lectura: no hay botón «Ejecutar» en las sugerencias; «Crear migración» abre F-09 con el SQL propuesto.
+- Cada hallazgo muestra severidad, confianza, evidencia y, si existe, `suggested_sql`.
+- La IA es un interruptor opt-in: explica y prioriza; el informe de reglas se ve igual sin ella.
+- Sin estadísticas del motor, la pestaña sigue mostrando el historial local y lo indica; sin datos, un estado vacío
+  honesto.
+- Teclado: `↑/↓` por hallazgos, `Enter` abre detalle, `Esc` cierra; nada depende solo del color.
+
+## Catálogo de motores (estilo DBeaver)
+
+```
+┌ Nueva conexión ───────────────────────────────────────────────────────────────────────────────┐
+│  [Buscar motor…]   (Todas) (Relacional) (Documental) (Clave-valor) (Analítica) (Archivo)     │
+│                                                                                               │
+│  ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐              │
+│  │PostgreSQL│ │  MySQL   │ │ MariaDB  │ │  SQLite  │ │  Redis   │ │Cockroach │              │
+│  │● disponible│ │● disponible│ │● disponible│ │● disponible│ │● disponible│ │◐ beta     │              │
+│  └──────────┘ └──────────┘ └──────────┘ └──────────┘ └──────────┘ └──────────┘              │
+│  ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐              │
+│  │ ClickHouse│ │ MongoDB  │ │ DuckDB   │ │ TiDB     │ │ Cassandra│ │  + 20 más │              │
+│  │○ previsto │ │○ previsto │ │○ previsto │ │○ previsto │ │○ previsto │ │  ver todos│              │
+│  └──────────┘ └──────────┘ └──────────┘ └──────────┘ └──────────┘ └──────────┘              │
+│                                                                                               │
+│  PostgreSQL · relacional · PostgreSQL wire · TCP/TLS/SSH · mínimo 13                          │
+│  Capacidades: esquemas · múltiples bases · rutinas · triggers · EXPLAIN · cancelación · DDL    │
+│                                                                         [Cancelar] [Siguiente]│
+└───────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **Todas las tarjetas se ven**, pero solo las disponibles/beta son seleccionables; las previstas muestran su estado
+  y un enlace al roadmap. Nunca se anuncia como disponible un motor sin adaptador probado.
+- Cada tarjeta: icono propio o iniciales, nombre, familia, estado, transporte y versión mínima. La ficha inferior
+  muestra protocolo y matriz de capacidades.
+- Búsqueda difusa por nombre/protocolo; filtros por familia y estado; `↑/↓/←/→` recorren la rejilla y `Enter` elige.
+- El icono y el color de identidad del motor se usan en el mapa y el árbol; el estado se muestra con insignia, no
+  cambiando el color de identidad.
+- No se copian logos, iconos ni capturas de DBeaver. Los logos de terceros requieren licencia o permiso expreso.
 
 ## Catálogo de animaciones
 | Preset | Valores | Uso |

@@ -3,7 +3,8 @@
 //! Estado del wizard de conexión (F-01.1): qué pide cada motor y qué falta en cada paso.
 
 use arka_db_contract::connection::{
-    ConnectionDraft, EngineKindDto, EnvironmentDto, Secret, SshAuthDto, SshTunnelDto, TlsModeDto,
+    ConnectionDetailDto, ConnectionDraft, EngineKindDto, EnvironmentDto, Secret, SshAuthDto,
+    SshTunnelDto, TlsModeDto,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,21 +32,22 @@ impl Step {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SshMethod {
+    #[default]
     Agent,
     Key,
     Password,
 }
 
-pub const ENGINES: [EngineKindDto; 6] = [
-    EngineKindDto::Mysql,
-    EngineKindDto::Mariadb,
-    EngineKindDto::Postgres,
-    EngineKindDto::Sqlite,
-    EngineKindDto::Redis,
-    EngineKindDto::Influxdb,
-];
+/// Método SSH tal como lo serializa el contrato (`agent`, `key`, `password`).
+fn ssh_method(value: &str) -> SshMethod {
+    match value {
+        "key" => SshMethod::Key,
+        "password" => SshMethod::Password,
+        _ => SshMethod::Agent,
+    }
+}
 
 fn default_port(engine: EngineKindDto) -> u16 {
     match engine {
@@ -61,6 +63,12 @@ pub struct Form {
     pub engine: EngineKindDto,
     pub name: String,
     pub environment: EnvironmentDto,
+    /// Etiqueta personalizada que sustituye a la insignia del entorno.
+    pub environment_label: String,
+    /// Política efectiva de solo lectura.
+    pub read_only: bool,
+    /// `true` si la persona cambió el interruptor; así no se pisa al cambiar de entorno.
+    pub read_only_touched: bool,
     pub path: String,
     pub host: String,
     pub port: String,
@@ -77,6 +85,8 @@ pub struct Form {
     pub ssh_secret: Secret,
     pub color: Option<String>,
     pub icon: Option<String>,
+    pub group: String,
+    pub favorite: bool,
 }
 
 impl Default for Form {
@@ -85,6 +95,9 @@ impl Default for Form {
             engine: EngineKindDto::Mysql,
             name: String::new(),
             environment: EnvironmentDto::Dev,
+            environment_label: String::new(),
+            read_only: false,
+            read_only_touched: false,
             path: String::new(),
             host: String::new(),
             port: "3306".to_owned(),
@@ -101,6 +114,8 @@ impl Default for Form {
             ssh_secret: Secret::default(),
             color: None,
             icon: None,
+            group: String::new(),
+            favorite: false,
         }
     }
 }
@@ -119,8 +134,82 @@ fn optional(value: &str) -> Option<String> {
 
 impl Form {
     pub fn choose(&mut self, engine: EngineKindDto) {
+        self.choose_with_port(engine, None);
+    }
+
+    /// Elige un motor del catálogo y fija el puerto que declara su descriptor.
+    ///
+    /// Un motor de archivo (SQLite) no toca el puerto: el paso de conexión pide una ruta.
+    pub fn choose_with_port(&mut self, engine: EngineKindDto, port: Option<u16>) {
         self.engine = engine;
-        self.port = default_port(engine).to_string();
+        if self.is_file() {
+            return;
+        }
+        self.port = port.unwrap_or_else(|| default_port(engine)).to_string();
+    }
+
+    /// Producción siempre nace y permanece bloqueada; el desbloqueo es por sesión.
+    pub fn locked_by_environment(&self) -> bool {
+        self.environment == EnvironmentDto::Prod
+    }
+
+    /// Cambia el entorno sin pisar una elección explícita de solo lectura.
+    pub fn set_environment(&mut self, environment: EnvironmentDto) {
+        self.environment = environment;
+        if self.locked_by_environment() {
+            self.read_only = true;
+        } else if !self.read_only_touched {
+            self.read_only = false;
+        }
+    }
+
+    /// Cambia el interruptor de solo lectura. En producción no se puede desactivar.
+    pub fn set_read_only(&mut self, read_only: bool) {
+        if self.locked_by_environment() {
+            self.read_only = true;
+            return;
+        }
+        self.read_only = read_only;
+        self.read_only_touched = true;
+    }
+
+    /// Rellena el formulario con el detalle seguro de una conexión guardada.
+    ///
+    /// Los secretos no viajan en el detalle: `password` y `ssh_secret` quedan vacíos y el motor
+    /// conserva los del llavero si no se envían de nuevo.
+    pub fn from_detail(detail: &ConnectionDetailDto) -> Self {
+        let ssh = detail.ssh.as_ref();
+        Self {
+            engine: detail.engine,
+            name: detail.name.clone(),
+            environment: detail.environment,
+            environment_label: detail.environment_label.clone().unwrap_or_default(),
+            read_only: detail.read_only || detail.environment == EnvironmentDto::Prod,
+            read_only_touched: detail.read_only,
+            path: detail.path.clone().unwrap_or_default(),
+            host: detail.host.clone().unwrap_or_default(),
+            port: detail
+                .port
+                .map(|port| port.to_string())
+                .unwrap_or_else(|| default_port(detail.engine).to_string()),
+            database: detail.database.clone().unwrap_or_default(),
+            username: detail.username.clone().unwrap_or_default(),
+            password: Secret::default(),
+            tls: detail.tls,
+            ssh: ssh.is_some(),
+            ssh_host: ssh.map(|ssh| ssh.host.clone()).unwrap_or_default(),
+            ssh_port: ssh
+                .map(|ssh| ssh.port.to_string())
+                .unwrap_or_else(|| "22".to_owned()),
+            ssh_user: ssh.map(|ssh| ssh.user.clone()).unwrap_or_default(),
+            ssh_method: ssh.map(|ssh| ssh_method(&ssh.method)).unwrap_or_default(),
+            ssh_key: ssh.and_then(|ssh| ssh.key_path.clone()).unwrap_or_default(),
+            ssh_secret: Secret::default(),
+            color: detail.color.clone(),
+            icon: detail.icon.clone(),
+            group: detail.group.clone().unwrap_or_default(),
+            favorite: detail.favorite,
+        }
     }
 
     pub fn is_file(&self) -> bool {
@@ -178,6 +267,8 @@ impl Form {
             name: self.name.trim().to_owned(),
             engine: self.engine,
             environment: self.environment,
+            environment_label: optional(&self.environment_label),
+            read_only: Some(self.read_only || self.locked_by_environment()),
             path: self.path.trim().to_owned(),
             host: self.host.trim().to_owned(),
             port: port_of(&self.port).unwrap_or_else(|| default_port(self.engine)),
@@ -188,6 +279,8 @@ impl Form {
             ssh,
             color: self.color.clone(),
             icon: self.icon.clone(),
+            group: optional(&self.group),
+            favorite: self.favorite,
         }
     }
 }
@@ -211,6 +304,19 @@ mod tests {
         assert_eq!(form.port, "6379");
         form.choose(EngineKindDto::Mariadb);
         assert_eq!(form.port, "3306");
+    }
+
+    #[test]
+    fn f_19_4_choosing_a_catalog_driver_uses_its_declared_port() {
+        let mut form = Form::default();
+        form.choose_with_port(EngineKindDto::Influxdb, Some(8086));
+        assert_eq!(form.engine, EngineKindDto::Influxdb);
+        assert_eq!(form.port, "8086");
+
+        // SQLite es un archivo: el puerto deja de tener sentido y no se pisa por accidente.
+        form.choose_with_port(EngineKindDto::Sqlite, None);
+        assert_eq!(form.engine, EngineKindDto::Sqlite);
+        assert_eq!(form.port, "8086");
     }
 
     #[test]
@@ -239,5 +345,152 @@ mod tests {
         assert!(form.problem(Step::Server).is_some(), "falta el usuario SSH");
         form.ssh_user = "ana".to_owned();
         assert_eq!(form.draft().ssh.expect("túnel").port, 22);
+    }
+
+    fn detail() -> arka_db_contract::connection::ConnectionDetailDto {
+        use arka_db_contract::connection::SshSummaryDto;
+
+        arka_db_contract::connection::ConnectionDetailDto {
+            id: "c1".to_owned(),
+            name: "Tienda".to_owned(),
+            engine: EngineKindDto::Postgres,
+            environment: EnvironmentDto::Staging,
+            environment_label: Some("QA".to_owned()),
+            read_only: false,
+            path: None,
+            host: Some("db.local".to_owned()),
+            port: Some(5433),
+            database: Some("shop".to_owned()),
+            username: Some("ana".to_owned()),
+            has_password: true,
+            tls: TlsModeDto::Require,
+            ssh: Some(SshSummaryDto {
+                host: "bastion".to_owned(),
+                port: 2222,
+                user: "salto".to_owned(),
+                method: "key".to_owned(),
+                key_path: Some("/home/ana/.ssh/id".to_owned()),
+                has_secret: true,
+            }),
+            color: Some("#FF7A18".to_owned()),
+            icon: Some("boxes".to_owned()),
+            group: Some("Equipo".to_owned()),
+            favorite: true,
+        }
+    }
+
+    #[test]
+    fn f_01_1_from_detail_fills_every_field_without_secrets() {
+        let form = Form::from_detail(&detail());
+
+        assert_eq!(form.name, "Tienda");
+        assert_eq!(form.engine, EngineKindDto::Postgres);
+        assert_eq!(form.environment, EnvironmentDto::Staging);
+        assert_eq!(form.environment_label, "QA");
+        assert!(!form.read_only);
+        assert!(!form.read_only_touched);
+        assert_eq!(form.host, "db.local");
+        assert_eq!(form.port, "5433");
+        assert_eq!(form.database, "shop");
+        assert_eq!(form.username, "ana");
+        assert_eq!(form.tls, TlsModeDto::Require);
+        assert!(form.ssh);
+        assert_eq!(form.ssh_host, "bastion");
+        assert_eq!(form.ssh_port, "2222");
+        assert_eq!(form.ssh_user, "salto");
+        assert_eq!(form.ssh_method, SshMethod::Key);
+        assert_eq!(form.ssh_key, "/home/ana/.ssh/id");
+        assert_eq!(form.group, "Equipo");
+        assert!(form.favorite);
+
+        // Los secretos nunca llegan a la UI: el formulario los deja vacíos.
+        assert!(form.password.0.is_empty());
+        assert!(form.ssh_secret.0.is_empty());
+
+        let draft = form.draft();
+        assert_eq!(draft.password, None);
+        let expected = SshAuthDto::Key {
+            path: "/home/ana/.ssh/id".to_owned(),
+            passphrase: None,
+        };
+        assert_eq!(draft.ssh.expect("túnel").auth, expected);
+        assert_eq!(draft.group.as_deref(), Some("Equipo"));
+        assert!(draft.favorite);
+        assert_eq!(draft.name, "Tienda");
+        assert_eq!(draft.environment_label.as_deref(), Some("QA"));
+        assert_eq!(draft.read_only, Some(false));
+    }
+
+    #[test]
+    fn f_01_3_production_locks_read_only_and_restores_the_default_when_left() {
+        let mut form = Form::default();
+        assert!(!form.read_only);
+        assert!(!form.locked_by_environment());
+
+        form.set_environment(EnvironmentDto::Prod);
+        assert!(form.read_only);
+        assert!(form.locked_by_environment());
+        // El interruptor bloqueado no puede desactivar la política de producción.
+        form.set_read_only(false);
+        assert!(form.read_only);
+
+        form.set_environment(EnvironmentDto::Dev);
+        assert!(
+            !form.read_only,
+            "sin tocar el interruptor vuelve al valor por defecto"
+        );
+    }
+
+    #[test]
+    fn f_01_3_an_explicit_read_only_choice_survives_environment_changes() {
+        let mut form = Form::default();
+        form.set_read_only(true);
+        assert!(form.read_only_touched);
+
+        form.set_environment(EnvironmentDto::Test);
+        assert!(form.read_only);
+
+        form.set_environment(EnvironmentDto::Prod);
+        assert!(form.read_only);
+        form.set_environment(EnvironmentDto::Staging);
+        assert!(form.read_only);
+    }
+
+    #[test]
+    fn f_01_3_draft_sends_trimmed_label_and_effective_read_only() {
+        let mut form = server();
+        assert_eq!(form.draft().environment_label, None);
+        assert_eq!(form.draft().read_only, Some(false));
+
+        form.environment_label = "  Preproducción  ".to_owned();
+        form.read_only = true;
+        let draft = form.draft();
+        assert_eq!(draft.environment_label.as_deref(), Some("Preproducción"));
+        assert_eq!(draft.read_only, Some(true));
+
+        form.environment_label = "   ".to_owned();
+        form.set_environment(EnvironmentDto::Prod);
+        let draft = form.draft();
+        assert_eq!(draft.environment_label, None);
+        assert_eq!(draft.read_only, Some(true));
+    }
+
+    #[test]
+    fn f_01_3_from_detail_keeps_a_custom_label_and_production_lock() {
+        let mut detail = detail();
+        detail.environment = EnvironmentDto::Prod;
+        detail.environment_label = Some("Producción UE".to_owned());
+        detail.read_only = true;
+
+        let form = Form::from_detail(&detail);
+
+        assert_eq!(form.environment, EnvironmentDto::Prod);
+        assert_eq!(form.environment_label, "Producción UE");
+        assert!(form.read_only);
+        assert!(form.read_only_touched);
+
+        let draft = form.draft();
+        assert_eq!(draft.environment_label.as_deref(), Some("Producción UE"));
+        assert_eq!(draft.read_only, Some(true));
     }
 }

@@ -5,101 +5,28 @@
 use std::sync::Arc;
 
 use arka_db_contract::connection::{
-    ConnectionDraft, ConnectionTestDto, CreateConnection, EngineKindDto, SshAuthDto,
-    TestConnection, TlsModeDto, UpdateAppearance,
+    ConnectionTestDto, CreateConnection, TestConnection, UpdateAppearance,
 };
 use arka_db_contract::MutationId;
 
 use crate::catalog::application::CatalogReader;
-use crate::connections::application::{environment_from_dto, ConnectionRepository, SecretStore};
+use crate::connections::application::assemble::{assemble, filled};
+use crate::connections::application::{ConnectionRepository, ConnectionWriter, SecretWriter};
 use crate::connections::domain::{
-    Appearance, ConnectionId, ConnectionName, ConnectionProfile, ConnectionSecrets, SecretKind,
-    ServerTarget, SqlitePath, SshAuth, SshTunnel, TlsMode,
+    Appearance, ConnectionId, ConnectionProfile, ConnectionSecrets, SecretKind,
 };
 use crate::shared::{AppResult, Clock, Ctx, DomainError, Handler, IdGenerator};
 
-fn filled(value: Option<String>) -> Option<String> {
-    value.filter(|text| !text.is_empty())
-}
-
-/// Traduce el borrador a perfil (sin secretos) y secretos (solo en memoria).
-fn assemble(
-    id: ConnectionId,
-    draft: ConnectionDraft,
-) -> AppResult<(ConnectionProfile, ConnectionSecrets)> {
-    let name = ConnectionName::new(draft.name)?;
-    let environment = environment_from_dto(draft.environment);
-    let appearance = Appearance::new(filled(draft.color), filled(draft.icon))?;
-    let mut secrets = ConnectionSecrets::default();
-
-    if draft.engine == EngineKindDto::Sqlite {
-        let path = SqlitePath::new(draft.path)?;
-        let profile = ConnectionProfile::sqlite(id, name, path, environment)?;
-        return Ok((profile.with_appearance(appearance), secrets));
-    }
-
-    let target = ServerTarget::new(
-        draft.host.trim(),
-        draft.port,
-        filled(draft.database),
-        filled(draft.username),
-    )?;
-    let build = match draft.engine {
-        EngineKindDto::Mysql => ConnectionProfile::mysql,
-        EngineKindDto::Mariadb => ConnectionProfile::mariadb,
-        EngineKindDto::Postgres => ConnectionProfile::postgres,
-        EngineKindDto::Redis => ConnectionProfile::redis,
-        EngineKindDto::Influxdb => ConnectionProfile::influxdb,
-        _ => {
-            return Err(DomainError::new(
-                "engine.not-implemented",
-                "Este motor todavía no está disponible",
-            ))
-        }
-    };
-
-    secrets.password = filled(draft.password.map(|secret| secret.0));
-    let ssh = match draft.ssh {
-        None => None,
-        Some(tunnel) => {
-            let auth = match tunnel.auth {
-                SshAuthDto::Agent => SshAuth::Agent,
-                SshAuthDto::Key { path, passphrase } => {
-                    secrets.ssh_passphrase = filled(passphrase.map(|secret| secret.0));
-                    SshAuth::KeyFile(path)
-                }
-                SshAuthDto::Password { password } => {
-                    secrets.ssh_password = filled(Some(password.0));
-                    SshAuth::Password
-                }
-            };
-            Some(SshTunnel::new(tunnel.host, tunnel.port, tunnel.user, auth)?)
-        }
-    };
-    let tls = match draft.tls {
-        TlsModeDto::Disable => TlsMode::Disable,
-        TlsModeDto::Prefer => TlsMode::Prefer,
-        TlsModeDto::Require => TlsMode::Require,
-        TlsModeDto::VerifyFull => TlsMode::VerifyFull,
-    };
-
-    let profile = build(id, name, target, environment)?
-        .with_tls(tls)
-        .with_ssh(ssh)
-        .with_appearance(appearance);
-    Ok((profile, secrets))
-}
-
 pub struct CreateConnectionHandler {
-    repository: Arc<dyn ConnectionRepository>,
-    secrets: Arc<dyn SecretStore>,
+    repository: Arc<dyn ConnectionWriter>,
+    secrets: Arc<dyn SecretWriter>,
     ids: Arc<dyn IdGenerator>,
 }
 
 impl CreateConnectionHandler {
     pub fn new(
-        repository: Arc<dyn ConnectionRepository>,
-        secrets: Arc<dyn SecretStore>,
+        repository: Arc<dyn ConnectionWriter>,
+        secrets: Arc<dyn SecretWriter>,
         ids: Arc<dyn IdGenerator>,
     ) -> Self {
         Self {
@@ -193,9 +120,14 @@ mod tests {
     use super::*;
     use crate::catalog::domain::{CatalogSnapshot, CatalogState, Database};
     use crate::connections::application::fakes::{FakeRepository, FakeSecrets};
-    use crate::connections::domain::{ConnectionProfile, ConnectionSecrets};
+    use crate::connections::application::{summary_to_dto, ConnectionReader, SecretReader};
+    use crate::connections::domain::{
+        ConnectionProfile, ConnectionSecrets, Environment, EnvironmentLabel, ReadOnlyPolicy,
+    };
     use crate::shared::Timestamp;
-    use arka_db_contract::connection::{EngineKindDto, EnvironmentDto, Secret, TlsModeDto};
+    use arka_db_contract::connection::{
+        ConnectionDraft, EngineKindDto, EnvironmentDto, Secret, TlsModeDto,
+    };
     use std::sync::Mutex;
 
     struct FixedIds;
@@ -238,6 +170,8 @@ mod tests {
             name: "Tienda".to_owned(),
             engine: EngineKindDto::Mariadb,
             environment: EnvironmentDto::Prod,
+            environment_label: None,
+            read_only: None,
             path: String::new(),
             host: "db.local".to_owned(),
             port: 3306,
@@ -248,6 +182,8 @@ mod tests {
             ssh: None,
             color: Some("#FF7A18".to_owned()),
             icon: Some("shop".to_owned()),
+            group: None,
+            favorite: false,
         }
     }
 
@@ -283,7 +219,87 @@ mod tests {
 
         pollster::block_on(handler.handle(CreateConnection(draft()), &Ctx::new())).unwrap_err();
 
-        assert!(secrets.0.lock().expect("lock").is_empty());
+        assert!(secrets.entries.lock().expect("lock").is_empty());
+    }
+
+    fn create(repository: &Arc<FakeRepository>, draft: ConnectionDraft) -> ConnectionProfile {
+        let handler = CreateConnectionHandler::new(
+            repository.clone(),
+            Arc::new(FakeSecrets::default()),
+            Arc::new(FixedIds),
+        );
+        pollster::block_on(handler.handle(CreateConnection(draft), &Ctx::new()))
+            .expect("comando válido");
+        repository.list().expect("lista").pop().expect("perfil")
+    }
+
+    #[test]
+    fn f_01_3_create_applies_the_environment_default_and_the_read_only_override() {
+        let writable = create(&Arc::new(FakeRepository::default()), {
+            let mut draft = draft();
+            draft.environment = EnvironmentDto::Dev;
+            draft
+        });
+        assert_eq!(writable.environment(), Environment::Dev);
+        assert_eq!(writable.read_only(), ReadOnlyPolicy::Writable);
+
+        let locked = create(&Arc::new(FakeRepository::default()), {
+            let mut draft = draft();
+            draft.environment = EnvironmentDto::Dev;
+            draft.read_only = Some(true);
+            draft
+        });
+        assert_eq!(locked.read_only(), ReadOnlyPolicy::Locked);
+        assert_eq!(locked.read_only_override(), Some(true));
+
+        let production_forced_locked = create(&Arc::new(FakeRepository::default()), {
+            let mut draft = draft();
+            draft.environment = EnvironmentDto::Prod;
+            draft.read_only = Some(false);
+            draft
+        });
+        assert_eq!(
+            production_forced_locked.read_only(),
+            ReadOnlyPolicy::Locked,
+            "producción normaliza cualquier intento de escritura a solo lectura"
+        );
+    }
+
+    #[test]
+    fn f_01_3_create_persists_the_custom_environment_label() {
+        let repository = Arc::new(FakeRepository::default());
+        let mut draft = draft();
+        draft.environment = EnvironmentDto::Dev;
+        draft.environment_label = Some("Preproducción".to_owned());
+
+        let profile = create(&repository, draft);
+
+        assert_eq!(profile.display_environment(), "Preproducción");
+        assert_eq!(
+            profile.environment_label().map(EnvironmentLabel::as_str),
+            Some("Preproducción")
+        );
+        let summary = summary_to_dto(&profile);
+        assert_eq!(summary.environment_label.as_deref(), Some("Preproducción"));
+        assert_eq!(summary.environment, EnvironmentDto::Dev);
+    }
+
+    #[test]
+    fn f_01_3_create_rejects_an_invalid_environment_label_before_saving() {
+        let repository = Arc::new(FakeRepository::default());
+        let handler = CreateConnectionHandler::new(
+            repository.clone(),
+            Arc::new(FakeSecrets::default()),
+            Arc::new(FixedIds),
+        );
+        let mut draft = draft();
+        draft.environment_label = Some("   ".to_owned());
+
+        let error =
+            pollster::block_on(handler.handle(CreateConnection(draft), &Ctx::new())).unwrap_err();
+
+        assert_eq!(error.code(), "connections.invalid-environment-label");
+        assert!(repository.list().expect("lista").is_empty());
     }
 
     #[test]

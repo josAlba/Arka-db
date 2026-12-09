@@ -242,6 +242,67 @@ fn f_00_xi_application_does_not_know_infrastructure_or_drivers() {
     );
 }
 
+/// Contextos que pueden importarse entre sí (ADR-0016). Cualquier otro cruce exige ADR y actualizar esta tabla.
+const ALLOWED_UPSTREAM: &[(&str, &[&str])] = &[
+    ("connections", &[]),
+    ("catalog", &["connections"]),
+    ("query", &["connections"]),
+    ("map", &["connections", "catalog"]),
+    ("assistant", &["connections", "catalog"]),
+    ("system", &[]),
+    // Contextos previstos en el SDD: solo pueden mirar a los upstream publicados.
+    ("schema", &["catalog", "connections"]),
+    ("data", &["catalog", "connections", "query"]),
+    ("health", &["connections"]),
+    ("backup", &["connections", "catalog"]),
+    ("advisor", &["connections", "catalog", "health"]),
+    ("audit", &["connections"]),
+    ("workspace", &["connections"]),
+];
+
+fn context_names(source: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(source)
+        .expect("src de core")
+        .flatten()
+        .filter(|entry| entry.path().join("domain").is_dir())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn f_00_xi_contexts_only_import_allowed_upstream_domains() {
+    let source = workspace_root().join("crates").join(CORE).join("src");
+    let contexts = context_names(&source);
+    assert!(contexts.len() >= 4, "deben existir varios contextos");
+
+    for context in &contexts {
+        let allowed = ALLOWED_UPSTREAM
+            .iter()
+            .find(|(name, _)| name == context)
+            .map(|(_, allowed)| *allowed)
+            .unwrap_or(&[]);
+
+        // La regla es sobre el DOMINIO: la aplicación puede consumir puertos de otros contextos.
+        let mut files = Vec::new();
+        collect_rust_files(&source.join(context).join("domain"), &mut files);
+        for file in files {
+            let content = fs::read_to_string(&file).expect("archivo legible");
+            for other in &contexts {
+                if other == context || !content.contains(&format!("crate::{other}::")) {
+                    continue;
+                }
+                assert!(
+                    allowed.contains(&other.as_str()),
+                    "{} importa el contexto «{other}» y no está permitido por ADR-0016",
+                    file.display()
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn f_00_xi_ui_is_rust_only_and_depends_only_on_contract() {
     let ui = workspace_root().join("ui");

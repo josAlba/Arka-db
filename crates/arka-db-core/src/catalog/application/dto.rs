@@ -44,7 +44,7 @@ fn schema_to_dto(schema: &Schema) -> SchemaDto {
     }
 }
 
-fn table_to_dto(table: &Table) -> TableDto {
+pub fn table_to_dto(table: &Table) -> TableDto {
     TableDto {
         name: table.name().to_owned(),
         kind: match table.kind() {
