@@ -1,0 +1,969 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Diálogo de copias y restauración (F-18).
+//!
+//! Solo pinta y pide por IPC: no ejecuta dumps ni restores en el cliente, no toca disco ni red.
+//! El progreso se sigue con `ReadBackupJob` cada ~700 ms hasta un estado terminal.
+
+use std::time::Duration;
+
+use arka_db_contract::backup::{
+    BackupArtifactDto, BackupJobDto, BackupJobKindDto, DumpContentDto, DumpFormatDto,
+    DumpRequestDto, DumpScopeDto, JobStateDto, RestoreRequestDto,
+};
+use arka_db_contract::connection::EngineKindDto;
+use leptos::html::Div;
+use leptos::leptos_dom::helpers::IntervalHandle;
+use leptos::prelude::*;
+use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::spawn_local;
+
+use super::model::{
+    content_label, default_file_name, format_bytes, format_duration, format_label,
+    format_timestamp, formats_for, is_tool_missing, job_is_terminal, job_kind_label, job_view,
+    parse_tables, scope_label, short_hash, tool_missing_help, validate_dump, validate_restore,
+};
+use crate::features::map::Workspace;
+use crate::ipc;
+
+/// Cadencia del polling del trabajo en segundo plano.
+const POLL_MS: u64 = 700;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BackupTab {
+    Create,
+    Restore,
+    History,
+}
+
+impl BackupTab {
+    const ALL: [BackupTab; 3] = [BackupTab::Create, BackupTab::Restore, BackupTab::History];
+
+    fn label(self) -> &'static str {
+        match self {
+            BackupTab::Create => "Crear copia",
+            BackupTab::Restore => "Restaurar",
+            BackupTab::History => "Historial",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            BackupTab::Create => "backup-tab-create",
+            BackupTab::Restore => "backup-tab-restore",
+            BackupTab::History => "backup-tab-history",
+        }
+    }
+}
+
+/// Señales del trabajo en curso y del historial. Es `Copy`, así que puede viajar por closures.
+#[derive(Clone, Copy)]
+struct BackupRuntime {
+    engine: EngineKindDto,
+    seq: RwSignal<u64>,
+    job: RwSignal<Option<BackupJobDto>>,
+    job_error: RwSignal<Option<String>>,
+    job_help: RwSignal<Option<String>>,
+    job_busy: RwSignal<bool>,
+    history: RwSignal<Option<Vec<BackupArtifactDto>>>,
+    history_error: RwSignal<Option<String>>,
+    history_loading: RwSignal<bool>,
+    timer: StoredValue<Option<IntervalHandle>>,
+}
+
+impl BackupRuntime {
+    fn new(engine: EngineKindDto) -> Self {
+        Self {
+            engine,
+            seq: RwSignal::new(0),
+            job: RwSignal::new(None),
+            job_error: RwSignal::new(None),
+            job_help: RwSignal::new(None),
+            job_busy: RwSignal::new(false),
+            history: RwSignal::new(None),
+            history_error: RwSignal::new(None),
+            history_loading: RwSignal::new(false),
+            timer: StoredValue::new(None),
+        }
+    }
+
+    /// Detiene el polling y descarta respuestas en vuelo.
+    fn stop(self) {
+        self.seq.update(|seq| *seq = seq.wrapping_add(1));
+        if let Some(handle) = self.timer.get_value() {
+            handle.clear();
+        }
+    }
+
+    fn clear_timer(self) {
+        if let Some(handle) = self.timer.get_value() {
+            handle.clear();
+        }
+    }
+
+    /// Prepara la UI para un trabajo nuevo y programa el primer sondeo.
+    fn begin(self) {
+        self.stop();
+        self.job.set(None);
+        self.job_error.set(None);
+        self.job_help.set(None);
+        self.job_busy.set(true);
+    }
+
+    fn load_history(self, connection: String) {
+        if !ipc::is_tauri() {
+            self.history_error.set(Some(
+                "El historial solo está disponible dentro de la app Tauri.".to_owned(),
+            ));
+            self.history_loading.set(false);
+            return;
+        }
+        self.history_loading.set(true);
+        spawn_local(async move {
+            match ipc::list_backups(connection).await {
+                Ok(list) => {
+                    self.history.set(Some(list));
+                    self.history_error.set(None);
+                }
+                Err(error) => {
+                    self.history.set(None);
+                    self.history_error.set(Some(error.message().to_owned()));
+                }
+            }
+            self.history_loading.set(false);
+        });
+    }
+
+    /// Sondea `ReadBackupJob` hasta un estado terminal.
+    fn poll(self, id: String, connection: String) {
+        let sequence = self.seq.get_untracked();
+        self.tick(id.clone(), connection.clone(), sequence);
+        if let Ok(handle) = set_interval_with_handle(
+            move || self.tick(id.clone(), connection.clone(), sequence),
+            Duration::from_millis(POLL_MS),
+        ) {
+            self.timer.set_value(Some(handle));
+        }
+    }
+
+    fn tick(self, id: String, connection: String, sequence: u64) {
+        spawn_local(async move {
+            if self.seq.get_untracked() != sequence {
+                return;
+            }
+            match ipc::read_backup_job(id).await {
+                Ok(next) => {
+                    if self.seq.get_untracked() != sequence {
+                        return;
+                    }
+                    if next.state == JobStateDto::Failed
+                        && next.error.as_deref().is_some_and(is_tool_missing)
+                    {
+                        self.job_help
+                            .set(Some(tool_missing_help(self.engine).to_owned()));
+                    }
+                    let terminal = job_is_terminal(next.state);
+                    self.job.set(Some(next));
+                    self.job_error.set(None);
+                    if terminal {
+                        self.job_busy.set(false);
+                        self.clear_timer();
+                        self.load_history(connection);
+                    }
+                }
+                Err(error) => {
+                    if self.seq.get_untracked() != sequence {
+                        return;
+                    }
+                    self.job_busy.set(false);
+                    self.clear_timer();
+                    self.job_error.set(Some(error.message().to_owned()));
+                }
+            }
+        });
+    }
+
+    fn job_panel(self) -> AnyView {
+        let help = self.job_help.get();
+        let error = self.job_error.get();
+        let current = self.job.get();
+        if help.is_none() && error.is_none() && current.is_none() {
+            return ().into_any();
+        }
+
+        let help_view = help.map(|help| {
+            view! {
+                <div class="backup-help" role="alert">
+                    <strong>"Falta la herramienta de copia"</strong>
+                    <span>{help}</span>
+                </div>
+            }
+        });
+        let error_view = error.map(|message| {
+            view! {
+                <div class="backup-job backup-job--failed" role="alert" aria-live="assertive">
+                    <div class="backup-job__head">
+                        <span class="backup-job__symbol" aria-hidden="true">"✕"</span>
+                        <span class="backup-job__state">"Error"</span>
+                    </div>
+                    <p class="backup-job__detail">{message}</p>
+                </div>
+            }
+        });
+        let job_block = current.map(|current| {
+            let view = job_view(&current);
+            let kind = job_kind_label(current.kind);
+            let duration = format_duration(current.duration_ms);
+            let artifact = current.artifact.as_ref();
+            let artifact_info = artifact.map(|artifact| {
+                let path = artifact.path.clone();
+                let hash = artifact.sha256.clone();
+                let bytes = format_bytes(artifact.bytes);
+                let created = format_timestamp(artifact.created_at_unix_ms);
+                view! {
+                    <dl class="backup-kv">
+                        <dt>"Ruta"</dt>
+                        <dd class="arka-mono">{path.clone()}</dd>
+                        <dt>"Tamaño"</dt>
+                        <dd class="arka-mono">{bytes}</dd>
+                        <dt>"SHA-256"</dt>
+                        <dd class="arka-mono" title=hash.clone()>{hash.clone()}</dd>
+                        <dt>"Creado"</dt>
+                        <dd class="arka-mono">{created}</dd>
+                    </dl>
+                    <div class="backup-job__actions">
+                        <button
+                            type="button"
+                            class="button button--ghost"
+                            on:click=move |_| copy(&path)
+                        >
+                            "Copiar ruta"
+                        </button>
+                    </div>
+                }
+            });
+
+            view! {
+                <div
+                    class=format!("backup-job {}", view.state_class)
+                    role="status"
+                    aria-live="polite"
+                >
+                    <div class="backup-job__head">
+                        <span class="backup-job__symbol" aria-hidden="true">{view.state_symbol}</span>
+                        <span class="backup-job__kind">{kind}</span>
+                        <span class="backup-job__state">{view.state_label}</span>
+                        <span class="backup-job__duration arka-mono">{duration}</span>
+                    </div>
+                    <p class="backup-job__detail">{view.detail}</p>
+                    {artifact_info}
+                </div>
+            }
+        });
+
+        view! {
+            <div class="backup-jobs">
+                {help_view}
+                {error_view}
+                {job_block}
+            </div>
+        }
+        .into_any()
+    }
+}
+
+fn copy(text: &str) {
+    if let Some(window) = web_sys::window() {
+        let _ = window.navigator().clipboard().write_text(text);
+    }
+}
+
+fn submit_dump(runtime: BackupRuntime, request: DumpRequestDto) {
+    if !ipc::is_tauri() {
+        runtime.job_error.set(Some(
+            "Las copias solo están disponibles dentro de la app Tauri.".to_owned(),
+        ));
+        return;
+    }
+    runtime.begin();
+    let sequence = runtime.seq.get_untracked();
+    let connection = request.connection.clone();
+    spawn_local(async move {
+        match ipc::start_dump(request).await {
+            Ok(id) => {
+                if runtime.seq.get_untracked() != sequence {
+                    return;
+                }
+                runtime.poll(id.as_str().to_owned(), connection);
+            }
+            Err(error) => {
+                if runtime.seq.get_untracked() != sequence {
+                    return;
+                }
+                runtime.job_busy.set(false);
+                if is_tool_missing(error.code()) {
+                    runtime
+                        .job_help
+                        .set(Some(tool_missing_help(runtime.engine).to_owned()));
+                }
+                runtime.job_error.set(Some(error.message().to_owned()));
+            }
+        }
+    });
+}
+
+fn submit_restore(runtime: BackupRuntime, request: RestoreRequestDto) {
+    if !ipc::is_tauri() {
+        runtime.job_error.set(Some(
+            "Las restauraciones solo están disponibles dentro de la app Tauri.".to_owned(),
+        ));
+        return;
+    }
+    runtime.begin();
+    let sequence = runtime.seq.get_untracked();
+    let connection = request.connection.clone();
+    spawn_local(async move {
+        match ipc::start_restore(request).await {
+            Ok(id) => {
+                if runtime.seq.get_untracked() != sequence {
+                    return;
+                }
+                runtime.poll(id.as_str().to_owned(), connection);
+            }
+            Err(error) => {
+                if runtime.seq.get_untracked() != sequence {
+                    return;
+                }
+                runtime.job_busy.set(false);
+                if is_tool_missing(error.code()) {
+                    runtime
+                        .job_help
+                        .set(Some(tool_missing_help(runtime.engine).to_owned()));
+                }
+                runtime.job_error.set(Some(error.message().to_owned()));
+            }
+        }
+    });
+}
+
+/// Grupo de opciones accesible (radio) sobre una señal.
+fn choices<T: Copy + PartialEq + Send + Sync + 'static>(
+    value: RwSignal<T>,
+    label: &'static str,
+    options: Vec<(T, &'static str)>,
+) -> impl IntoView {
+    view! {
+        <div class="wz-choice" role="radiogroup" aria-label=label>
+            {options
+                .into_iter()
+                .map(|(option, item)| {
+                    let selected = move || value.get() == option;
+                    view! {
+                        <button
+                            type="button"
+                            role="radio"
+                            aria-checked=move || selected().to_string()
+                            class:is-on=selected
+                            on:click=move |_| value.set(option)
+                        >
+                            {item}
+                        </button>
+                    }
+                })
+                .collect_view()}
+        </div>
+    }
+}
+
+#[component]
+pub fn BackupDialog(
+    connection: String,
+    name: String,
+    engine: EngineKindDto,
+    read_only: bool,
+) -> impl IntoView {
+    let workspace = expect_context::<Workspace>();
+    let formats = formats_for(engine);
+    let default_format = formats.first().copied().unwrap_or(DumpFormatDto::Sql);
+    let formats = StoredValue::new(formats);
+    let now = js_sys::Date::now() as i64;
+    let engine_label = crate::features::icons::engine(engine).1;
+
+    let runtime = BackupRuntime::new(engine);
+    let tab = RwSignal::new(BackupTab::Create);
+    let dialog_ref = NodeRef::<Div>::new();
+
+    // Formulario de creación.
+    let scope = RwSignal::new(DumpScopeDto::Database);
+    let schema = RwSignal::new(String::new());
+    let tables = RwSignal::new(String::new());
+    let content = RwSignal::new(DumpContentDto::SchemaAndData);
+    let dump_format = RwSignal::new(default_format);
+    let destination = RwSignal::new(default_file_name(&name, default_format, now));
+    let overwrite = RwSignal::new(false);
+    let overwrite_confirm = RwSignal::new(false);
+
+    // Formulario de restauración.
+    let restore_source = RwSignal::new(String::new());
+    let restore_format = RwSignal::new(default_format);
+    let restore_destination = RwSignal::new(String::new());
+    let confirm_typed = RwSignal::new(String::new());
+    let target_name = RwSignal::new(name.clone());
+
+    // Clones para los paneles y los envíos.
+    let create_connection = connection.clone();
+    let restore_connection = connection.clone();
+    let history_connection = connection.clone();
+    let initial_connection = connection.clone();
+    let effect_name = name.clone();
+
+    // Si el archivo de destino seguía siendo el nombre sugerido, cambia su extensión con el formato.
+    let last_format = StoredValue::new(default_format);
+    Effect::new(move |_| {
+        let current = dump_format.get();
+        let previous = last_format.get_value();
+        if previous != current {
+            let is_default = destination.with_untracked(|value| {
+                let value = value.trim();
+                value.is_empty() || value == default_file_name(&effect_name, previous, now)
+            });
+            if is_default {
+                destination.set(default_file_name(&effect_name, current, now));
+            }
+            last_format.set_value(current);
+        }
+    });
+
+    // Desmarcar «sobrescribir» retira también su confirmación.
+    Effect::new(move |_| {
+        if !overwrite.get() {
+            overwrite_confirm.set(false);
+        }
+    });
+
+    // El historial se pide al abrir el diálogo.
+    Effect::new(move |_| runtime.load_history(initial_connection.clone()));
+
+    let close = move || {
+        runtime.stop();
+        workspace.dialog.set(None);
+    };
+
+    Effect::new(move |_| {
+        request_animation_frame(move || {
+            if let Some(dialog) = dialog_ref.get_untracked() {
+                let _ = dialog.focus();
+            }
+        });
+    });
+    let escape = window_event_listener(leptos::ev::keydown, move |event| {
+        if event.key() == "Escape" {
+            close();
+        }
+    });
+    on_cleanup(move || {
+        escape.remove();
+        runtime.stop();
+    });
+
+    let target_tab = move |key: &str| -> Option<BackupTab> {
+        let current = tab.get_untracked();
+        let index = BackupTab::ALL
+            .iter()
+            .position(|item| *item == current)
+            .unwrap_or(0);
+        let last = BackupTab::ALL.len() - 1;
+        match key {
+            "ArrowRight" | "ArrowDown" => Some(BackupTab::ALL[(index + 1) % BackupTab::ALL.len()]),
+            "ArrowLeft" | "ArrowUp" => Some(BackupTab::ALL[(index + last) % BackupTab::ALL.len()]),
+            "Home" => Some(BackupTab::ALL[0]),
+            "End" => Some(BackupTab::ALL[last]),
+            _ => None,
+        }
+    };
+    let tab_keys = move |event: leptos::ev::KeyboardEvent| {
+        let Some(next) = target_tab(event.key().as_str()) else {
+            return;
+        };
+        event.prevent_default();
+        tab.set(next);
+        request_animation_frame(move || {
+            let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+                return;
+            };
+            if let Some(element) = document.get_element_by_id(next.id()) {
+                if let Ok(element) = element.dyn_into::<web_sys::HtmlElement>() {
+                    let _ = element.focus();
+                }
+            }
+        });
+    };
+
+    let dump_problem = move || {
+        validate_dump(
+            engine,
+            scope.get(),
+            &schema.get(),
+            &tables.get(),
+            dump_format.get(),
+            &destination.get(),
+            overwrite.get(),
+            overwrite_confirm.get(),
+        )
+        .err()
+    };
+    let dump_failed = move || {
+        runtime.job.get().is_some_and(|job| {
+            job.kind == BackupJobKindDto::Dump && job.state == JobStateDto::Failed
+        })
+    };
+    let restore_problem = move || {
+        validate_restore(
+            engine,
+            restore_format.get(),
+            &restore_source.get(),
+            read_only,
+            &target_name.get(),
+            &confirm_typed.get(),
+        )
+        .err()
+    };
+    let restore_failed = move || {
+        runtime.job.get().is_some_and(|job| {
+            job.kind == BackupJobKindDto::Restore && job.state == JobStateDto::Failed
+        })
+    };
+
+    let restore_destination_label = if engine == EngineKindDto::Sqlite {
+        "Archivo de base de datos de destino (opcional)"
+    } else {
+        "Base de datos de destino (opcional)"
+    };
+
+    let create_panel = move || {
+        let create_connection = create_connection.clone();
+        let format_options: Vec<_> = formats
+            .get_value()
+            .iter()
+            .map(|format| (*format, format_label(*format)))
+            .collect();
+        view! {
+            <div class="backup-form">
+                <div class="wz-field">
+                    <span>"Qué copiar"</span>
+                    {choices(scope, "Qué copiar", vec![
+                        (DumpScopeDto::Database, scope_label(DumpScopeDto::Database)),
+                        (DumpScopeDto::Schema, scope_label(DumpScopeDto::Schema)),
+                        (DumpScopeDto::Tables, scope_label(DumpScopeDto::Tables)),
+                    ])}
+                </div>
+                <Show when=move || scope.get() == DumpScopeDto::Schema>
+                    <label class="wz-field">
+                        <span>"Esquema"</span>
+                        <input
+                            class="field"
+                            type="text"
+                            placeholder="public"
+                            autocomplete="off"
+                            spellcheck="false"
+                            prop:value=move || schema.get()
+                            on:input=move |event| schema.set(event_target_value(&event))
+                        />
+                    </label>
+                </Show>
+                <Show when=move || scope.get() == DumpScopeDto::Tables>
+                    <label class="wz-field">
+                        <span>"Tablas (separadas por comas o espacios)"</span>
+                        <input
+                            class="field"
+                            type="text"
+                            placeholder="orders, customers, profiles"
+                            autocomplete="off"
+                            spellcheck="false"
+                            prop:value=move || tables.get()
+                            on:input=move |event| tables.set(event_target_value(&event))
+                        />
+                        <small class="wz-hint">"Solo se incluirán las tablas nombradas."</small>
+                    </label>
+                </Show>
+                <div class="wz-field">
+                    <span>"Contenido"</span>
+                    {choices(content, "Contenido", vec![
+                        (DumpContentDto::Schema, content_label(DumpContentDto::Schema)),
+                        (DumpContentDto::Data, content_label(DumpContentDto::Data)),
+                        (DumpContentDto::SchemaAndData, content_label(DumpContentDto::SchemaAndData)),
+                    ])}
+                </div>
+                <div class="wz-field">
+                    <span>"Formato"</span>
+                    {choices(dump_format, "Formato de la copia", format_options)}
+                </div>
+                <label class="wz-field">
+                    <span>"Ruta de destino"</span>
+                    <input
+                        class="field"
+                        type="text"
+                        autocomplete="off"
+                        spellcheck="false"
+                        prop:value=move || destination.get()
+                        on:input=move |event| destination.set(event_target_value(&event))
+                    />
+                    <small class="wz-hint">
+                        "Escribe la ruta completa del archivo; todavía no hay selector nativo."
+                    </small>
+                </label>
+                <label class="wz-toggle">
+                    <input
+                        type="checkbox"
+                        prop:checked=move || overwrite.get()
+                        on:change=move |event| overwrite.set(event_target_checked(&event))
+                    />
+                    <span>"Sobrescribir si el archivo ya existe"</span>
+                </label>
+                <Show when=move || overwrite.get()>
+                    <div class="backup-warning" role="alert">
+                        <span>
+                            "Se reemplazará el archivo de destino si ya existe. Esta acción no se puede deshacer."
+                        </span>
+                        <label class="wz-toggle">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || overwrite_confirm.get()
+                                on:change=move |event| {
+                                    overwrite_confirm.set(event_target_checked(&event))
+                                }
+                            />
+                            <span>"Confirmo que quiero sobrescribir el archivo"</span>
+                        </label>
+                    </div>
+                </Show>
+                <div class="backup-actions">
+                    {move || dump_problem().map(|problem| view! {
+                        <span class="backup-problem" role="status">{problem}</span>
+                    })}
+                    <button
+                        type="button"
+                        class="button button--primary"
+                        disabled=move || runtime.job_busy.get() || dump_problem().is_some()
+                        on:click=move |_| {
+                            let scope_value = scope.get_untracked();
+                            let request = DumpRequestDto {
+                                connection: create_connection.clone(),
+                                scope: scope_value,
+                                schema: (scope_value == DumpScopeDto::Schema)
+                                    .then(|| schema.get_untracked().trim().to_owned())
+                                    .filter(|value| !value.is_empty()),
+                                tables: if scope_value == DumpScopeDto::Tables {
+                                    parse_tables(&tables.get_untracked())
+                                } else {
+                                    Vec::new()
+                                },
+                                content: content.get_untracked(),
+                                format: dump_format.get_untracked(),
+                                destination: destination.get_untracked().trim().to_owned(),
+                                overwrite: overwrite.get_untracked()
+                                    && overwrite_confirm.get_untracked(),
+                            };
+                            submit_dump(runtime, request);
+                        }
+                    >
+                        {move || {
+                            if runtime.job_busy.get() {
+                                "Creando copia…"
+                            } else if dump_failed() {
+                                "Reintentar copia"
+                            } else {
+                                "Crear copia"
+                            }
+                        }}
+                    </button>
+                </div>
+                {runtime.job_panel()}
+            </div>
+        }
+        .into_any()
+    };
+
+    let restore_panel = move || {
+        let restore_connection = restore_connection.clone();
+        let format_options: Vec<_> = formats
+            .get_value()
+            .iter()
+            .map(|format| (*format, format_label(*format)))
+            .collect();
+        let expected_name = target_name.get();
+        view! {
+            <div class="backup-form">
+                <label class="wz-field">
+                    <span>"Archivo de copia"</span>
+                    <input
+                        class="field"
+                        type="text"
+                        placeholder="/ruta/a/copia.sql"
+                        autocomplete="off"
+                        spellcheck="false"
+                        prop:value=move || restore_source.get()
+                        on:input=move |event| restore_source.set(event_target_value(&event))
+                    />
+                    <small class="wz-hint">
+                        "Ruta del artefacto que se va a restaurar; todavía no hay selector nativo."
+                    </small>
+                </label>
+                <div class="wz-field">
+                    <span>"Formato"</span>
+                    {choices(restore_format, "Formato del archivo", format_options)}
+                </div>
+                <label class="wz-field">
+                    <span>{restore_destination_label}</span>
+                    <input
+                        class="field"
+                        type="text"
+                        autocomplete="off"
+                        spellcheck="false"
+                        prop:value=move || restore_destination.get()
+                        on:input=move |event| restore_destination.set(event_target_value(&event))
+                    />
+                </label>
+                <div class="backup-warning" role="alert">
+                    <strong>"Restauración destructiva"</strong>
+                    <span>
+                        "Restaurar reemplaza el contenido actual de la base de datos. Revisa el archivo y el destino antes de continuar."
+                    </span>
+                </div>
+                <Show when=move || read_only>
+                    <label class="wz-field">
+                        <span>{format!("Escribe «{expected_name}» para confirmar")}</span>
+                        <input
+                            class="field"
+                            type="text"
+                            autocomplete="off"
+                            spellcheck="false"
+                            prop:value=move || confirm_typed.get()
+                            on:input=move |event| confirm_typed.set(event_target_value(&event))
+                        />
+                        <small class="wz-hint">
+                            "La conexión está en solo lectura (por ejemplo, producción). La confirmación tipada evita restauraciones accidentales."
+                        </small>
+                    </label>
+                </Show>
+                <div class="backup-actions">
+                    {move || restore_problem().map(|problem| view! {
+                        <span class="backup-problem" role="status">{problem}</span>
+                    })}
+                    <button
+                        type="button"
+                        class="button button--primary"
+                        disabled=move || runtime.job_busy.get() || restore_problem().is_some()
+                        on:click=move |_| {
+                            let destination_value = restore_destination.get_untracked().trim().to_owned();
+                            let request = RestoreRequestDto {
+                                connection: restore_connection.clone(),
+                                source: restore_source.get_untracked().trim().to_owned(),
+                                format: restore_format.get_untracked(),
+                                destination: (!destination_value.is_empty()).then_some(destination_value),
+                                confirm_typed: read_only
+                                    .then(|| confirm_typed.get_untracked().trim().to_owned())
+                                    .filter(|value| !value.is_empty()),
+                            };
+                            submit_restore(runtime, request);
+                        }
+                    >
+                        {move || {
+                            if runtime.job_busy.get() {
+                                "Restaurando…"
+                            } else if restore_failed() {
+                                "Reintentar restauración"
+                            } else {
+                                "Restaurar"
+                            }
+                        }}
+                    </button>
+                </div>
+                {runtime.job_panel()}
+            </div>
+        }
+        .into_any()
+    };
+
+    let history_panel = move || {
+        if let Some(message) = runtime.history_error.get() {
+            return view! {
+                <div class="backup-help" role="alert">
+                    <strong>"Historial no disponible"</strong>
+                    <span>{message}</span>
+                </div>
+            }
+            .into_any();
+        }
+        if runtime.history_loading.get() && runtime.history.get().is_none() {
+            return view! {
+                <p class="backup-empty" role="status">"Cargando historial…"</p>
+            }
+            .into_any();
+        }
+        let Some(list) = runtime.history.get() else {
+            return view! {
+                <p class="backup-empty">"Sin datos del historial."</p>
+            }
+            .into_any();
+        };
+        if list.is_empty() {
+            return view! {
+                <p class="backup-empty">"Sin copias registradas para esta conexión."</p>
+            }
+            .into_any();
+        }
+
+        let refresh_connection = history_connection.clone();
+        view! {
+            <div class="backup-table__wrap">
+                <div class="backup-table__scroll">
+                    <table class="backup-table">
+                        <thead>
+                            <tr>
+                                <th scope="col">"Ruta"</th>
+                                <th scope="col">"Fecha"</th>
+                                <th scope="col">"Tamaño"</th>
+                                <th scope="col">"SHA-256"</th>
+                                <th scope="col"><span class="arka-sr-only">"Acciones"</span></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {list
+                                .into_iter()
+                                .map(|artifact| {
+                                    let path = artifact.path.clone();
+                                    let copy_path = path.clone();
+                                    let use_path = artifact.path.clone();
+                                    let use_format = artifact.format;
+                                    view! {
+                                        <tr>
+                                            <td class="arka-mono backup-table__path" title=path.clone()>
+                                                {path.clone()}
+                                            </td>
+                                            <td class="arka-mono">
+                                                {format_timestamp(artifact.created_at_unix_ms)}
+                                            </td>
+                                            <td class="arka-mono">{format_bytes(artifact.bytes)}</td>
+                                            <td
+                                                class="arka-mono backup-table__hash"
+                                                title=artifact.sha256.clone()
+                                            >
+                                                {short_hash(&artifact.sha256)}
+                                            </td>
+                                            <td class="backup-table__actions">
+                                                <button
+                                                    type="button"
+                                                    class="button button--ghost"
+                                                    on:click=move |_| copy(&copy_path)
+                                                >
+                                                    "Copiar ruta"
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    class="button button--ghost"
+                                                    on:click=move |_| {
+                                                        restore_source.set(use_path.clone());
+                                                        restore_format.set(use_format);
+                                                        tab.set(BackupTab::Restore);
+                                                    }
+                                                >
+                                                    "Usar para restaurar"
+                                                </button>
+                                            </td>
+                                        </tr>
+                                    }
+                                })
+                                .collect_view()}
+                        </tbody>
+                    </table>
+                </div>
+                <div class="backup-table__foot">
+                    <button
+                        type="button"
+                        class="button button--ghost"
+                        on:click=move |_| runtime.load_history(refresh_connection.clone())
+                    >
+                        "Actualizar historial"
+                    </button>
+                </div>
+            </div>
+        }
+        .into_any()
+    };
+
+    view! {
+        <div class="wz-backdrop">
+            <div
+                class="backup-dialog"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="backup-title"
+                tabindex="-1"
+                node_ref=dialog_ref
+            >
+                <div class="settings-header backup-header">
+                    <div>
+                        <h2 id="backup-title">
+                            "Copias · " <span class="backup-header__connection">{name.clone()}</span>
+                        </h2>
+                        <p class="backup-subtitle">
+                            {engine_label}
+                            {read_only.then(|| view! {
+                                <span class="backup-badge backup-badge--lock">"Solo lectura"</span>
+                            })}
+                        </p>
+                    </div>
+                    <div class="backup-header__actions">
+                        <button
+                            type="button"
+                            class="icon-button"
+                            aria-label="Cerrar copias"
+                            on:click=move |_| close()
+                        >
+                            "✕"
+                        </button>
+                    </div>
+                </div>
+
+                <div
+                    class="settings-tabs backup-tabs"
+                    role="tablist"
+                    aria-label="Copias de seguridad"
+                    on:keydown=tab_keys
+                >
+                    {BackupTab::ALL
+                        .into_iter()
+                        .map(|item| view! {
+                            <button
+                                type="button"
+                                role="tab"
+                                class="settings-tab"
+                                id=item.id()
+                                aria-controls="backup-panel"
+                                aria-selected=move || (tab.get() == item).to_string()
+                                tabindex=move || if tab.get() == item { "0" } else { "-1" }
+                                on:click=move |_| tab.set(item)
+                            >
+                                {item.label()}
+                            </button>
+                        })
+                        .collect_view()}
+                </div>
+
+                <div
+                    class="backup-body"
+                    id="backup-panel"
+                    role="tabpanel"
+                    aria-labelledby=move || tab.get().id()
+                >
+                    {move || match tab.get() {
+                        BackupTab::Create => create_panel(),
+                        BackupTab::Restore => restore_panel(),
+                        BackupTab::History => history_panel(),
+                    }}
+                </div>
+            </div>
+        </div>
+    }
+}

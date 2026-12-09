@@ -1,0 +1,1838 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Dock derecho de consulta (F-06 y F-07): editor, ejecución con streaming, cancelación y grid.
+//!
+//! Todo el estado del panel vive aquí; la ejecución real la hace el motor por `dispatch_stream`
+//! y los `RowBatch` se pintan sin esperar al resumen final.
+
+use arka_db_contract::assistant::SqlRewriteSuggestionDto;
+use arka_db_contract::catalog::DatabaseDto;
+use arka_db_contract::query::{
+    CellValueDto, ColumnMetaDto, QueryConfirmationDto, QueryPhaseDto, QueryPreviewDto,
+    QueryStartedDto, QueryStatementDto, QuerySummaryDto, RowBatchDto, StatementKindDto,
+    QUERY_FAILED, QUERY_FINISHED, QUERY_PHASE, QUERY_ROWS, QUERY_STARTED, QUERY_STATEMENT,
+};
+use arka_db_contract::{ErrorDto, StreamEvent};
+use leptos::prelude::*;
+use wasm_bindgen_futures::spawn_local;
+
+use super::ai::{apply_rewrite, diff_lines, summarize, AiIssue, AppliedChange, ApplyTarget};
+use super::editor::{EditorState, SqlDialect, SqlEditor};
+use super::export::{download, export_rows, results_filename, ExportFormat};
+use super::model::{
+    cell_class, cell_text, confirmation_for, consolidate_statements, execution_sql,
+    fail_current_statement, settle_cancelled_statements, statement_kind_label, statement_marks,
+    statement_status, unlock_confirmation, upsert_statement, visible_range, RowBuffer,
+    StatementMark, OVERSCAN_ROWS, ROW_HEIGHT,
+};
+use super::timeline::{apply_phase, fail_running, finalize, PhaseView, QueryTimeline};
+use crate::features::map::Workspace;
+use crate::features::settings::{Shell, Tab};
+use crate::ipc;
+
+/// Estado reactivo del panel. Es `Copy` porque solo contiene signals.
+#[derive(Clone, Copy)]
+struct QueryState {
+    sql: RwSignal<String>,
+    /// Selección actual del editor, ya recortada por offsets UTF-16.
+    selection: RwSignal<String>,
+    has_selection: RwSignal<bool>,
+    selection_start: RwSignal<usize>,
+    /// Ámbito de la última ejecución: `Selección` o `Consulta completa`.
+    scope: RwSignal<Option<&'static str>>,
+    running: RwSignal<bool>,
+    cancelling: RwSignal<bool>,
+    columns: RwSignal<Vec<ColumnMetaDto>>,
+    rows: RwSignal<Vec<Vec<CellValueDto>>>,
+    /// Filas recibidas que aún no se han volcado al grid: se aplican una vez por frame
+    /// para que 40 lotes no provoquen 40 re-render completos (NFR-14/NFR-15).
+    pending_rows: StoredValue<RowBuffer>,
+    /// `requestAnimationFrame` programado para volcar el buffer; se cancela al reiniciar.
+    flush_handle: StoredValue<Option<AnimationFrameRequestHandle>>,
+    summary: RwSignal<Option<QuerySummaryDto>>,
+    error: RwSignal<Option<String>>,
+    request_id: RwSignal<Option<String>>,
+    /// Panel de confirmación firmada abierto (F-07.8).
+    confirm_pending: RwSignal<bool>,
+    /// Estado de cada sentencia del script, actualizado por `query.statement`.
+    statements: RwSignal<Vec<QueryStatementDto>>,
+    /// SQL que se ejecutó; sus rangos de bytes se convierten a UTF-16 para el editor.
+    run_sql: RwSignal<Option<String>>,
+    /// Inicio de la ejecución en UTF-16: 0 si fue todo, `selectionStart` si fue una selección.
+    run_offset_utf16: RwSignal<usize>,
+    /// Interruptor «continuar en error» de la barra del editor.
+    continue_on_error: RwSignal<bool>,
+    /// Vista previa del dominio con sentencias y token de confirmación.
+    preview: RwSignal<Option<QueryPreviewDto>>,
+    typed_confirmation: RwSignal<String>,
+    /// SQL y ámbito pendientes de confirmar; se ejecutan exactamente como se previsualizaron.
+    pending_sql: RwSignal<Option<String>>,
+    pending_scope: RwSignal<Option<&'static str>>,
+    pending_offset_utf16: RwSignal<usize>,
+    /// Conexión del preview: la confirmación ejecuta en la misma aunque se cambie de base.
+    pending_connection: RwSignal<Option<String>>,
+    /// Secuencia de previews para descartar respuestas de peticiones ya abandonadas.
+    preview_seq: RwSignal<u64>,
+    /// Caja de IA (F-20): plegada, instrucción, carga, error, propuesta y diff base.
+    ai_open: RwSignal<bool>,
+    ai_instruction: RwSignal<String>,
+    ai_busy: RwSignal<bool>,
+    ai_error: RwSignal<Option<AiIssue>>,
+    ai_suggestion: RwSignal<Option<SqlRewriteSuggestionDto>>,
+    /// SQL exacto que se envió; el diff se calcula contra él, no contra ediciones posteriores.
+    ai_base_sql: RwSignal<Option<String>>,
+    /// Secuencia de peticiones de IA; una respuesta vieja no pisa a la nueva.
+    ai_seq: RwSignal<u64>,
+    /// Último cambio aplicado al editor para ofrecer «Deshacer» una vez.
+    ai_applied: RwSignal<Option<AppliedChange>>,
+    /// Fases de la línea de tiempo (F-07.7), en orden canónico.
+    phases: RwSignal<Vec<PhaseView>>,
+    /// Preferencia local de plegado; se abre al iniciar cada consulta.
+    timeline_open: RwSignal<bool>,
+    /// Conexión cuyo catálogo quedó obsoleto tras un DDL; el panel la refresca y la limpia.
+    catalog_dirty: RwSignal<Option<String>>,
+    /// Desbloqueo de escritura de esta sesión: diálogo, texto y error.
+    unlock_open: RwSignal<bool>,
+    unlock_name: RwSignal<String>,
+    unlock_error: RwSignal<Option<String>>,
+    /// Conexión desbloqueada desde esta UI; el banner solo se muestra en ella.
+    unlocked: RwSignal<Option<String>>,
+}
+
+impl QueryState {
+    fn new() -> Self {
+        Self {
+            sql: RwSignal::new(String::new()),
+            selection: RwSignal::new(String::new()),
+            has_selection: RwSignal::new(false),
+            selection_start: RwSignal::new(0),
+            scope: RwSignal::new(None),
+            running: RwSignal::new(false),
+            cancelling: RwSignal::new(false),
+            columns: RwSignal::new(Vec::new()),
+            rows: RwSignal::new(Vec::new()),
+            pending_rows: StoredValue::new(RowBuffer::default()),
+            flush_handle: StoredValue::new(None),
+            summary: RwSignal::new(None),
+            error: RwSignal::new(None),
+            request_id: RwSignal::new(None),
+            confirm_pending: RwSignal::new(false),
+            statements: RwSignal::new(Vec::new()),
+            run_sql: RwSignal::new(None),
+            run_offset_utf16: RwSignal::new(0),
+            continue_on_error: RwSignal::new(false),
+            preview: RwSignal::new(None),
+            typed_confirmation: RwSignal::new(String::new()),
+            pending_sql: RwSignal::new(None),
+            pending_scope: RwSignal::new(None),
+            pending_offset_utf16: RwSignal::new(0),
+            pending_connection: RwSignal::new(None),
+            preview_seq: RwSignal::new(0),
+            ai_open: RwSignal::new(false),
+            ai_instruction: RwSignal::new(String::new()),
+            ai_busy: RwSignal::new(false),
+            ai_error: RwSignal::new(None),
+            ai_suggestion: RwSignal::new(None),
+            ai_base_sql: RwSignal::new(None),
+            ai_seq: RwSignal::new(0),
+            ai_applied: RwSignal::new(None),
+            phases: RwSignal::new(Vec::new()),
+            timeline_open: RwSignal::new(true),
+            catalog_dirty: RwSignal::new(None),
+            unlock_open: RwSignal::new(false),
+            unlock_name: RwSignal::new(String::new()),
+            unlock_error: RwSignal::new(None),
+            unlocked: RwSignal::new(None),
+        }
+    }
+
+    fn reset_results(self) {
+        // Las filas pendientes de otra consulta nunca deben caer en esta.
+        self.discard_pending_rows();
+        self.columns.set(Vec::new());
+        self.rows.set(Vec::new());
+        self.summary.set(None);
+        self.error.set(None);
+        self.confirm_pending.set(false);
+        self.statements.set(Vec::new());
+        self.run_sql.set(None);
+        self.run_offset_utf16.set(0);
+        self.preview.set(None);
+        self.typed_confirmation.set(String::new());
+        self.phases.set(Vec::new());
+    }
+
+    /// Acumula un lote y programa un único volcado por frame; el orden de llegada se conserva.
+    fn enqueue_rows(self, batch: Vec<Vec<CellValueDto>>) {
+        let should_schedule = self
+            .pending_rows
+            .try_update_value(|pending| pending.push(batch))
+            .unwrap_or(false);
+        if !should_schedule {
+            return;
+        }
+
+        let state = self;
+        match request_animation_frame_with_handle(move || state.flush_rows()) {
+            Ok(handle) => self.flush_handle.set_value(Some(handle)),
+            // Sin `requestAnimationFrame` (entorno raro) se pinta ya, sin perder filas.
+            Err(_) => self.flush_rows(),
+        }
+    }
+
+    /// Vuelca el buffer pendiente en una sola actualización reactiva del grid.
+    ///
+    /// También cancela el frame programado: se usa al cerrar la consulta para que el resumen y
+    /// las filas visibles coincidan aunque la ventana esté en segundo plano.
+    fn flush_rows(self) {
+        if let Some(handle) = self.flush_handle.get_value() {
+            handle.cancel();
+        }
+        self.flush_handle.set_value(None);
+        let rows = self
+            .pending_rows
+            .try_update_value(RowBuffer::drain)
+            .unwrap_or_default();
+        if rows.is_empty() {
+            return;
+        }
+        self.rows.update(|current| current.extend(rows));
+    }
+
+    /// Descarta las filas pendientes y cancela el frame de volcado.
+    fn discard_pending_rows(self) {
+        if let Some(handle) = self.flush_handle.get_value() {
+            handle.cancel();
+        }
+        self.flush_handle.set_value(None);
+        self.pending_rows.update_value(RowBuffer::clear);
+    }
+
+    /// Marcas UTF-16 del editor para las sentencias de la última ejecución.
+    fn marks(self) -> Vec<StatementMark> {
+        let offset = self.run_offset_utf16.get();
+        self.run_sql.with(|sql| {
+            let Some(sql) = sql.as_deref() else {
+                return Vec::new();
+            };
+            self.statements
+                .with(|statements| statement_marks(sql, offset, statements))
+        })
+    }
+
+    /// Pide `query.preview` y decide entre ejecutar o pedir confirmación (F-07.8).
+    ///
+    /// La UI nunca evalúa por su cuenta si el SQL es destructivo: el dominio divide el script,
+    /// emite el token y exige (o no) el nombre tipado.
+    fn start(self, connection: String, all: bool) {
+        let whole = self.sql.get_untracked();
+        let selected = self.selection.get_untracked();
+        let (sql, scope) = execution_sql(&whole, &selected, all);
+        let sql = sql.to_owned();
+        if sql.trim().is_empty() || self.running.get_untracked() {
+            return;
+        }
+
+        if !ipc::is_tauri() {
+            self.error.set(Some(
+                "La ejecución SQL solo está disponible dentro de la app Tauri.".to_owned(),
+            ));
+            return;
+        }
+
+        let offset = if scope == "Selección" {
+            self.selection_start
+                .get_untracked()
+                .min(whole.encode_utf16().count())
+        } else {
+            0
+        };
+        self.pending_sql.set(Some(sql.clone()));
+        self.pending_scope.set(Some(scope));
+        self.pending_offset_utf16.set(offset);
+        self.pending_connection.set(Some(connection.clone()));
+        self.preview.set(None);
+        self.confirm_pending.set(false);
+        self.typed_confirmation.set(String::new());
+        let sequence = self.preview_seq.get_untracked().wrapping_add(1);
+        self.preview_seq.set(sequence);
+
+        let state = self;
+        spawn_local(async move {
+            match ipc::preview_query(connection, sql).await {
+                Ok(preview) if state.preview_seq.get_untracked() == sequence => {
+                    if preview.requires_confirmation {
+                        state.preview.set(Some(preview));
+                        state.typed_confirmation.set(String::new());
+                        state.confirm_pending.set(true);
+                    } else {
+                        state.execute(None);
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    if state.preview_seq.get_untracked() == sequence {
+                        state.pending_sql.set(None);
+                        state.error.set(Some(error.message().to_owned()));
+                    }
+                }
+            }
+        });
+    }
+
+    /// Vuelve a pedir la vista previa cuando el token caducó o el dominio lo exige.
+    fn refresh_preview(self, connection: String) {
+        let Some(sql) = self.pending_sql.get_untracked() else {
+            return;
+        };
+        let sequence = self.preview_seq.get_untracked().wrapping_add(1);
+        self.preview_seq.set(sequence);
+        self.preview.set(None);
+        self.confirm_pending.set(false);
+        self.typed_confirmation.set(String::new());
+
+        spawn_local(async move {
+            match ipc::preview_query(connection, sql).await {
+                Ok(preview) if self.preview_seq.get_untracked() == sequence => {
+                    if preview.requires_confirmation {
+                        self.preview.set(Some(preview));
+                        self.confirm_pending.set(true);
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    if self.preview_seq.get_untracked() == sequence {
+                        self.error.set(Some(error.message().to_owned()));
+                    }
+                }
+            }
+        });
+    }
+
+    /// Ejecuta el SQL pendiente con la confirmación firmada (o sin ella si no es destructivo).
+    fn execute(self, confirmation: Option<QueryConfirmationDto>) {
+        let Some(sql) = self.pending_sql.get_untracked() else {
+            return;
+        };
+        let Some(connection) = self.pending_connection.get_untracked() else {
+            return;
+        };
+        let scope = self
+            .pending_scope
+            .get_untracked()
+            .unwrap_or("Consulta completa");
+        let offset = self.pending_offset_utf16.get_untracked();
+
+        self.reset_results();
+        self.scope.set(Some(scope));
+        self.run_sql.set(Some(sql.clone()));
+        self.run_offset_utf16.set(offset);
+        self.running.set(true);
+        self.cancelling.set(false);
+        self.timeline_open.set(true);
+
+        let request_id = format!("q-{}", js_sys::Date::now() as u64);
+        self.request_id.set(Some(request_id.clone()));
+        let continue_on_error = self.continue_on_error.get_untracked();
+
+        let state = self;
+        let event_connection = connection.clone();
+        spawn_local(async move {
+            let result = ipc::execute_query_stream(
+                request_id.clone(),
+                connection,
+                sql,
+                None,
+                continue_on_error,
+                confirmation,
+                move |event| state.on_event(event_connection.clone(), event),
+            )
+            .await;
+
+            // Si el motor no cerró con un evento, el comando sí terminó: libera el panel.
+            if state.request_id.get_untracked().as_deref() == Some(request_id.as_str()) {
+                state.running.set(false);
+                state.cancelling.set(false);
+                state.request_id.set(None);
+                if let Err(error) = result {
+                    let message = error.message().to_owned();
+                    state.phases.update(|phases| {
+                        *phases = fail_running(phases, Some(message.clone()));
+                    });
+                    state.error.set(Some(message));
+                }
+            }
+        });
+    }
+
+    fn on_event(self, connection: String, event: StreamEvent) {
+        match event.kind.as_str() {
+            QUERY_STARTED => {
+                if let Ok(started) = serde_json::from_value::<QueryStartedDto>(event.payload) {
+                    // Nueva ejecución: nada de lo pendiente de otra consulta puede colarse.
+                    self.discard_pending_rows();
+                    self.columns.set(started.columns);
+                    self.rows.set(Vec::new());
+                }
+            }
+            QUERY_ROWS => {
+                if let Ok(batch) = serde_json::from_value::<RowBatchDto>(event.payload) {
+                    self.enqueue_rows(batch.rows);
+                }
+            }
+            QUERY_PHASE => {
+                if let Ok(phase) = serde_json::from_value::<QueryPhaseDto>(event.payload) {
+                    self.phases.update(|phases| {
+                        *phases = apply_phase(phases, phase);
+                    });
+                }
+            }
+            QUERY_STATEMENT => {
+                if let Ok(statement) = serde_json::from_value::<QueryStatementDto>(event.payload) {
+                    self.statements.update(|statements| {
+                        upsert_statement(statements, statement);
+                    });
+                }
+            }
+            QUERY_FINISHED => {
+                // El resumen cierra la consulta: lo pendiente se pinta ya para que sus filas
+                // no esperen a un frame que quizá no llegue (pestaña en segundo plano).
+                self.flush_rows();
+                if let Ok(summary) = serde_json::from_value::<QuerySummaryDto>(event.payload) {
+                    // El resumen consolida las fases (F-07.7) y las sentencias (F-07.8).
+                    self.phases.update(|phases| {
+                        *phases = finalize(phases, &summary);
+                    });
+                    self.statements.update(|statements| {
+                        consolidate_statements(statements, &summary.statements);
+                        if summary.cancelled && summary.statements.is_empty() {
+                            settle_cancelled_statements(statements);
+                        }
+                    });
+                    if self.columns.with(Vec::is_empty) {
+                        self.columns.set(summary.columns.clone());
+                    }
+                    // Un DDL propio invalida el catálogo: la UI lo refresca en segundo plano.
+                    if summary.kind == StatementKindDto::Ddl {
+                        self.catalog_dirty.set(Some(connection));
+                    }
+                    self.summary.set(Some(summary));
+                }
+                self.running.set(false);
+                self.cancelling.set(false);
+                self.request_id.set(None);
+            }
+            QUERY_FAILED => {
+                // Las filas anteriores al error son válidas y deben quedar visibles.
+                self.flush_rows();
+                let message = match serde_json::from_value::<ErrorDto>(event.payload) {
+                    // El token caducó o el dominio exige confirmación: nunca se reintenta a ciegas.
+                    Ok(error) if error.code == "query.confirmation-required" => {
+                        self.refresh_preview(connection);
+                        None
+                    }
+                    Ok(error) => {
+                        let message = error.message.clone();
+                        self.error.set(Some(message.clone()));
+                        self.statements.update(|statements| {
+                            fail_current_statement(statements, error);
+                        });
+                        Some(message)
+                    }
+                    Err(_) => {
+                        let message = "La consulta falló".to_owned();
+                        self.error.set(Some(message.clone()));
+                        Some(message)
+                    }
+                };
+                if let Some(message) = message {
+                    self.phases.update(|phases| {
+                        *phases = fail_running(phases, Some(message));
+                    });
+                }
+                self.running.set(false);
+                self.cancelling.set(false);
+                self.request_id.set(None);
+            }
+            _ => {}
+        }
+    }
+
+    fn cancel(self) {
+        if !self.running.get_untracked() || self.cancelling.get_untracked() {
+            return;
+        }
+        let Some(request_id) = self.request_id.get_untracked() else {
+            return;
+        };
+
+        self.cancelling.set(true);
+        let state = self;
+        spawn_local(async move {
+            match ipc::cancel_query(request_id).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    // Ya había terminado; si el evento final aún no llegó, lo esperará.
+                    if !state.running.get_untracked() {
+                        state.cancelling.set(false);
+                    }
+                }
+                Err(error) => {
+                    state.cancelling.set(false);
+                    state.error.set(Some(error.message().to_owned()));
+                }
+            }
+        });
+    }
+
+    /// Confirma el script destructivo con el token del preview y, si aplica, el nombre tipado.
+    fn confirm(self, connection_name: &str) {
+        let Some(preview) = self.preview.get_untracked() else {
+            return;
+        };
+        let typed = self.typed_confirmation.get_untracked();
+        match confirmation_for(&preview, connection_name, &typed) {
+            Ok(confirmation) => {
+                self.confirm_pending.set(false);
+                self.preview.set(None);
+                self.typed_confirmation.set(String::new());
+                self.execute(Some(confirmation));
+            }
+            Err(message) => self.error.set(Some(message.to_owned())),
+        }
+    }
+
+    fn cancel_confirmation(self) {
+        self.confirm_pending.set(false);
+        self.preview.set(None);
+        self.typed_confirmation.set(String::new());
+        self.preview_seq
+            .update(|sequence| *sequence = sequence.wrapping_add(1));
+    }
+
+    /// Pide a la IA una propuesta de reescritura (F-20). No ejecuta nada.
+    fn request_ai(
+        self,
+        connection: String,
+        database: String,
+        table: Option<String>,
+        dialect: String,
+    ) {
+        let instruction = self.ai_instruction.get_untracked().trim().to_owned();
+        let sql = self.sql.get_untracked();
+        if instruction.is_empty() || sql.trim().is_empty() || self.ai_busy.get_untracked() {
+            return;
+        }
+        if !ipc::is_tauri() {
+            self.ai_error.set(Some(AiIssue::Failed(
+                "La IA solo está disponible dentro de la app Tauri.".to_owned(),
+            )));
+            return;
+        }
+
+        let selection = self
+            .has_selection
+            .get_untracked()
+            .then(|| self.selection.get_untracked())
+            .filter(|selection| !selection.trim().is_empty());
+        let sequence = self.ai_seq.get_untracked().wrapping_add(1);
+        self.ai_seq.set(sequence);
+        self.ai_busy.set(true);
+        self.ai_error.set(None);
+        self.ai_suggestion.set(None);
+        self.ai_base_sql.set(Some(sql.clone()));
+
+        spawn_local(async move {
+            let result = ipc::rewrite_sql(
+                connection,
+                database,
+                table,
+                sql,
+                selection,
+                instruction,
+                dialect,
+            )
+            .await;
+            // Una petición descartada no pisa el estado actual.
+            if self.ai_seq.get_untracked() != sequence {
+                return;
+            }
+            self.ai_busy.set(false);
+            match result {
+                Ok(suggestion) => self.ai_suggestion.set(Some(suggestion)),
+                Err(error) => {
+                    self.ai_error
+                        .set(Some(AiIssue::from_error(error.code(), error.message())));
+                    self.ai_base_sql.set(None);
+                }
+            }
+        });
+    }
+
+    /// Descarta la petición o la propuesta visible. La consulta IPC ya lanzada no se puede
+    /// abortar, pero su respuesta se ignora al volver la secuencia.
+    fn discard_ai(self) {
+        self.ai_seq
+            .update(|sequence| *sequence = sequence.wrapping_add(1));
+        self.ai_busy.set(false);
+        self.ai_error.set(None);
+        self.ai_suggestion.set(None);
+        self.ai_base_sql.set(None);
+    }
+
+    /// Aplica la propuesta al editor (nunca la ejecuta) y guarda el texto anterior.
+    fn apply_ai(self, target: ApplyTarget) {
+        let Some(suggestion) = self.ai_suggestion.get_untracked() else {
+            return;
+        };
+        if target == ApplyTarget::Selection && !self.has_selection.get_untracked() {
+            return;
+        }
+        let sql = self.sql.get_untracked();
+        let selection = self.selection.get_untracked();
+        let start = self.selection_start.get_untracked();
+        let Some(change) = apply_rewrite(&sql, start, &selection, &suggestion.sql, target) else {
+            return;
+        };
+
+        self.ai_applied.set(Some(change.clone()));
+        self.sql.set(change.sql);
+        self.selection.set(String::new());
+        self.has_selection.set(false);
+        self.selection_start.set(0);
+        self.ai_suggestion.set(None);
+        self.ai_error.set(None);
+        self.ai_base_sql.set(None);
+    }
+
+    /// Deshace el último cambio aplicado, solo si el editor no se ha tocado desde entonces.
+    fn undo_ai(self) {
+        let Some(applied) = self.ai_applied.get_untracked() else {
+            return;
+        };
+        let Some(previous) = applied.undo(&self.sql.get_untracked()) else {
+            self.ai_applied.set(None);
+            return;
+        };
+        self.sql.set(previous);
+        self.ai_applied.set(None);
+        self.selection.set(String::new());
+        self.has_selection.set(false);
+        self.selection_start.set(0);
+    }
+
+    fn clear(self) {
+        if self.running.get_untracked() {
+            return;
+        }
+        self.reset_results();
+        self.scope.set(None);
+        self.request_id.set(None);
+        self.pending_sql.set(None);
+        self.pending_scope.set(None);
+        self.pending_offset_utf16.set(0);
+        self.pending_connection.set(None);
+        self.preview_seq
+            .update(|sequence| *sequence = sequence.wrapping_add(1));
+    }
+}
+
+fn start_query(workspace: Workspace, state: QueryState, all: bool) {
+    let Some(db) = workspace.open.get_untracked() else {
+        return;
+    };
+    state.start(db.connection, all);
+}
+
+fn confirm_query(workspace: Workspace, state: QueryState) {
+    let Some(db) = workspace.open.get_untracked() else {
+        return;
+    };
+    let connection_name = workspace
+        .targets
+        .with_untracked(|targets| {
+            targets
+                .get(&db.connection)
+                .map(|target| target.name.clone())
+        })
+        .unwrap_or_else(|| db.connection.clone());
+    state.confirm(&connection_name);
+}
+
+fn status_text(state: QueryState) -> String {
+    let received = state.rows.with(Vec::len);
+    let scope = state
+        .scope
+        .get()
+        .map(|scope| format!("{scope} · "))
+        .unwrap_or_default();
+    let statement = statement_status(&state.statements.get());
+
+    if state.running.get() {
+        let label = if state.cancelling.get() {
+            "Cancelando"
+        } else {
+            "Ejecutando"
+        };
+        let prefix = statement
+            .map(|statement| format!("{statement} · "))
+            .unwrap_or_default();
+        return format!("{prefix}{scope}{label}… · {received} filas recibidas");
+    }
+
+    if let Some(summary) = state.summary.get() {
+        let mut parts = Vec::new();
+        if let Some(statement) = statement {
+            parts.push(statement);
+        }
+        parts.push(format!("{} filas", summary.rows));
+        if let Some(affected) = summary.affected_rows {
+            parts.push(format!("{affected} afectadas"));
+        }
+        parts.push(format!("{} ms", summary.duration_ms));
+        if summary.cancelled {
+            parts.push("Cancelada por el usuario".to_owned());
+        }
+        return format!("{scope}{}", parts.join(" · "));
+    }
+
+    if let Some(statement) = statement {
+        return format!("{scope}{statement}");
+    }
+
+    if state.error.get().is_some() {
+        format!("{scope}Error · {received} filas recibidas")
+    } else if received > 0 {
+        format!("{scope}{received} filas recibidas")
+    } else if !scope.is_empty() {
+        format!("{scope}Listo")
+    } else {
+        "Listo".to_owned()
+    }
+}
+
+/// Ancho estable de una columna del grid, en píxeles (F-07.4).
+///
+/// Con `table-layout: fixed` el ancho no depende de las filas montadas: si dependiera del
+/// contenido, la tabla saltaría en cada scroll al entrar filas más largas.
+fn column_width(column: &ColumnMetaDto) -> usize {
+    let name = column.name.chars().count();
+    let data_type = column.data_type.chars().count().min(18);
+    (name.max(data_type) * 8 + 48).clamp(96, 280)
+}
+
+/// Fila hueco del grid virtualizado: reserva la altura de las filas que no se montan.
+///
+/// Se usa una fila por encima y otra por debajo del rango visible; así la barra de scroll
+/// representa las 10 000 filas aunque el DOM solo contenga unas decenas (F-07.1).
+fn spacer_row(rows: usize, columns: usize) -> AnyView {
+    if rows == 0 {
+        return ().into_any();
+    }
+    let height = rows as f64 * ROW_HEIGHT;
+    let colspan = columns.max(1);
+    view! {
+        <tr class="query-grid__spacer" aria-hidden="true">
+            <td colspan=colspan style=format!("height: {height}px")></td>
+        </tr>
+    }
+    .into_any()
+}
+
+#[component]
+pub fn QueryPanel() -> impl IntoView {
+    let workspace = expect_context::<Workspace>();
+    let state = QueryState::new();
+
+    // «Abrir en el editor» (salud y consultas) deja el SQL pendiente: se copia una vez, no se
+    // ejecuta y el panel lo retira para que un remontaje no lo vuelva a aplicar.
+    Effect::new(move |_| {
+        if let Some(sql) = workspace.editor_sql.get() {
+            state.sql.set(sql);
+            workspace.editor_sql.set(None);
+        }
+    });
+
+    // Al terminar una consulta con filas, la línea de tiempo se pliega para que el grid tenga
+    // altura garantizada. «Progreso» sigue visible y se puede desplegar cuando se quiera.
+    Effect::new(move |_| {
+        let Some(summary) = state.summary.get() else {
+            return;
+        };
+        if summary.rows > 0 && !summary.cancelled {
+            state.timeline_open.set(false);
+        }
+    });
+
+    // Grid virtualizado (F-07.1/F-07.4): solo se montan las filas del viewport más el overscan.
+    // `ROW_HEIGHT` debe coincidir con el CSS o el rango visible se desalinearía del scroll.
+    let grid_ref = NodeRef::<leptos::html::Div>::new();
+    let scroll_top = RwSignal::new(0.0_f64);
+    let viewport = RwSignal::new(400.0_f64);
+    let measure_grid = move || {
+        let Some(grid) = grid_ref.get_untracked() else {
+            return;
+        };
+        // Se lee el DOM en el propio evento de scroll: un solo signal por frame, sin bucles.
+        scroll_top.set(grid.scroll_top() as f64);
+        let height = grid.client_height() as f64;
+        if height > 0.0 {
+            viewport.set(height);
+        }
+    };
+
+    // El dialecto del editor arranca en el motor de la conexión y deja de seguirla cuando la
+    // persona lo cambia: solo afecta a resaltado y autocompletado, no a la ejecución.
+    let engine = Memo::new(move |_| {
+        let db = workspace.open.get()?;
+        workspace
+            .targets
+            .with(|targets| targets.get(&db.connection).map(|target| target.engine))
+            .or_else(|| {
+                workspace
+                    .catalogs
+                    .with(|catalogs| catalogs.get(&db.connection).map(|catalog| catalog.engine))
+            })
+    });
+    let dialect = RwSignal::new(
+        engine
+            .get_untracked()
+            .map(SqlDialect::from_engine)
+            .unwrap_or_default(),
+    );
+    let dialect_connection = StoredValue::new(None::<String>);
+    Effect::new(move |_| {
+        let Some(db) = workspace.open.get() else {
+            return;
+        };
+        let Some(engine) = engine.get() else {
+            return;
+        };
+        if dialect_connection.with_value(|last| last.as_deref() != Some(db.connection.as_str())) {
+            dialect_connection.set_value(Some(db.connection.clone()));
+            dialect.set(SqlDialect::from_engine(engine));
+        }
+    });
+
+    let database: Memo<Option<DatabaseDto>> = Memo::new(move |_| {
+        let db = workspace.open.get()?;
+        workspace.catalogs.with(|catalogs| {
+            let snapshot = catalogs.get(&db.connection)?;
+            snapshot
+                .databases
+                .iter()
+                .find(|database| database.name == db.database)
+                .cloned()
+        })
+    });
+
+    let editor_state = EditorState::new(
+        state.sql,
+        state.selection,
+        state.has_selection,
+        state.selection_start,
+        dialect,
+    );
+    let can_run_selection = move || {
+        state.has_selection.get()
+            && !state
+                .selection
+                .with(|selection| selection.trim().is_empty())
+    };
+
+    // F-07.8: al editar desaparecen los estados de la ejecución anterior. Se conservan al
+    // terminar y hasta que la persona toque el texto o pulse «Limpiar».
+    Effect::new(move |_| {
+        let _ = state.sql.get();
+        if state.running.get_untracked() {
+            return;
+        }
+        // Un preview abierto deja de valer si el texto cambia: se ejecutaría otro SQL.
+        if state.confirm_pending.get_untracked() {
+            state.cancel_confirmation();
+        }
+        if state.statements.with(|statements| !statements.is_empty())
+            || state.run_sql.get_untracked().is_some()
+        {
+            state.statements.set(Vec::new());
+            state.run_sql.set(None);
+            state.run_offset_utf16.set(0);
+        }
+    });
+
+    let marks = Signal::derive(move || state.marks());
+
+    // El alto disponible cambia con la ventana y con el tamaño del panel.
+    let resized = window_event_listener(leptos::ev::resize, move |_| measure_grid());
+    on_cleanup(move || resized.remove());
+
+    // Al empezar una ejecución nueva el grid vuelve arriba; durante el streaming no se toca,
+    // así los lotes que llegan no mueven el scroll ni la selección.
+    Effect::new(move |_| {
+        let _ = state.columns.with(Vec::len);
+        request_animation_frame(move || {
+            if let Some(grid) = grid_ref.get_untracked() {
+                grid.set_scroll_top(0);
+            }
+            scroll_top.set(0.0);
+            measure_grid();
+        });
+    });
+
+    // Rango montado en cada frame; un scroll solo recalcula estas filas, no las 10 000.
+    let visible = Memo::new(move |_| {
+        visible_range(
+            state.rows.with(Vec::len),
+            scroll_top.get(),
+            viewport.get(),
+            ROW_HEIGHT,
+            OVERSCAN_ROWS,
+        )
+    });
+
+    // Tras un DDL, el catálogo cacheado ya no sirve: se invalida y se vuelve a introspeccionar.
+    Effect::new(move |_| {
+        if let Some(connection) = state.catalog_dirty.get() {
+            state.catalog_dirty.set(None);
+            workspace.refresh_catalog(connection);
+        }
+    });
+
+    // Al cerrar la base, no se deja una consulta huérfana consumiendo la conexión.
+    on_cleanup(move || {
+        state.discard_pending_rows();
+        if let Some(request_id) = state.request_id.get_untracked() {
+            spawn_local(async move {
+                let _ = ipc::cancel_query(request_id).await;
+            });
+        }
+    });
+
+    // El desbloqueo se recuerda por conexión: el banner solo se pinta en la suya. Al cambiar
+    // de base se cierra el diálogo y se limpia el texto, pero no el desbloqueo ya logrado.
+    Effect::new(move |_| {
+        let _ = workspace.open.get();
+        state.unlock_open.set(false);
+        state.unlock_name.set(String::new());
+        state.unlock_error.set(None);
+    });
+
+    let connection_name = Memo::new(move |_| {
+        let db = workspace.open.get()?;
+        workspace.targets.with(|targets| {
+            targets
+                .get(&db.connection)
+                .map(|target| target.name.clone())
+        })
+    });
+
+    // Solo las conexiones de producción (solo lectura) necesitan desbloqueo.
+    let locked = move || {
+        let Some(db) = workspace.open.get() else {
+            return false;
+        };
+        let read_only = workspace.targets.with(|targets| {
+            targets
+                .get(&db.connection)
+                .is_some_and(|target| target.read_only)
+        });
+        read_only && state.unlocked.get().as_deref() != Some(db.connection.as_str())
+    };
+    let unlocked_here = move || {
+        let Some(db) = workspace.open.get() else {
+            return false;
+        };
+        state.unlocked.get().as_deref() == Some(db.connection.as_str())
+    };
+
+    let submit_unlock = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let Some(db) = workspace.open.get_untracked() else {
+            return;
+        };
+        let Some(name) = workspace.targets.with_untracked(|targets| {
+            targets
+                .get(&db.connection)
+                .map(|target| target.name.clone())
+        }) else {
+            return;
+        };
+        let input = state.unlock_name.get_untracked();
+        if let Err(message) = unlock_confirmation(&name, &input) {
+            state.unlock_error.set(Some(message.to_owned()));
+            return;
+        }
+        state.unlock_error.set(None);
+        let connection = db.connection;
+        spawn_local(async move {
+            match ipc::unlock_connection(connection.clone(), input.trim().to_owned()).await {
+                Ok(()) => {
+                    state.unlocked.set(Some(connection));
+                    state.unlock_open.set(false);
+                    state.unlock_name.set(String::new());
+                }
+                Err(error) => state.unlock_error.set(Some(error.message().to_owned())),
+            }
+        });
+    };
+
+    let valid_confirmation = move || {
+        connection_name
+            .get()
+            .is_some_and(|name| unlock_confirmation(&name, &state.unlock_name.get()).is_ok())
+    };
+
+    let db_label = Memo::new(move |_| {
+        let db = workspace.open.get()?;
+        let connection = workspace
+            .targets
+            .with(|targets| {
+                targets
+                    .get(&db.connection)
+                    .map(|target| target.name.clone())
+            })
+            .unwrap_or_else(|| db.connection.clone());
+        Some((db.database, connection))
+    });
+
+    // Exportación de resultados (F-16): el nombre usa la tabla seleccionada si pertenece a la
+    // base abierta; si no, un nombre neutro. La descarga no toca disco ni la red.
+    let export_open = RwSignal::new(false);
+    let export_results = move |format: ExportFormat| {
+        let rows = state.rows.get_untracked();
+        if rows.is_empty() {
+            return;
+        }
+        let columns = state.columns.get_untracked();
+        let Some(db) = workspace.open.get_untracked() else {
+            return;
+        };
+        let connection = workspace
+            .targets
+            .with_untracked(|targets| {
+                targets
+                    .get(&db.connection)
+                    .map(|target| target.name.clone())
+            })
+            .unwrap_or_else(|| db.connection.clone());
+        let table = workspace
+            .selected
+            .get_untracked()
+            .filter(|table| table.db == db)
+            .map(|table| table.table)
+            .unwrap_or_else(|| "query_result".to_owned());
+
+        let content = export_rows(&columns, &rows, &table, format);
+        let filename = results_filename(&connection, &db.database, &table, format);
+        download(&filename, &content, format.mime());
+        export_open.set(false);
+    };
+    let close_export = window_event_listener(leptos::ev::click, move |_| export_open.set(false));
+    on_cleanup(move || close_export.remove());
+
+    // IA inline (F-20): solo propone; aplicar escribe en el editor y ejecutar sigue usando el
+    // flujo de vista previa y confirmación firmada.
+    let shell = expect_context::<Shell>();
+    let ai_target = move || {
+        workspace.open.get_untracked().map(|db| {
+            let table = workspace
+                .selected
+                .get_untracked()
+                .filter(|table| table.db == db)
+                .map(|table| table.table);
+            (db.connection, db.database, table)
+        })
+    };
+    let submit_ai = move || {
+        let Some((connection, database, table)) = ai_target() else {
+            state.ai_error.set(Some(AiIssue::Failed(
+                "Abre una base de datos para pedir una reescritura.".to_owned(),
+            )));
+            return;
+        };
+        state.request_ai(
+            connection,
+            database,
+            table,
+            dialect.get_untracked().rewrite_name().to_owned(),
+        );
+    };
+    let run_quick_ai = move |instruction: &'static str| {
+        state.ai_instruction.set(instruction.to_owned());
+        submit_ai();
+    };
+    let ai_changed = Memo::new(move |_| {
+        state.ai_suggestion.with(|suggestion| {
+            suggestion.as_ref().is_some_and(|suggestion| {
+                state
+                    .ai_base_sql
+                    .with(|base| base.as_deref() != Some(suggestion.sql.as_str()))
+            })
+        })
+    });
+    let ai_can_undo = Signal::derive(move || {
+        state.ai_applied.with(|applied| {
+            applied
+                .as_ref()
+                .is_some_and(|applied| applied.undo(&state.sql.get()).is_some())
+        })
+    });
+    let copy_ai = move |text: String| {
+        if let Some(window) = web_sys::window() {
+            let _ = window.navigator().clipboard().write_text(&text);
+        }
+    };
+
+    // El botón de confirmación solo se habilita con token vigente y, en producción, nombre exacto.
+    let preview_ready = move || {
+        let Some(preview) = state.preview.get() else {
+            return false;
+        };
+        let Some(name) = connection_name.get() else {
+            return false;
+        };
+        confirmation_for(&preview, &name, &state.typed_confirmation.get()).is_ok()
+    };
+
+    view! {
+        <aside class="query-panel" aria-label="Editor SQL y resultados">
+            <header class="query-panel__header">
+                <h2>"Consulta SQL"</h2>
+                {move || db_label.get().map(|(database, connection)| {
+                    let title = format!("{connection} · {database}");
+                    view! {
+                        <span class="query-panel__db" title=title>
+                            <strong>{database}</strong>
+                            <span>{connection}</span>
+                        </span>
+                    }
+                    .into_any()
+                })}
+            </header>
+
+            <Show when=move || unlocked_here()>
+                <p class="query-unlock-banner" role="status">
+                    <span class="query-unlock-banner__icon" aria-hidden="true">"⚠"</span>
+                    <span>"Escritura desbloqueada solo en esta sesión"</span>
+                </p>
+            </Show>
+
+            <Show when=move || locked() && !state.unlock_open.get()>
+                <div class="query-unlock">
+                    <button
+                        type="button"
+                        class="button button--ghost query-unlock__open"
+                        aria-haspopup="dialog"
+                        on:click=move |_| {
+                            state.unlock_error.set(None);
+                            state.unlock_open.set(true);
+                        }
+                    >
+                        "Desbloquear escritura"
+                    </button>
+                </div>
+            </Show>
+
+            <Show when=move || locked() && state.unlock_open.get()>
+                <form class="query-unlock" on:submit=submit_unlock>
+                    <label class="query-unlock__label" for="query-unlock-name">
+                        {move || format!(
+                            "Escribe el nombre exacto de «{}» para habilitar escrituras en esta sesión.",
+                            connection_name.get().unwrap_or_default(),
+                        )}
+                    </label>
+                    <div class="query-unlock__row">
+                        <input
+                            id="query-unlock-name"
+                            class="field"
+                            type="text"
+                            autocomplete="off"
+                            spellcheck="false"
+                            prop:value=move || state.unlock_name.get()
+                            on:input=move |event| state.unlock_name.set(event_target_value(&event))
+                        />
+                        <button
+                            type="submit"
+                            class="button button--danger"
+                            disabled=move || !valid_confirmation()
+                        >
+                            "Desbloquear"
+                        </button>
+                        <button
+                            type="button"
+                            class="button"
+                            on:click=move |_| {
+                                state.unlock_open.set(false);
+                                state.unlock_error.set(None);
+                                state.unlock_name.set(String::new());
+                            }
+                        >
+                            "Cancelar"
+                        </button>
+                    </div>
+                    {move || state.unlock_error.get().map(|message| view! {
+                        <p class="query-unlock__error" role="alert">{message}</p>
+                    })}
+                </form>
+            </Show>
+
+            <div class="query-panel__editor">
+                <SqlEditor
+                    state=editor_state
+                    database=database
+                    running=Signal::derive(move || state.running.get())
+                    confirm_pending=Signal::derive(move || state.confirm_pending.get())
+                    marks=marks
+                    on_run=Callback::new(move |all: bool| {
+                        start_query(workspace, state, all)
+                    })
+                    on_cancel=Callback::new(move |_: ()| state.cancel())
+                    on_clear_confirmation=Callback::new(move |_: ()| {
+                        state.cancel_confirmation()
+                    })
+                />
+            </div>
+
+            <section class="query-ai" aria-label="Asistente IA para reescribir la consulta">
+                <button
+                    type="button"
+                    class="query-ai__toggle"
+                    aria-expanded=move || state.ai_open.get().to_string()
+                    aria-controls="query-ai-body"
+                    on:click=move |_| state.ai_open.update(|open| *open = !*open)
+                >
+                    <span class="query-ai__spark" aria-hidden="true">"✦"</span>
+                    <span class="query-ai__label">"IA"</span>
+                    <span class="query-ai__toggle-hint">"Reescribir con una instrucción"</span>
+                    <span class="query-ai__chevron" aria-hidden="true">
+                        {move || if state.ai_open.get() { "▾" } else { "▸" }}
+                    </span>
+                </button>
+
+                <Show when=move || state.ai_open.get()>
+                    <div id="query-ai-body" class="query-ai__body">
+                        <div class="query-ai__quick" role="group" aria-label="Acciones rápidas de IA">
+                            <button
+                                type="button"
+                                class="query-ai__quick-item"
+                                disabled=move || {
+                                    state.ai_busy.get()
+                                        || state.sql.with(|sql| sql.trim().is_empty())
+                                }
+                                on:click=move |_| run_quick_ai("Explica qué hace esta consulta y señala sus riesgos.")
+                            >
+                                "Explicar"
+                            </button>
+                            <button
+                                type="button"
+                                class="query-ai__quick-item"
+                                disabled=move || {
+                                    state.ai_busy.get()
+                                        || state.sql.with(|sql| sql.trim().is_empty())
+                                }
+                                on:click=move |_| run_quick_ai("Optimiza esta consulta sin cambiar su resultado.")
+                            >
+                                "Optimizar"
+                            </button>
+                            <button
+                                type="button"
+                                class="query-ai__quick-item"
+                                disabled=move || {
+                                    state.ai_busy.get()
+                                        || state.sql.with(|sql| sql.trim().is_empty())
+                                }
+                                on:click=move |_| run_quick_ai("Añade un filtro conservador a esta consulta.")
+                            >
+                                "Añadir filtro"
+                            </button>
+                            <button
+                                type="button"
+                                class="query-ai__quick-item"
+                                disabled=move || {
+                                    state.ai_busy.get()
+                                        || state.sql.with(|sql| sql.trim().is_empty())
+                                }
+                                on:click=move |_| run_quick_ai("Formatea esta consulta sin cambiar su semántica.")
+                            >
+                                "Formatear"
+                            </button>
+                        </div>
+
+                        <div class="query-ai__composer">
+                            <input
+                                class="field"
+                                type="text"
+                                aria-label="Instrucción para la IA"
+                                placeholder="p. ej. añade un filtro por fecha"
+                                autocomplete="off"
+                                spellcheck="false"
+                                prop:value=move || state.ai_instruction.get()
+                                on:input=move |event| {
+                                    state.ai_instruction.set(event_target_value(&event))
+                                }
+                                on:keydown=move |event| {
+                                    if event.key() == "Enter" {
+                                        event.prevent_default();
+                                        submit_ai();
+                                    }
+                                }
+                            />
+                            <button
+                                type="button"
+                                class="button button--primary"
+                                disabled=move || {
+                                    state.ai_busy.get()
+                                        || state.ai_instruction.with(|instruction| instruction.trim().is_empty())
+                                        || state.sql.with(|sql| sql.trim().is_empty())
+                                }
+                                on:click=move |_| submit_ai()
+                            >
+                                {move || if state.ai_busy.get() {
+                                    "Generando…"
+                                } else {
+                                    "Generar"
+                                }}
+                            </button>
+                        </div>
+
+                        <Show when=move || {
+                            state.has_selection.get()
+                                && !state.selection.with(|selection| selection.trim().is_empty())
+                        }>
+                            <p class="query-ai__hint">
+                                "Se enviará el SQL completo y la selección como foco del cambio."
+                            </p>
+                        </Show>
+
+                        <Show when=move || state.sql.with(|sql| sql.trim().is_empty())>
+                            <p class="query-ai__hint">
+                                "Escribe una consulta antes de pedir una reescritura."
+                            </p>
+                        </Show>
+
+                        <Show when=move || state.ai_busy.get()>
+                            <div class="query-ai__busy" role="status">
+                                <span class="query-ai__spinner" aria-hidden="true"></span>
+                                <span>"Generando propuesta…"</span>
+                                <button
+                                    type="button"
+                                    class="button button--ghost"
+                                    on:click=move |_| state.discard_ai()
+                                >
+                                    "Descartar"
+                                </button>
+                            </div>
+                        </Show>
+
+                        {move || state.ai_error.get().map(|issue| match issue {
+                            AiIssue::NotConfigured => view! {
+                                <p class="query-ai__error" role="alert">
+                                    <span aria-hidden="true">"⚠"</span>
+                                    <span>
+                                        "La IA no está configurada. "
+                                        <button
+                                            type="button"
+                                            class="link-button"
+                                            on:click=move |_| {
+                                                shell.dialog.set(Some(Tab::Assistant))
+                                            }
+                                        >
+                                            "Configuración › Asistente IA"
+                                        </button>
+                                    </span>
+                                </p>
+                            }
+                            .into_any(),
+                            AiIssue::Failed(message) => view! {
+                                <p class="query-ai__error" role="alert">
+                                    <span aria-hidden="true">"⚠"</span>
+                                    <span>{message}</span>
+                                </p>
+                            }
+                            .into_any(),
+                        })}
+
+                        {move || state.ai_suggestion.get().map(|suggestion| {
+                            let summary = summarize(&suggestion);
+                            let diff = state.ai_base_sql.with(|base| {
+                                base.as_deref()
+                                    .map(|base| diff_lines(base, &suggestion.sql))
+                                    .unwrap_or_default()
+                            });
+                            let changed = ai_changed.get();
+                            let copy_sql = suggestion.sql.clone();
+                            let explanation = suggestion.explanation.clone();
+
+                            view! {
+                                <div class="query-ai__result">
+                                    <div class="query-ai__result-head">
+                                        <strong>"Propuesta"</strong>
+                                        {summary.estimated_tokens.map(|tokens| view! {
+                                            <span class="query-ai__tokens">
+                                                {format!("~{tokens} tokens de prompt")}
+                                            </span>
+                                        })}
+                                    </div>
+                                    <p class="query-ai__explanation">{explanation}</p>
+
+                                    {summary.destructive_notice.map(|notice| view! {
+                                        <p class="query-ai__danger" role="alert">
+                                            <span aria-hidden="true">"⚠"</span>
+                                            <span>{notice}</span>
+                                        </p>
+                                    })}
+
+                                    {(!summary.warnings.is_empty()).then(|| view! {
+                                        <ul class="query-ai__warnings" aria-label="Avisos de la propuesta">
+                                            {summary.warnings.iter().map(|warning| view! {
+                                                <li>
+                                                    <span aria-hidden="true">"•"</span>
+                                                    <span>{warning.clone()}</span>
+                                                </li>
+                                            }).collect_view()}
+                                        </ul>
+                                    })}
+
+                                    <div class="query-ai__diff-wrap">
+                                        <p class="query-ai__diff-title">
+                                            "Diff del SQL actual a la propuesta"
+                                        </p>
+                                        <ol class="query-ai__diff" aria-label="Diferencias propuestas">
+                                            {diff.into_iter().map(|line| {
+                                                let class = format!(
+                                                    "query-ai__diff-line query-ai__diff-line--{}",
+                                                    line.class(),
+                                                );
+                                                let label = format!("{}: {}", line.label(), line.text());
+                                                view! {
+                                                    <li class=class aria-label=label>
+                                                        <span class="query-ai__diff-sign" aria-hidden="true">
+                                                            {line.sign()}
+                                                        </span>
+                                                        <code class="query-ai__diff-text">
+                                                            {line.text().to_owned()}
+                                                        </code>
+                                                    </li>
+                                                }
+                                            }).collect_view()}
+                                        </ol>
+                                    </div>
+
+                                    {(!changed).then(|| view! {
+                                        <p class="query-ai__hint">
+                                            "La propuesta no cambia el SQL actual."
+                                        </p>
+                                    })}
+
+                                    <div class="query-ai__actions">
+                                        <button
+                                            type="button"
+                                            class="button button--primary"
+                                            disabled=move || !ai_changed.get() || state.running.get()
+                                            on:click=move |_| state.apply_ai(ApplyTarget::Editor)
+                                        >
+                                            "Aplicar al editor"
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="button"
+                                            disabled=move || {
+                                                !ai_changed.get()
+                                                    || !state.has_selection.get()
+                                                    || state.running.get()
+                                            }
+                                            on:click=move |_| state.apply_ai(ApplyTarget::Selection)
+                                        >
+                                            "Reemplazar selección"
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="button"
+                                            on:click=move |_| copy_ai(copy_sql.clone())
+                                        >
+                                            "Copiar"
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="button button--ghost"
+                                            on:click=move |_| state.discard_ai()
+                                        >
+                                            "Descartar"
+                                        </button>
+                                        <span class="query-ai__note">
+                                            "Aplicar solo cambia el editor; la ejecución pedirá la confirmación de siempre."
+                                        </span>
+                                    </div>
+                                </div>
+                            }
+                        })}
+
+                        <Show when=move || ai_can_undo.get()>
+                            <p class="query-ai__undo" role="status">
+                                <span aria-hidden="true">"↶"</span>
+                                <span>"Cambios aplicados al editor."</span>
+                                <button
+                                    type="button"
+                                    class="button button--ghost"
+                                    disabled=move || state.running.get()
+                                    on:click=move |_| state.undo_ai()
+                                >
+                                    "Deshacer"
+                                </button>
+                            </p>
+                        </Show>
+                    </div>
+                </Show>
+            </section>
+
+            <div class="query-panel__toolbar">
+                <button
+                    type="button"
+                    class="button button--primary"
+                    disabled=move || state.running.get()
+                    on:click=move |_| start_query(workspace, state, false)
+                >
+                    {move || {
+                        if can_run_selection() {
+                            "Ejecutar selección"
+                        } else {
+                            "Ejecutar"
+                        }
+                    }}
+                </button>
+                <button
+                    type="button"
+                    class="button"
+                    disabled=move || !state.running.get() || state.cancelling.get()
+                    on:click=move |_| state.cancel()
+                >
+                    "Cancelar"
+                </button>
+                <button
+                    type="button"
+                    class="button button--ghost"
+                    title="Limpiar resultados"
+                    disabled=move || state.running.get()
+                    on:click=move |_| state.clear()
+                >
+                    "Limpiar"
+                </button>
+                <label class="query-panel__toggle">
+                    <input
+                        type="checkbox"
+                        prop:checked=move || state.continue_on_error.get()
+                        on:change=move |event| {
+                            state.continue_on_error.set(event_target_checked(&event))
+                        }
+                    />
+                    <span>"Continuar en error"</span>
+                </label>
+                <span class="query-panel__hint">
+                    "Ctrl/Cmd + Intro ejecuta · Ctrl/Cmd + Mayús + Intro todo · Esc cancela"
+                </span>
+            </div>
+
+            <QueryTimeline
+                phases=Signal::derive(move || state.phases.get())
+                total_ms=Signal::derive(move || {
+                    state.summary.get().map(|summary| summary.duration_ms)
+                })
+                open=state.timeline_open
+            />
+
+            <Show when=move || state.confirm_pending.get() && state.preview.get().is_some()>
+                {move || state.preview.get().map(|preview| {
+                    let total = preview.statements.len();
+                    let expires = preview.expires_in_ms / 1_000;
+                    let requires_typed = preview.requires_typed_confirmation;
+                    let destructive = preview.destructive;
+                    let pending_sql = state.pending_sql.get_untracked().unwrap_or_default();
+                    let rows = preview
+                        .statements
+                        .iter()
+                        .map(|statement| {
+                            let label = format!(
+                                "Sentencia {} · {}",
+                                statement.index.saturating_add(1),
+                                statement_kind_label(statement.kind),
+                            );
+                            let range = format!("bytes {}–{}", statement.start, statement.end);
+                            let sql = pending_sql
+                                .get(statement.start..statement.end)
+                                .map(str::trim)
+                                .unwrap_or_default();
+                            let sql = if sql.chars().count() > 280 {
+                                format!("{}…", sql.chars().take(280).collect::<String>())
+                            } else {
+                                sql.to_owned()
+                            };
+                            view! {
+                                <li
+                                    class=if statement.destructive {
+                                        "query-warning__statement query-warning__statement--danger"
+                                    } else {
+                                        "query-warning__statement"
+                                    }
+                                >
+                                    <span class="query-warning__icon" aria-hidden="true">
+                                        {if statement.destructive { "⚠" } else { "•" }}
+                                    </span>
+                                    <span>{label}</span>
+                                    <span class="query-warning__range">{range}</span>
+                                    {statement
+                                        .destructive
+                                        .then(|| view! {
+                                            <span class="query-warning__badge">"destructiva"</span>
+                                        })}
+                                    <code class="query-warning__sql">{sql}</code>
+                                </li>
+                            }
+                        })
+                        .collect_view();
+
+                    view! {
+                        <div
+                            class="query-warning"
+                            role="alertdialog"
+                            aria-labelledby="query-confirm-title"
+                        >
+                            <p id="query-confirm-title" class="query-warning__title">
+                                {if destructive {
+                                    "Esta ejecución puede destruir datos. Revisa el SQL exacto."
+                                } else {
+                                    "Esta ejecución requiere confirmación."
+                                }}
+                            </p>
+                            <p class="query-warning__meta">
+                                {format!(
+                                    "{total} sentencia(s) · el token caduca en {expires} s",
+                                )}
+                            </p>
+                            <ul class="query-warning__statements">{rows}</ul>
+
+                            <Show when=move || requires_typed>
+                                <label class="query-warning__typed" for="query-confirm-typed">
+                                    {move || format!(
+                                        "Escribe el nombre exacto de «{}» para confirmar.",
+                                        connection_name.get().unwrap_or_default(),
+                                    )}
+                                </label>
+                                <input
+                                    id="query-confirm-typed"
+                                    class="field"
+                                    type="text"
+                                    autocomplete="off"
+                                    spellcheck="false"
+                                    prop:value=move || state.typed_confirmation.get()
+                                    on:input=move |event| {
+                                        state.typed_confirmation.set(event_target_value(&event))
+                                    }
+                                />
+                            </Show>
+
+                            <div class="query-warning__actions">
+                                <button
+                                    type="button"
+                                    class="button button--danger"
+                                    disabled=move || !preview_ready()
+                                    on:click=move |_| confirm_query(workspace, state)
+                                >
+                                    "Ejecutar"
+                                </button>
+                                <button
+                                    type="button"
+                                    class="button"
+                                    on:click=move |_| state.cancel_confirmation()
+                                >
+                                    "Cancelar"
+                                </button>
+                            </div>
+                        </div>
+                    }
+                })}
+            </Show>
+
+            {move || state.error.get().map(|message| view! {
+                <p class="query-error" role="alert">{message}</p>
+            })}
+
+            <div class="query-panel__results">
+                <Show when=move || !state.columns.with(Vec::is_empty)>
+                    <div class="query-results__toolbar">
+                        <div class="export-menu">
+                            <button
+                                type="button"
+                                class="button export-menu__toggle"
+                                aria-haspopup="menu"
+                                aria-expanded=move || export_open.get().to_string()
+                                disabled=move || state.rows.with(Vec::is_empty)
+                                on:click=move |event| {
+                                    event.stop_propagation();
+                                    export_open.update(|open| *open = !*open);
+                                }
+                            >
+                                "Exportar"
+                            </button>
+                            {move || export_open.get().then(move || view! {
+                                <div class="export-menu__list" role="menu" aria-label="Formato de exportación">
+                                    {ExportFormat::ALL.into_iter().map(|format| view! {
+                                        <button
+                                            type="button"
+                                            role="menuitem"
+                                            class="export-menu__item"
+                                            on:click=move |event| {
+                                                event.stop_propagation();
+                                                export_results(format);
+                                            }
+                                        >
+                                            {format.label()}
+                                        </button>
+                                    }).collect_view()}
+                                    <p class="export-menu__note" role="note">
+                                        "La exportación puede incluir datos sensibles."
+                                    </p>
+                                </div>
+                            })}
+                        </div>
+                        <span class="query-results__hint">
+                            {move || {
+                                let rows = state.rows.with(Vec::len);
+                                if rows == 0 {
+                                    "Sin filas para exportar".to_owned()
+                                } else {
+                                    format!("{rows} filas listas para exportar")
+                                }
+                            }}
+                        </span>
+                    </div>
+                </Show>
+
+                <Show when=move || !state.columns.with(Vec::is_empty)>
+                    <div class="query-grid__scroll" node_ref=grid_ref on:scroll=move |_| measure_grid()>
+                        <table class="query-grid">
+                            <colgroup>
+                                {move || state.columns.get().into_iter().map(|column| {
+                                    view! {
+                                        <col style=format!(
+                                            "width: {}px",
+                                            column_width(&column),
+                                        ) />
+                                    }
+                                }).collect_view()}
+                            </colgroup>
+                            <thead>
+                                <tr>
+                                    {move || state.columns.get().into_iter().map(|column| {
+                                        let title = format!(
+                                            "{} · {}{}",
+                                            column.name,
+                                            column.data_type,
+                                            if column.nullable { " · nullable" } else { "" },
+                                        );
+                                        view! {
+                                            <th scope="col" title=title>{column.name}</th>
+                                        }
+                                    }).collect_view()}
+                                </tr>
+                            </thead>
+                            <tbody>
+                                // Hueco superior: conserva la altura real del scroll sin montar
+                                // las filas que quedan por encima del viewport.
+                                {move || {
+                                    let (start, _) = visible.get();
+                                    spacer_row(start, state.columns.with(Vec::len))
+                                }}
+                                {move || {
+                                    let total = state.rows.with(Vec::len);
+                                    let (start, end) = visible.get();
+                                    let start = start.min(total);
+                                    let end = end.min(total);
+                                    state.rows.with(|rows| {
+                                        rows[start..end]
+                                            .iter()
+                                            .enumerate()
+                                            .map(|(offset, row)| {
+                                                let index = start + offset;
+                                                view! {
+                                                    <tr class="query-grid__row" data-row=index>
+                                                        {row.iter().map(|cell| {
+                                                            let text = cell_text(cell);
+                                                            let title = text.clone();
+                                                            view! {
+                                                                <td class=cell_class(cell) title=title>{text}</td>
+                                                            }
+                                                        }).collect_view()}
+                                                    </tr>
+                                                }
+                                            })
+                                            .collect_view()
+                                    })
+                                }}
+                                // Hueco inferior con las filas que aún no se han montado.
+                                {move || {
+                                    let total = state.rows.with(Vec::len);
+                                    let (_, end) = visible.get();
+                                    let missing = total.saturating_sub(end.min(total));
+                                    spacer_row(missing, state.columns.with(Vec::len))
+                                }}
+                            </tbody>
+                        </table>
+                    </div>
+                </Show>
+
+                <Show when=move || !state.columns.with(Vec::is_empty)>
+                    <p class="query-grid__notice">
+                        {move || {
+                            let total = state.rows.with(Vec::len);
+                            let (start, end) = visible.get();
+                            if total == 0 {
+                                "0 filas".to_owned()
+                            } else if start == 0 && end >= total {
+                                format!("{total} filas")
+                            } else {
+                                format!(
+                                    "Mostrando {}–{} de {total} filas",
+                                    start.saturating_add(1),
+                                    end.min(total),
+                                )
+                            }
+                        }}
+                    </p>
+                </Show>
+
+                <Show when=move || {
+                    state.columns.with(Vec::is_empty)
+                        && state.rows.with(Vec::is_empty)
+                        && !state.running.get()
+                        && state.summary.get().is_none()
+                        && state.error.get().is_none()
+                }>
+                    <p class="query-empty">"Escribe una consulta y pulsa Ejecutar."</p>
+                </Show>
+
+                <Show when=move || {
+                    state.columns.with(Vec::is_empty)
+                        && state.summary.get().is_some_and(|summary| summary.rows == 0)
+                }>
+                    <p class="query-empty">"Sentencia ejecutada sin filas."</p>
+                </Show>
+
+                <div
+                    class=move || {
+                        let modifier = if state.running.get() {
+                            " query-status--running"
+                        } else if state.summary.get().is_some_and(|summary| summary.cancelled) {
+                            " query-status--cancelled"
+                        } else {
+                            ""
+                        };
+                        format!("query-status{modifier}")
+                    }
+                    aria-live="polite"
+                >
+                    {move || status_text(state)}
+                </div>
+            </div>
+        </aside>
+    }
+}

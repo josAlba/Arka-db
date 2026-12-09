@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+pub mod advisor;
 pub mod assistant;
+pub mod backup;
+mod download;
 #[cfg(test)]
 mod fixtures;
+pub mod health;
+pub mod history;
 pub mod icons;
 pub mod map;
+pub mod query;
+pub mod redis;
 pub mod schema;
 pub mod settings;
 pub mod topbar;

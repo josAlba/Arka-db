@@ -98,3 +98,21 @@ impl Message for ReadCatalog {
 }
 
 impl QueryMessage for ReadCatalog {}
+
+/// Fuerza una nueva instantánea de catálogo para una conexión.
+///
+/// No hay caché en el motor: el refresco vuelve a introspeccionar el esquema y devuelve la
+/// instantánea nueva con `refreshed_at_unix_ms` actualizado.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefreshCatalog {
+    pub connection: String,
+}
+
+impl Message for RefreshCatalog {
+    const TYPE: &'static str = "catalog.refresh";
+    const KIND: MessageKind = MessageKind::Query;
+    type Output = CatalogSnapshotDto;
+}
+
+impl QueryMessage for RefreshCatalog {}

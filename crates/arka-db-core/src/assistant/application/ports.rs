@@ -3,20 +3,42 @@
 use crate::assistant::domain::Settings;
 use crate::shared::AppResult;
 
-pub trait SettingsRepository: Send + Sync {
-    fn load(&self) -> AppResult<Settings>;
+/// Lectura de ajustes. Puerto de las queries: no muta.
+pub trait SettingsReader: Send + Sync {
+    fn get(&self) -> AppResult<Settings>;
+}
 
+/// Escritura de ajustes. Puerto de los comandos.
+pub trait SettingsWriter: Send + Sync {
     fn save(&self, settings: &Settings) -> AppResult<()>;
 }
 
-/// Clave del proveedor de IA. Solo vive en el llavero del sistema.
-pub trait ApiKeyStore: Send + Sync {
+/// Vista combinada para comandos que leen y escriben ajustes.
+pub trait SettingsRepository: SettingsReader + SettingsWriter {}
+
+impl<T: SettingsReader + SettingsWriter + ?Sized> SettingsRepository for T {}
+
+/// Lectura de la clave del proveedor de IA. Puerto de las queries.
+pub trait ApiKeyReader: Send + Sync {
     fn get(&self) -> AppResult<Option<String>>;
 
+    /// Indica si hay clave sin exponer su valor.
+    fn exists(&self) -> AppResult<bool> {
+        Ok(self.get()?.is_some())
+    }
+}
+
+/// Escritura de la clave del proveedor de IA. Puerto de los comandos.
+pub trait ApiKeyWriter: Send + Sync {
     fn set(&self, key: &str) -> AppResult<()>;
 
     fn delete(&self) -> AppResult<()>;
 }
+
+/// Vista combinada de la clave para comandos que leen y escriben.
+pub trait ApiKeyStore: ApiKeyReader + ApiKeyWriter {}
+
+impl<T: ApiKeyReader + ApiKeyWriter + ?Sized> ApiKeyStore for T {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChatRole {

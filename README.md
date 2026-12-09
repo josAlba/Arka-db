@@ -25,8 +25,9 @@ Una app de escritorio local, escrita en Rust.
 </div>
 
 > [!NOTE]
-> Arka DB está **en desarrollo**. Hoy sirve para conectarse y explorar la estructura de las bases; el editor SQL y
-> la edición de datos todavía no existen. Los instaladores de la
+> Arka DB está **en desarrollo**. La oleada 0.3.0 («Consultar») incluye mapa, ERD, editor SQL con streaming,
+> salud/optimizador, dumps, Redis, historial e IA inline. La **edición de datos y el DDL/migraciones todavía no tienen
+> UI** (el backend de datos ya existe; la UI llega en 0.4.0). Los instaladores de la
 > [página de releases](https://github.com/josAlba/Arka-db/releases) no están firmados.
 >
 > Las capturas son de la interfaz real con datos de ejemplo.
@@ -47,10 +48,42 @@ en naranja intenso, sus relacionadas en naranja suave y el resto en gris. La col
 
 <img src="docs/screenshots/schema-graph.png" alt="Grafo de tablas con la tabla orders seleccionada y sus relaciones resaltadas" />
 
+### Consultas con streaming
+
+Escribe SQL sobre la base abierta y ejecútalo con `Ctrl/⌘ + Intro`. Las filas llegan por lotes sin esperar al final,
+puedes cancelar una consulta larga y la conexión sigue usable. El editor resalta por dialecto, autocompleta desde el
+catálogo, ejecuta solo la selección, muestra una línea de tiempo por fases y colorea cada sentencia hasta saber cuál
+falló. Las sentencias destructivas piden confirmación firmada.
+
+<img src="docs/screenshots/query.png" alt="Editor SQL con resultados, línea de tiempo y estado por sentencia" />
+
+### Salud, consultas y optimización
+
+El panel **Salud** muestra conexiones, tamaño, actividad, bloqueos, caché y sparklines de los últimos minutos; el de
+**Consultas** lista las más recientes, lentas, frecuentes o con más filas (con SQL redactado). **Optimizar** aplica
+reglas locales con evidencia (tablas sin PK, `SELECT *`, consultas repetidas/lentas, índices candidatos/sin uso) y
+propone SQL sin ejecutarlo.
+
+### Copias de seguridad
+
+Crea un dump (base/esquema/tablas; esquema, datos o ambos) y restáuralo con confirmación tipada. PostgreSQL/MySQL usan
+los binarios oficiales sin poner secretos en la línea de comandos; SQLite usa su API nativa. Hay checksum, historial y
+errores honestos si falta la herramienta.
+
+### Redis, historial e IA
+
+- **Redis**: `SCAN` paginado, inspector de string/hash/list/set/zset/stream y consola con guardias.
+- **Historial**: cada ejecución queda con SQL redactado, duración, filas y estado; guarda consultas y consulta la
+  auditoría.
+- **IA inline**: pide un cambio en lenguaje natural, revisa el diff y aplica al editor. Nunca ejecuta.
+
+<img src="docs/screenshots/history.png" alt="Historial de consultas con SQL redactado y consultas guardadas" />
+
 ### Conexiones en cuatro pasos
 
-Motor, datos de conexión, aspecto y prueba. Con TLS, túnel SSH, contraseña guardada en el llavero del sistema y un
-color e icono propios para reconocer cada conexión.
+Motor, datos de conexión, aspecto y prueba. Catálogo de 25 motores (6 disponibles/beta), TLS, túnel SSH, contraseña en
+el llavero, color/icono, entornos `development`/`test`/`staging`/`production` con etiqueta personalizada y modo solo
+lectura configurable.
 
 <img src="docs/screenshots/new-connection.png" alt="Asistente de nueva conexión en el paso de elegir motor" />
 
@@ -67,8 +100,10 @@ color e icono propios para reconocer cada conexión.
 |---|---|
 | `Ctrl/⌘ K` | Buscar |
 | `Ctrl/⌘ I` | Abrir o cerrar el asistente |
-| `Ctrl/⌘ Intro` | Enviar al asistente |
-| `Esc` | Quitar la selección o volver al mapa |
+| `Ctrl/⌘ Intro` | Ejecutar la selección o la consulta completa |
+| `Ctrl/⌘ Mayús + Intro` | Ejecutar todo el editor |
+| `Ctrl/⌘ Espacio` | Abrir el autocompletado |
+| `Esc` | Cerrar el popup, cancelar o volver al mapa |
 
 ## Motores
 
@@ -82,6 +117,10 @@ color e icono propios para reconocer cada conexión.
 | InfluxDB 2 | ✅ Disponible | Token (lista los buckets) |
 | SQL Server | ⏳ Previsto | v1.x |
 | MongoDB | ⏳ Previsto | v1.x |
+| CockroachDB, TimescaleDB, YugabyteDB, Redshift, Greenplum, QuestDB, TiDB, OceanBase, SingleStore, PlanetScale, DuckDB, ClickHouse, Cassandra/Scylla, Couchbase, Elasticsearch, Neo4j | 📋 Planificado | Catálogo visual; sin adaptador todavía |
+
+El catálogo muestra **25 motores** y solo permite conectar a los que tienen adaptador probado (6 disponibles/beta). No
+se anuncian como disponibles los planificados.
 
 ## Primeros pasos
 
@@ -93,7 +132,7 @@ macOS). No están firmados, así que el sistema pedirá confirmación al abrirlo
 
 ### Requisitos
 
-- Rust estable 1.85 o superior.
+- Rust estable 1.89 o superior.
 - El objetivo `wasm32-unknown-unknown` y [Trunk](https://trunkrs.dev). No hace falta Node.
 - Un cliente `ssh` si vas a usar túneles.
 - En Linux, las bibliotecas de WebKitGTK:
@@ -141,6 +180,7 @@ Es **opcional** y no hace ninguna llamada hasta que lo configuras en **Configura
   verlo antes de enviar.
 - **Qué no se envía:** filas, valores por defecto, contraseñas de conexión ni direcciones de tus servidores.
 - **Propone, no ejecuta:** las respuestas son sugerencias que tú revisas.
+- **Caja de IA en el editor:** pide «añade un filtro por fecha», revisa el diff y aplica al editor; nunca ejecuta.
 - El círculo del cuadro de texto estima cuánto contexto del modelo estás usando.
 
 OpenRouter reenvía la petición al proveedor del modelo elegido y puede cobrarte por ella. Todavía no hay streaming ni
@@ -149,7 +189,9 @@ otros proveedores.
 ## Seguridad y privacidad
 
 - Las contraseñas, frases de paso y claves de API se guardan en el **llavero del sistema**.
-- Las conexiones de producción se abren en **solo lectura**.
+- Las conexiones de producción se abren en **solo lectura** y el motor lo impone; el desbloqueo es por sesión y exige
+  confirmación tipada.
+- El SQL destructivo se previsualiza y exige un token firmado ligado a la conexión y al SQL exacto.
 - **Sin telemetría.** Gravatar solo se consulta si escribes tu correo en el perfil.
 
 Detalle en [seguridad y credenciales](docs/sdd/07-seguridad-y-credenciales.md).
@@ -174,12 +216,18 @@ flowchart LR
 | Área | Estado |
 |---|---|
 | Fundaciones: workspace, contrato IPC, bus CQRS y CI | ✅ |
-| Mapa de inicio y árbol de conexiones | 🟡 En curso |
-| Grafo de tablas | 🟡 Faltan filtros, layouts y exportación |
-| Conexiones | 🟡 Faltan editar, borrar, grupos y favoritos |
-| Asistente IA | 🟡 Faltan streaming y otros proveedores |
-| Editor SQL y resultados | ⏳ Previsto |
-| Edición de datos, DDL y migraciones | ⏳ Previsto |
+| Mapa de inicio y árbol de conexiones | ✅ Con grupos, favoritos, entornos y solo lectura |
+| Grafo de tablas | 🟡 Núcleo y render; faltan filtros, layouts y virtualización |
+| Conexiones | ✅ Crear, editar, duplicar, borrar, grupos, favoritos y desbloqueo |
+| Asistente IA | 🟡 OpenRouter + IA inline con diff; faltan streaming y otros proveedores |
+| Editor SQL y resultados | ✅ Resaltado, autocompletado, selección, timeline, estados, grid y exportación |
+| Salud, consultas y optimizador | ✅ PG/MySQL/MariaDB/SQLite/Redis; IA del optimizador pendiente |
+| Dumps y restauración | ✅ PG/MySQL/MariaDB/SQLite; UI con jobs e historial |
+| Redis | ✅ SCAN, inspector y consola |
+| Historial, guardadas y auditoría | ✅ Local SQLite |
+| Catálogo de motores | 🟡 25 motores; 6 con adaptador |
+| Edición de datos y DDL/migraciones | ⏳ Backend de datos listo; UI y DDL en 0.4.0 |
+| Ajustes, paleta e i18n | ⏳ 0.5.0 |
 
 El plan por versiones está en el [roadmap](docs/sdd/10-roadmap.md).
 
@@ -213,8 +261,10 @@ cd ui && cargo fmt --check && cargo clippy --target wasm32-unknown-unknown -- -D
 
 **Arka DB** is a local, visual database manager written in Rust. The home screen shows every server and its
 databases; opening one reveals an ER graph of its tables. It connects to PostgreSQL, MySQL, MariaDB, SQLite, Redis
-and InfluxDB, with TLS and SSH tunnels, and offers an opt-in AI assistant that only sees your schema. Work in
-progress: there is no SQL editor yet and installers are unsigned.
+and InfluxDB, with TLS and SSH tunnels. It has a SQL editor with dialect highlighting, autocomplete, selection
+execution, streaming results, cancellation, per-statement status and a phase timeline; health/query inspection;
+rule-based optimization; dumps/restore; Redis keyspace and console; history/audit; and an opt-in AI assistant that can
+rewrite SQL with a diff. Data editing and DDL are the next wave; installers are unsigned.
 
 ## Licencia
 

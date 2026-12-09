@@ -6,7 +6,42 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
 > **En desarrollo.** `v0.1.0` se etiquetó pero no llegó a publicarse. El changelog registra la documentación, las
 > decisiones y el código que ya compila y pasa CI.
 
-## [Unreleased]
+## [0.3.0] - 2026-12-09
+
+Oleada **«Consultar»**: editor SQL real, resultados en streaming, seguridad de solo lectura, salud y optimizador,
+dumps, Redis e IA inline. La edición de datos/DDL y los ajustes completos quedan para 0.4/0.5.
+
+### Added
+- Editor SQL con resaltado por dialecto, selector de lenguaje, autocompletado, ejecución de la selección y línea de
+  tiempo por fases.
+- Ejecución por sentencias con estado en el editor (verde/rojo/omitida), bloqueo mientras corre, `continue_on_error`
+  y error identificando la sentencia.
+- Resultados con streaming, grid virtualizado, exportación CSV/JSON/NDJSON/SQL y portapapeles.
+- Salud y consultas del motor (`health.snapshot`, `health.queries`): conexiones, tamaño, actividad, locks, caché,
+  sparklines y SQL redactado.
+- Pestaña Optimizar con reglas locales, evidencia, severidad/confianza y SQL propuesto; sin ejecutar DDL.
+- Dumps y restauración: PG/MySQL con binarios oficiales sin secretos en argv, SQLite nativo, checksum y jobs.
+- Redis real: SCAN por cursor, inspector por tipo y consola con guardias.
+- Historial, consultas guardadas y auditoría en SQLite con retención y SQL redactado.
+- Caja de IA en el editor: reescritura con diff, explicación, avisos y deshacer; nunca ejecuta.
+- Catálogo visual de 25 motores (6 disponibles/beta y 19 planificados) con capacidades.
+- Entornos `development`/`test`/`staging`/`production` + etiqueta personalizada y modo solo lectura configurable.
+- Conexiones: editar, duplicar, borrar, grupos, favoritos y desbloqueo de sesión.
+
+### Security
+- La guardia de solo lectura ya no se salta con multi-sentencia, CTE ni `EXPLAIN ANALYZE`.
+- PostgreSQL/MySQL abren sesión de solo lectura real; editar target/entorno/TLS/SSH revoca el desbloqueo.
+- Confirmación destructiva con token HMAC ligado a conexión+SQL y nombre tipado en producción.
+- `cargo deny` bloqueante; serde_json y SQLite actualizados.
+
+### Performance
+- Pool/sesión reutilizable (PG con gate, MySQL Pool, SQLite) y mapa con introspección concurrente, timeout y caché TTL.
+- 10k filas: PG 171–292 ms, MySQL 104–208 ms; cancelación 157–310 ms; SQL de 1 MB correcto.
+
+### Fixed
+- MySQL selecciona la base de la conexión (`db_name`).
+- Layout del ERD, timeline plegable con grid visible, fit con ResizeObserver y mapa sin órbitas.
+- MySQL/MariaDB sin bloqueo al cerrar el pool; columnas duplicadas y FK en PostgreSQL/MySQL.
 
 ## [0.2.2] - 2026-12-08
 

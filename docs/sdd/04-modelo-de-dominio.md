@@ -69,9 +69,12 @@ pub enum EngineKind {
 - La huella se confirma TOFU y se guarda; si cambia, se bloquea y se avisa.
 
 ### `Environment` (VO)
-- `Dev | Staging | Prod`.
-- `Prod` implica `ReadOnlyPolicy::Locked` por defecto.
+- Valores por defecto: `Development | Test | Staging | Production`.
+- `label: Option<EnvironmentLabel>` (≤ 32, trim, sin controles) para etiquetas como «QA» o «Preproducción».
+- `Production` implica `ReadOnlyPolicy::Locked` por defecto; la etiqueta no cambia la semántica.
 - `badge_color()` semántico; nunca se usa como color de toda la tarjeta.
+- `read_only_override: Option<bool>` en el perfil permite marcar una conexión de desarrollo/test como solo lectura;
+  en producción no puede desbloquearse sin confirmación tipada y el desbloqueo de sesión.
 
 ### `ConnectionProfile` (agregado)
 ```rust
@@ -86,6 +89,7 @@ pub struct ConnectionProfile {
     group: Option<GroupId>,
     color: IdentityColor,
     read_only: ReadOnlyPolicy,
+    read_only_override: Option<bool>,
     pool: PoolSettings,
     version: u64,
 }
@@ -183,6 +187,42 @@ pub enum ServerStatus {
 - La disposición guardada no puede solapar nodos; lo nuevo se coloca en el primer hueco razonable.
 - La columna izquierda y el mapa comparten el mismo `ConnectionId` seleccionado.
 
+## health
+
+### `HealthSnapshot`
+- `connection`, `engine`, `captured_at`, `status`, `latency_ms`, `server_version`, `uptime_seconds`.
+- `connections: ConnectionStats`, `activity: QueryActivity`, `sizes: Vec<SizeStat>`, `locks: Vec<LockInfo>`,
+  `cache: Option<CacheStats>`, `unavailable: Vec<MetricGap>`.
+- Invariantes: lo que el motor/usuario no permite medir se declara en `unavailable`; nunca se inventa un valor.
+
+### `ConnectionStats`
+- `current`, `max`, `active`, `idle`, `idle_in_transaction`, `rejected`, `aborted`.
+
+### `QueryActivity`
+- `active`, `slow`, `transactions`, `commits`, `rollbacks`, `deadlocks`, `rows_read`, `rows_written`.
+
+### `SizeStat`
+- `scope: Database | Table | Index | Wal | Temp`, `name`, `bytes`, `growth_bytes?`.
+
+### `LockInfo`
+- `pid`, `user?`, `relation?`, `mode`, `granted`, `blocking_pid?`, `query_redacted?`, `wait_ms?`.
+
+### `CacheStats`
+- `hit_ratio`, `blocks_hit`, `blocks_read`.
+
+### `MetricGap`
+- `metric`, `reason` (`permission`, `unsupported`, `timeout`), `message`.
+
+### `QueryStat`
+- `fingerprint`, `sql_redacted`, `calls`, `total_ms`, `mean_ms`, `max_ms`, `rows`, `user?`, `database?`,
+  `first_seen?`, `last_seen?`, `source: Activity | Statements | SlowLog | LocalHistory`.
+- Invariantes: el SQL se guarda redactado; nunca se incluyen filas ni valores; `mean_ms` se deriva de `total_ms/calls`
+  si el motor no lo da.
+
+### `HealthHistory`
+- Ventana de 5 minutos: `latency: Vec<(Timestamp, u32)>`, `connections: Vec<(Timestamp, u32)>`,
+  `active_queries: Vec<(Timestamp, u32)>`.
+
 ## schema (ERD)
 
 ### `SchemaGraph` (agregado de lectura)
@@ -268,8 +308,17 @@ pub struct QuerySession {
 
 ### `QueryResult`
 - `columns: Vec<ColumnMeta>`, `batches: Vec<RowBatch>`, `messages`, `affected_rows?`, `duration_ms`,
-  `plan: Option<ExecutionPlan>`, `state`.
+  `plan: Option<ExecutionPlan>`, `phases: Vec<PhaseTiming>`, `state`.
 - `RowBatch { rows: Vec<Vec<CellValue>>, index }`.
+- `PhaseTiming { phase: Connect | Prepare | Send | Execute | FirstRow | Stream | Finish,
+  status: Pending | Running | Done | Skipped | Failed, duration_ms?, detail?, started_at }`.
+  El total es `duration_ms`; una fase no medida es `Skipped` con motivo, nunca `0`.
+- `SqlStatement` gana un `range: Range<usize>` (offsets sobre el texto enviado) y un servicio de dominio
+  `split_statements(text)` que respeta cadenas, comentarios, backticks y `$tag$`. No divide por `;` dentro de ellos.
+- `StatementExecution { index, range, state: Pending | Running | Ok | Error | Skipped | Cancelled,
+  duration_ms?, rows?, affected_rows?, error? }`; forma parte del `QueryResult` y del resumen.
+- Invariantes: una sentencia `Error` detiene las siguientes salvo `continue_on_error`; las omitidas nunca se ejecutan;
+  el rango siempre cae dentro del texto enviado.
 - `CellValue ∈ {Null, Bool, Int, Float, Decimal, Text, Bytes, Date, Time, Timestamp, Json, Array, Geo}`.
 - Los valores se serializan sin perder precisión (decimal como string, timestamp con zona).
 
@@ -307,6 +356,52 @@ pub struct QuerySession {
 ### Reglas
 - `SCAN` por cursor; nunca `KEYS *` en producción.
 - Las mutaciones respetan `ReadOnlyPolicy`; `FLUSHALL`/`FLUSHDB` exigen confirmación tipada.
+
+## backup
+
+### `DumpRequest` (VO)
+- `connection`, `scope: Database | Schema | Tables(Vec<QualifiedName>)`, `content: SchemaOnly | DataOnly | SchemaAndData`,
+  `format: Sql | PostgresCustom | SqliteFile`, `destination: PathBuf`.
+- Invariantes: ruta con forma válida y extensión coherente con el formato, nunca sobrescribir sin confirmación.
+  La comprobación de que el destino es escribible y la creación del temporal son responsabilidad del adaptador; el
+  dominio no toca el sistema de archivos.
+
+### `BackupJob` (agregado)
+- `id`, `request`, `state: Queued | Running | Cancelling | Done | Failed`, `artifact?`, `started_at`, `duration_ms`,
+  `bytes`, `checksum`, `error?`.
+- Invariantes: un job cancelado elimina el archivo temporal; `Done` exige checksum; nunca guarda credenciales.
+
+### `BackupArtifact`
+- `path`, `format`, `bytes`, `sha256`, `created_at`, `engine`, `database`, `schema_only`.
+
+### `RestorePlan`
+- `source`, `target`, `objects: Vec<RestoreObject>`, `risk: RiskLevel`, `destructive: bool`, `pre_backup?`.
+- `RestoreObject { qualified_name, kind, action: Create | Replace | Drop }`.
+- Invariantes: en producción exige confirmación tipada y copia previa por defecto; si el motor no permite transacción,
+  el plan lo declara y muestra los pasos.
+
+## advisor
+
+### `OptimizationReport`
+- `generated_at`, `window`, `sources: Vec<AdvisorSource>`, `unavailable: Vec<MetricGap>`,
+  `findings: Vec<OptimizationFinding>`, `summary`.
+- Invariantes: todo hallazgo cita evidencia; nunca se ejecuta DDL; el informe es inmutable una vez generado.
+
+### `OptimizationFinding`
+- `id`, `kind: MissingIndex | UnusedIndex | RepeatedQuery | SlowQuery | SelectStar | MissingPrimaryKey |
+  UnusedPredicate | StaleStats`, `severity: Info | Warning | Critical`, `confidence: Low | Medium | High`,
+  `table?`, `columns`, `evidence: Vec<EvidenceRef>`, `suggested_sql?`, `explanation`, `source`.
+- Invariantes: `suggested_sql` es una propuesta; en producción se marca destructivo si aplica.
+
+### `IndexCandidate`
+- `table`, `columns` (en orden), `reason`, `seq_scans`, `seq_tup_read`, `estimated_rows`, `existing_indexes`,
+  `proposed_sql`, `confidence`.
+
+### `QuerySample`
+- `fingerprint`, `sql_redacted`, `calls`, `mean_ms`, `max_ms`, `rows`, `first_seen`, `last_seen`, `source`.
+
+### `AdvisorSource`
+- `EngineStats | Schema | LocalHistory | ExplainPlan | Ai`.
 
 ## workspace
 

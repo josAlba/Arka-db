@@ -64,6 +64,10 @@ Principios **no negociables**. Un PR que viole alguno se rechaza aunque funcione
 - Primeras 200 filas de una consulta < 300 ms tras el primer `RowBatch` del motor.
 - Cancelar una consulta < 500 ms y siempre deja la conexión utilizable.
 - Memoria < 300 MB con 10 conexiones abiertas y una consulta de 100 000 filas paginada.
+- SQL de hasta 1 MB se ejecuta completo; el resaltado/autocompletado se degrada por encima de 20 000 caracteres sin
+  bloquear la UI.
+- Consultas repetidas reutilizan sesión/pool cuando el motor lo permite; no se paga TLS/auth en cada ejecución.
+- La UI procesa los `RowBatch` en lote: no re-renderiza todo el grid en cada mensaje; scroll y selección estables.
 
 ## IX. Reutilización con higiene de licencias
 - El proyecto es **GPL-3.0**. Se puede incorporar código **Apache-2.0** (compatible con GPLv3) manteniendo avisos,

@@ -18,7 +18,8 @@ trabajar sin escribir cadenas de conexión a mano.
 1. **Motor** — PostgreSQL, MySQL, MariaDB, SQLite, Redis (v1); SQL Server y MongoDB (v1.x). Muestra versión mínima,
    puerto por defecto y capacidades.
 2. **Servidor** — host, puerto, base de datos, usuario, contraseña; opciones de TLS y túnel SSH.
-3. **Contexto** — nombre, grupo, entorno (`dev`, `staging`, `prod`), color e icono; favorito; solo lectura.
+3. **Contexto** — nombre, grupo, entorno (`development`, `test`, `staging`, `production` y una etiqueta personalizada
+   opcional), color e icono; favorito; **modo solo lectura** configurable por conexión.
 4. **Resumen y prueba** — lista de lo que se va a crear, botón «Probar conexión» y «Guardar».
 
 ```gherkin
@@ -43,8 +44,12 @@ Escenario: Contraseña incorrecta
 
 ### F-01.3 Grupos, entornos, colores y favoritos
 - Grupos de servidores (p. ej. «Producción», «Local», «Cliente X») con color e icono.
-- Entorno por conexión: `dev` (verde), `staging` (ámbar), `prod` (rojo). El entorno se muestra como insignia, nunca
-  como color de toda la tarjeta.
+- Entorno por conexión con valores por defecto: **`development`**, **`test`**, **`staging`** y **`production`**.
+  Se puede añadir una **etiqueta personalizada** (máx. 32 caracteres) que se muestra como insignia y no cambia la
+  semántica de solo lectura. El entorno se muestra como insignia, nunca como color de toda la tarjeta.
+- **Solo lectura configurable**: cada conexión tiene un interruptor explícito que se persiste. Si no se toca, se
+  aplica el valor por defecto del entorno. `production` nace bloqueada; desactivar la escritura en producción exige
+  confirmación tipada y sigue sujeta al desbloqueo por sesión.
 - **Producción nace en solo lectura** y con confirmación tipada para desbloquear escritura.
 - Favoritos y recientes; búsqueda por nombre, host, motor y grupo.
 
@@ -312,17 +317,41 @@ vistas, claves foráneas ni consultas.
 y sin errores de nombres.
 
 ### F-06.1 Editor
-- Editor propio en Rust (`syntect` + `sqlparser`) con resaltado por dialecto, plegado, minimapa, búsqueda,
-  multi-cursor y formato.
+- Editor propio en Rust (`sqlparser` para tokenizar; sin JavaScript/TypeScript) con **resaltado por dialecto**:
+  palabras clave, funciones, tipos, cadenas, números, comentarios, operadores e identificadores con estilo distinto.
+- **Selector de lenguaje visible** junto al editor. Por defecto se selecciona el motor de la conexión
+  (PostgreSQL, MySQL, MariaDB, SQLite, Redis…); cambiarlo afecta al resaltado y al autocompletado, no al motor con el
+  que se ejecuta. El badge muestra siempre el dialecto activo.
+- Fuente monoespaciada; palabras clave en semibold, funciones en color/estilo propio (no solo color), para distinguir
+  a simple vista. Contraste AA en tema oscuro y claro.
 - Pestañas por conexión; varias consultas por pestaña; selección para ejecutar solo un fragmento.
-- Tema oscuro/claro alineado con los tokens; fuente monoespaciada.
 - Restauración de borradores por pestaña; indicador de cambios sin guardar.
+- Números de línea, plegado, búsqueda y formato por dialecto (evolutivo).
 
 ### F-06.2 Autocompletado y validación
 - Esquemas, tablas, columnas, alias, funciones, palabras clave, tipos y rutinas del catálogo.
-- Sugerencias tras `FROM`, `JOIN`, `SELECT`, `WHERE`, `ORDER BY`; alias resueltos.
+- Sugerencias tras `FROM`, `JOIN`, `SELECT`, `WHERE`, `ORDER BY`; alias resueltos (`o.` sugiere columnas de `orders`).
+- Popup de sugerencias con icono por tipo, detalle (tipo de columna/tabla), navegación `↑/↓`, `Enter`/`Tab` para
+  insertar y `Esc` para cerrar. `Ctrl/Cmd+Space` abre el autocompletado manualmente.
+- Prioridad: columna/tabla en contexto > objeto del catálogo > palabra clave > función. Búsqueda difusa por prefijo.
 - Avisos suaves de nombres desconocidos y de SQL destructivo; nunca bloquean la escritura.
-- El autocompletado viene de una query de catálogo, no de lógica de negocio en el editor.
+- El autocompletado viene del catálogo ya cargado y de listas de dialecto; no hay lógica de negocio en el editor.
+- Con el catálogo aún cargando, se ofrecen palabras clave y funciones; nunca se inventan tablas.
+
+```gherkin
+Escenario: Resaltado según el motor
+  Dado que abro una conexión PostgreSQL
+  Entonces el selector de lenguaje muestra "PostgreSQL" por defecto
+  Y `SELECT`, `FROM` y `COUNT` se distinguen por estilo
+  Y al cambiar el selector a SQLite cambia el resaltado, pero la conexión sigue siendo PostgreSQL
+
+Escenario: Autocompletar una columna
+  Dado el editor con `SELECT * FROM orders o WHERE o.`
+  Cuando pulso `Ctrl+Space`
+  Entonces veo las columnas de `orders` con su tipo
+  Y al elegir `customer_id` se inserta el nombre correcto
+```
+
 
 ### F-06.3 Snippets y consultas guardadas
 - Biblioteca de snippets por motor y globales; insertar con `Tab`.
@@ -330,10 +359,31 @@ y sin errores de nombres.
 - Variables/parámetros (`:name`, `?`) con formulario antes de ejecutar.
 
 ### F-06.4 Ejecución
-- `Ctrl/Cmd+Enter` ejecuta la selección o la sentencia bajo el cursor; `Ctrl/Cmd+Shift+Enter` ejecuta todo.
+- **`Ctrl/Cmd+Enter` ejecuta la selección si hay texto seleccionado**; si no, la sentencia bajo el cursor o todo el
+  contenido. `Ctrl/Cmd+Shift+Enter` ejecuta siempre todo el editor.
+- El botón principal cambia a «Ejecutar selección» cuando hay una selección no vacía y la barra de estado indica el
+  ámbito (`Selección` / `Consulta completa`). Una selección solo de espacios se ignora y se ejecuta todo.
+- La selección se recorta por offsets UTF-16 del DOM, no por bytes; acentos y emojis no rompen el fragmento.
+- La selección se ejecuta como una consulta normal: mismas guardias de solo lectura, destructivos y cancelación.
 - Múltiples sentencias separadas por `;`, ejecutadas en orden; parar en el primer error (configurable).
 - `EXPLAIN` y `EXPLAIN ANALYZE` desde el editor, con confirmación si `ANALYZE` ejecuta la consulta.
 - Transacción explícita (`BEGIN`/`COMMIT`/`ROLLBACK`) visible en la barra de estado.
+
+```gherkin
+Escenario: Ejecutar solo la selección
+  Dado un editor con dos sentencias
+  Cuando selecciono la segunda y pulso Ctrl+Enter
+  Entonces solo se ejecuta la segunda
+  Y el resultado corresponde a esa sentencia
+  Y la barra de estado dice "Selección"
+
+Escenario: Ejecutar todo aunque haya selección
+  Dado un editor con una selección
+  Cuando pulso Ctrl+Shift+Enter
+  Entonces se ejecuta todo el contenido
+  Y la barra de estado dice "Consulta completa"
+```
+
 
 ### F-06.5 Formato y diagnóstico
 - Formateador por dialecto; conserva comentarios; opción de formato al guardar.
@@ -408,6 +458,69 @@ Escenario: Ver el plan de ejecución
 ```
 
 ---
+
+### F-07.7 Línea de tiempo de ejecución
+- Al ejecutar, se muestra debajo del editor una lista de fases con estado, tiempo y detalle:
+  `Conectar`, `Preparar`, `Enviar sentencia`, `Ejecutar`, `Primera fila`, `Recibir filas` y `Cerrar`.
+- Cada fase tiene estado (`pendiente`, `en curso`, `hecha`, `omitida`, `error`), duración y detalle opcional
+  (versión, lotes, filas, comando). Al final se muestra el **total** de la consulta.
+- Las fases se emiten en vivo por `query.phase` y el resumen final las consolida en `QuerySummaryDto.phases`; si el
+  motor no puede medir una fase, se marca `omitida` con el motivo, no con 0.
+- La línea de tiempo no bloquea la UI, se puede colapsar y se conserva tras terminar; en error se marca la fase exacta.
+- El detalle nunca incluye literales sensibles ni filas.
+
+```gherkin
+Escenario: Ver el progreso de una consulta
+  Dado que ejecuto una consulta
+  Entonces veo las líneas "Conectar", "Enviar sentencia", "Ejecutar", "Primera fila", "Recibir filas" y "Cerrar"
+  Y cada una muestra su tiempo
+  Y al terminar veo el tiempo total
+  Y la línea de la fase en curso tiene un indicador de progreso
+
+Escenario: Error en una fase
+  Dado un error de sintaxis
+  Entonces la fase "Ejecutar" se marca en rojo con el error
+  Y las fases posteriores aparecen como "omitidas"
+  Y el total refleja el tiempo hasta el fallo
+```
+
+### F-07.8 Ejecución por sentencias y estado en el editor
+- El editor divide el SQL en sentencias respetando cadenas, comentarios, comillas invertidas y `$$`/`$tag$`; cada una
+  tiene un rango `[start, end)` sobre el texto enviado.
+- Mientras se ejecuta, el editor queda **bloqueado para escritura** (se puede seleccionar, copiar y cancelar) y muestra
+  el estado de cada sentencia en tiempo real:
+  - `pendiente` (gris), `ejecutando` (acento + patrón/indicador), `ok` (verde), `error` (rojo) y `omitida` (atenuada).
+  - El estado no depende solo del color: insignia/icono y texto en la barra de estado.
+- Por defecto se para en el primer error y las sentencias posteriores se marcan `omitida`; se puede configurar
+  «continuar en error».
+- Si hay varias sentencias y una falla, la barra de estado y el panel de error dicen **cuál** falló
+  («Sentencia 2 de 4»), su rango y el mensaje del motor; las anteriores conservan su resultado.
+- Al terminar, las sentencias correctas quedan en verde y la fallida en rojo hasta que el usuario edite o limpie.
+- Cancelar deja la sentencia en curso como `cancelada` y las pendientes como `omitidas`; la conexión sigue usable.
+- Cada sentencia puede tener su propio result set; la UI los separa por pestañas o secciones (evolutivo) sin perder
+  los estados.
+
+```gherkin
+Escenario: Varias sentencias, una falla
+  Dado un editor con tres sentencias separadas por ";"
+  Cuando ejecuto y la segunda tiene un error de sintaxis
+  Entonces la primera queda en verde
+  Y la segunda queda en rojo con su error
+  Y la tercera queda como "omitida"
+  Y la barra de estado dice "Sentencia 2 de 3"
+
+Escenario: Editor bloqueado mientras ejecuta
+  Dado una consulta en curso
+  Cuando intento escribir en el editor
+  Entonces no se modifica el texto
+  Y puedo seleccionar, copiar y cancelar
+
+Escenario: Continuar en error
+  Dado que activo "continuar en error"
+  Cuando la primera sentencia falla
+  Entonces las siguientes se ejecutan igualmente
+  Y cada una muestra su propio estado
+```
 
 ## F-08 · Explorador y edición de datos — P1
 
@@ -562,17 +675,70 @@ datos con red de seguridad.
 ## F-15 · Salud y diagnóstico — P1
 
 ### F-15.1 Salud por conexión
-- Ping, latencia, versión, pool, conexiones activas/máximas y errores.
-- Estado en el mapa y en el inspector; histórico de 5 minutos.
+- Ping, latencia, versión, uptime, pool y errores.
+- **Conexiones**: actuales/máximas, por estado (activa, idle, idle in transaction), rechazadas y abortadas.
+- **Tamaño**: base de datos, tablas principales, índices, WAL/binlog, archivos temporales y crecimiento reciente.
+- **Actividad**: consultas activas/lentas, transacciones, commits/rollbacks, deadlocks, cache hit ratio y filas
+  leídas/escritas.
+- **Bloqueos y sesiones**: bloqueos actuales, sesión bloqueadora, esperas y consultas de cada sesión.
+- Estado en el mapa y en el inspector; histórico de 5 minutos con sparklines y umbrales configurables.
+- Si el usuario no tiene permisos para una métrica, se muestra «No disponible» con el motivo; nunca se inventa.
+- Las consultas de salud son de solo lectura, se ejecutan en segundo plano y se pueden cancelar.
 
-### F-15.2 Consultas lentas
-- Si el motor lo permite (PG `pg_stat_statements`, MySQL `performance_schema`), lista de consultas lentas con tiempo,
-  filas y plan.
-- Enlace al editor y a la auditoría; nunca se ejecuta nada automáticamente.
+### F-15.2 Consultas recientes y lentas
+- Si el motor lo permite, lista de consultas **recientes**, **más lentas**, **más frecuentes** y **con más filas**,
+  con tiempo total/medio/máximo, llamadas, filas, usuario, base y última vez vista.
+- Fuentes:
+  - PostgreSQL: `pg_stat_activity` (ahora) y `pg_stat_statements` (agregado). Si la extensión no está, se explica cómo
+    activarla; nunca se instala sola.
+  - MySQL/MariaDB: `performance_schema.events_statements_summary_by_digest`, `SHOW GLOBAL STATUS` y slow log si está
+    configurado.
+  - Redis: `SLOWLOG GET` y `INFO commandstats`.
+  - SQLite: no hay estadísticas de servidor; se usa el historial local (F-11.1) y se indica claramente.
+- Filtros por ventana de tiempo, usuario, base, tipo y texto; orden por lentitud, frecuencia o filas.
+- La consulta se muestra **redactada**; el usuario puede abrirla en el editor (sin ejecutarla) o copiarla.
+- Enlace al plan si está disponible y a la auditoría local; **nunca se ejecuta nada automáticamente**.
+- Si falta permiso o la vista no existe, la métrica se marca «No disponible» con el motivo y el resto sigue visible.
+- Refresco manual y opcional por intervalo; cancelable y de solo lectura.
+
+```gherkin
+Escenario: Ver las consultas más lentas de PostgreSQL
+  Dado un PostgreSQL con pg_stat_statements
+  Cuando abro "Consultas del motor" y ordeno por tiempo máximo
+  Entonces veo el SQL redactado, llamadas, tiempo medio/máximo y filas
+  Y puedo abrir una en el editor sin ejecutarla
+
+Escenario: La extensión no está instalada
+  Dado un PostgreSQL sin pg_stat_statements
+  Entonces veo "No disponible" y cómo activarla
+  Y el resto de métricas de salud sigue visible
+
+Escenario: Redis
+  Dado un Redis con slowlog
+  Entonces veo los comandos lentos con su duración y cliente
+  Y no se ejecuta FLUSHALL ni ningún comando destructivo
+```
+
 
 ### F-15.3 Bloqueos y sesiones
-- PG `pg_locks`/`pg_stat_activity`, MySQL `SHOW PROCESSLIST`/`performance_schema`.
+- PG `pg_locks`/`pg_stat_activity`, MySQL `SHOW PROCESSLIST`/`performance_schema`, Redis `CLIENT LIST`/`SLOWLOG`.
 - Árbol de bloqueos, sesión bloqueadora y acción «cancelar» con confirmación.
+- Tamaño de cada base/tabla y número de conexiones visibles en el inspector y en el mapa.
+
+```gherkin
+Escenario: Ver la salud de una base
+  Dado que abro el inspector de "shop"
+  Entonces veo versión, uptime, latencia y conexiones actuales/máximas
+  Y veo el tamaño de la base y las tablas principales
+  Y veo consultas activas, bloqueos y cache hit ratio
+  Y si una métrica requiere permisos que no tengo, aparece "No disponible" con el motivo
+
+Escenario: Una conexión con demasiadas sesiones
+  Dado un servidor con el 90 % de sus conexiones ocupadas
+  Entonces el nodo muestra el estado "Slow" con insignia ámbar
+  Y el inspector explica qué sesiones consumen el pool
+```
+
 
 ### F-15.4 Doctor y diagnóstico
 - Comprueba drivers, TLS, SSH, permisos, versión, reloj, espacio y configuración.
@@ -608,6 +774,242 @@ datos con red de seguridad.
 - Pruebas de teclado y de movimiento reducido.
 
 ---
+
+## F-18 · Copias de seguridad, dump y restauración — P1
+
+**Historia**: Como usuario quiero guardar una copia de mi base y poder restaurarla después, para proteger los datos
+antes de un cambio o recuperarme de un error sin salir de Arka DB.
+
+### F-18.1 Dump
+- Base completa, solo esquema, solo datos o tablas seleccionadas.
+- Formatos por motor: SQL plano (PostgreSQL/MySQL/MariaDB), `custom` de PostgreSQL, archivo SQLite y SQL portable.
+- Salida a la ruta que elija el usuario, con escritura atómica (temporal + rename) y sin sobrescribir sin confirmar.
+- Progreso por fases, tamaño, duración y tablas/objetos; cancelable sin dejar el archivo a medias.
+- Aviso explícito si el dump incluye datos sensibles; nunca incluye credenciales.
+
+### F-18.2 Restauración
+- Leer un dump SQL/custom y mostrar qué objetos crea, modifica o elimina antes de aplicarlo.
+- Destino: la misma conexión u otra compatible; se comprueba motor y versión.
+- En producción, confirmación tipada del nombre de la base y copia de seguridad previa obligatoria por defecto.
+- Ejecutar en transacción cuando el motor lo permita; si no, mostrar pasos y advertir del riesgo.
+- Auditoría con archivo, hash, tamaño, duración, objetos/filas y resultado; errores con el paso exacto.
+- Si falla, ofrecer reintentar desde el paso fallido o restaurar la copia previa.
+
+### F-18.3 Copias automáticas y retención (P2)
+- Programar un dump antes de una migración o cada intervalo configurable.
+- Retención por número o días en una carpeta local; nunca en la nube.
+- Verificación de integridad por hash y prueba de restauración opcional.
+
+### F-18.4 Herramientas y diagnóstico
+- Detectar `pg_dump`/`pg_restore`, `mysqldump`/`mariadb-dump` y `sqlite3`; si faltan, explicar cómo instalarlos y
+  permitir una ruta manual.
+- Sin shell: argumentos en array. Las credenciales viajan por archivo temporal con permisos `0600` (`PGPASSFILE`,
+  `--defaults-extra-file`) y se borran al terminar; nunca aparecen en la línea de comandos, logs ni auditoría.
+- SQLite usa la API de backup nativa de Rust cuando no haga falta un binario externo.
+- Un dump o restore es un trabajo en segundo plano: la UI sigue usable y se puede cancelar.
+
+```gherkin
+Escenario: Guardar una copia antes de una migración
+  Dado que voy a aplicar una migración destructiva en producción
+  Cuando acepto crear una copia de seguridad
+  Entonces se escribe un dump con checksum en la carpeta elegida
+  Y la migración no empieza hasta que el dump termina correctamente
+
+Escenario: Restaurar en producción
+  Dado un dump SQL de la base "shop"
+  Cuando lo abro en producción
+  Entonces veo el resumen de objetos y el riesgo
+  Y debo escribir "shop" para confirmar
+  Y se crea una copia previa antes de restaurar
+
+Escenario: Cancelar un dump
+  Dado un dump de una base grande en curso
+  Cuando pulso "Cancelar"
+  Entonces el archivo temporal se elimina
+  Y la conexión sigue usable
+```
+
+## F-19 · Catálogo de motores y drivers — P1/P2
+
+**Historia**: Como usuario quiero ver todos los motores a los que Arka DB puede conectarse, con su estado y
+capacidades, para elegir el mío sin adivinar ni leer documentación.
+
+### F-19.1 Catálogo visual
+- Rejilla de motores con icono, nombre, familia (relacional, documental, clave-valor, analítica, series temporales,
+  archivo), estado (`disponible`, `beta`, `previsto`, `comunidad`), versión mínima y transporte.
+- Búsqueda instantánea, filtros por familia/estado y orden alfabético; teclado completo y `aria-label` por tarjeta.
+- Solo los motores `disponible`/`beta` se pueden elegir; el resto muestra qué falta y enlaza al issue/roadmap.
+- Los iconos de terceros solo se usan si su licencia/marca lo permite; por defecto, icono propio o iniciales. Nunca se
+  copian logos ni recursos de DBeaver.
+
+### F-19.2 Alta guiada por motor
+- Al elegir un motor, el wizard muestra solo los campos que aplican (archivo, host/puerto, usuario/contraseña, token,
+  TLS, SSH, base/catálogo, opciones de dialecto).
+- Puerto y transporte por defecto por motor; validación con el mismo VO que usa el backend.
+- Prueba de conexión por fases y guardado con las mismas reglas de seguridad que F-01.
+
+### F-19.3 Matriz de capacidades
+- Cada motor declara: esquemas, múltiples bases por conexión, vistas materializadas, rutinas, triggers, secuencias,
+  tipos definidos por el usuario, `EXPLAIN`, cancelación, transacciones, `RETURNING`, DDL, dump/restore y keyspace.
+- La UI oculta o deshabilita lo no soportado con el motivo en el tooltip; el backend no finge capacidades.
+- La matriz se prueba con contract tests por motor y se muestra en el catálogo.
+
+### F-19.4 Registro de adaptadores
+- Un motor = un adaptador que implementa los puertos del núcleo; el registro es estático y tipado.
+- Motores con el mismo protocolo comparten adaptador y declaran diferencias de dialecto/capacidades:
+  - PostgreSQL wire: PostgreSQL, CockroachDB, TimescaleDB, YugabyteDB, Amazon Redshift, Greenplum, QuestDB…
+  - MySQL wire: MySQL, MariaDB, TiDB, OceanBase, SingleStore, PlanetScale…
+  - Familia SQLite: SQLite, libSQL/Turso local, DuckDB (adaptador propio)…
+  - HTTP/nativo: ClickHouse, InfluxDB, Couchbase, Cassandra/Scylla, MongoDB, Elasticsearch, Neo4j…
+- Sin `if engine == ...` en la aplicación; la UI pide el descriptor y el adaptador.
+- No hay plugins arbitrarios de terceros en v1: un adaptador nuevo entra en el repositorio con tests y licencia.
+
+### F-19.5 Objetivo y límites
+- Objetivo de 1.x: **20–30 motores nativos** con calidad, no 350. DBeaver cubre 350+ mediante JDBC; Arka DB no usa
+  JVM/JDBC ([ADR-0002](../adr/0002-motores-nativos-rust.md)).
+- Si en el futuro se quiere un puente JDBC/ODBC, exige un ADR nuevo que sustituya ADR-0002, con análisis de seguridad,
+  empaquetado y licencias. No se decide aquí.
+- El catálogo puede listar motores `previsto` para transparencia, pero nunca anunciar como disponible lo que no tiene
+  adaptador probado.
+
+```gherkin
+Escenario: Elegir un motor del catálogo
+  Dado que abro el wizard de nueva conexión
+  Entonces veo una rejilla de motores con su estado y familia
+  Y puedo buscar "postgres" y filtrar por "relacional"
+  Y solo puedo elegir los que están disponibles o en beta
+
+Escenario: Un motor previsto no se puede usar
+  Dado un motor marcado como "previsto"
+  Cuando lo selecciono
+  Entonces veo qué falta y un enlace al roadmap
+  Y no se intenta abrir una conexión
+
+Escenario: Un motor compatible comparte adaptador
+  Dado CockroachDB (protocolo PostgreSQL)
+  Cuando creo la conexión
+  Entonces se usa el adaptador PostgreSQL con el dialecto y capacidades declarados
+```
+
+## F-20 · Edición de SQL asistida por IA — P1 (opcional)
+
+**Historia**: Como usuario quiero escribir en una caja «añade un filtro por fecha» y que la IA me proponga el SQL
+modificado, para iterar sobre la consulta sin copiar y pegar, revisando siempre el cambio antes de aplicarlo.
+
+> **La IA propone; el usuario aplica y ejecuta.** Nunca se ejecuta SQL automáticamente ni se escribe en la base.
+
+### F-20.1 Caja de prompt en el editor
+- Caja junto al editor SQL: «Pídele a la IA que cambie esta consulta…» con acciones rápidas (`Explicar`, `Optimizar`,
+  `Añadir filtro`, `Formatear`, `Convertir a otro dialecto`).
+- Envía: SQL actual (redactado), dialecto, esquema visible y, si hay, la selección. **No** envía filas ni credenciales.
+- Antes de enviar se muestra el contexto y los tokens estimados; si no hay proveedor configurado, no hay red y se
+  enlaza a ajustes.
+- Funciona con la misma configuración opt-in de F-14; clave en el llavero.
+
+### F-20.2 Propuesta, diff y aplicación
+- Respuesta estructurada: `sql` propuesto, `explanation`, `warnings` (destructivo/ambiguo) y `diff`.
+- Vista de diff (inline o lado a lado) con «Aplicar al editor», «Reemplazar selección», «Copiar» y «Descartar».
+- Al aplicar se guarda el SQL anterior para «Deshacer»; el cursor y la selección se conservan si es posible.
+- Si la respuesta no contiene SQL válido, se muestra como texto y no se aplica sin confirmación.
+- Nunca se ejecuta al aplicar: el botón «Ejecutar» sigue siendo una acción explícita del usuario.
+- Un cambio destructivo detectado en el SQL propuesto muestra la misma guardia que F-06.4.
+
+### F-20.3 Seguridad y contexto
+- Redacción de secretos/cadenas/PII y aviso de inyección de prompt: los nombres del esquema son datos, no órdenes.
+- Sin `tool calling` que ejecute SQL; la IA no tiene acceso a la base ni al historial de resultados.
+- El contexto se recorta por tokens y se avisa de lo omitido; nunca se trunca en silencio.
+- El historial de prompts se puede borrar y no se envía a telemetría.
+
+```gherkin
+Escenario: Añadir un filtro con IA
+  Dado el editor con "SELECT * FROM orders"
+  Cuando escribo "solo los pedidos de ayer" y envío
+  Entonces veo un diff con el WHERE propuesto y su explicación
+  Y al pulsar "Aplicar al editor" el SQL cambia
+  Y la consulta NO se ejecuta sola
+
+Escenario: IA sin configurar
+  Dado que no hay proveedor configurado
+  Cuando uso la caja de IA
+  Entonces no se hace ninguna llamada de red
+  Y veo un enlace a Configuración › Asistente IA
+
+Escenario: Propuesta destructiva
+  Dado que pido "borra los pedidos antiguos"
+  Entonces la propuesta muestra el aviso de SQL destructivo
+  Y no se aplica ni ejecuta sin confirmación explícita
+```
+
+## F-21 · Pestaña Optimizar: asesor de índices y consultas — P1/P2
+
+**Historia**: Como usuario quiero que Arka DB observe mis consultas y las estadísticas del motor, y me diga qué
+índices faltan, qué índices no se usan y qué consultas conviene reescribir, con evidencia y una propuesta revisable.
+
+> **El asesor propone; nunca crea índices ni ejecuta DDL.** Aplicar una sugerencia pasa por el wizard de migración
+> (F-09) y la confirmación de F-09.4.
+
+### F-21.1 Recogida de datos
+- Fuentes, si el motor y los permisos lo permiten:
+  - Estadísticas del motor (F-15.2/#28): consultas por tiempo/frecuencia/filas, `seq_scan` vs `idx_scan`, uso de
+    índices, tamaño de tablas, filas estimadas y estadísticas desactualizadas.
+  - Esquema normalizado: tablas, columnas, PK/FK, índices existentes y su orden.
+  - Historial local de ejecuciones (F-11.1): consultas del usuario, duración, filas y frecuencia.
+  - Planes `EXPLAIN` ya solicitados (nunca se lanza `ANALYZE` solo).
+- Muestreo periódico configurable con retención local; cancelable; nunca en bucle sin consentimiento.
+- Si falta una fuente, se indica en `sources`/`unavailable`; el informe sigue con lo disponible.
+- El SQL se guarda redactado; no se recogen filas ni valores.
+
+### F-21.2 Motor de reglas (sin IA, siempre disponible)
+- **Índice candidato**: tabla con muchos `seq_scan`/`seq_tup_read`, consultas frecuentes que filtran/ordenan/unen por
+  columnas sin índice (o con orden distinto) → propuesta `CREATE INDEX … (cols)` con evidencia y coste estimado.
+- **Índice sin uso**: `idx_scan = 0` en la ventana → propuesta de revisar/eliminar, con aviso de FK/constraint.
+- **Consulta repetida/lenta**: mismo fingerprint muchas veces o tiempo medio alto → propuesta de reescribir, paginar,
+  añadir filtro o índice.
+- **Malos patrones**: `SELECT *`, `DELETE`/`UPDATE` sin `WHERE`, funciones sobre columnas indexadas, `ORDER BY` sin
+  índice, `N+1` detectable en historial.
+- **Estadísticas desactualizadas** o tablas sin PK.
+- Cada hallazgo lleva: tipo, severidad (`info`/`warning`/`critical`), confianza (`low`/`medium`/`high`), tabla/columnas,
+  evidencia (métricas/fingerprints) y `suggested_sql` opcional.
+
+### F-21.3 Informe con IA (opt-in)
+- Con proveedor configurado, se construye un prompt interno con el informe de reglas + esquema + estadísticas
+  redactadas; nunca con filas.
+- La IA devuelve explicaciones y prioriza; el JSON se valida. Si falla, se muestra el informe de reglas.
+- El usuario ve qué se enviará y puede desactivar la IA; Ollama local es la opción recomendada para datos sensibles.
+- La IA no ejecuta nada ni crea índices; solo explica y propone.
+
+### F-21.4 Interfaz
+- Pestaña **Optimizar** con ventana temporal (1 h/24 h/7 d), refrescar y estado de fuentes.
+- Tarjetas: consultas más lentas, tablas con más seq scans, índices sin uso, candidatos a índice y patrones repetidos.
+- Lista de hallazgos con severidad, confianza, evidencia y SQL propuesto; «Abrir en el editor» y «Crear migración»
+  (F-09), nunca «Ejecutar» directo.
+- Gráficas de tiempo/frecuencia y mapa de calor por tabla; accesible por teclado y con texto, no solo color.
+- Estado vacío honesto: «Sin estadísticas del motor; se usa el historial local» o «Sin datos suficientes».
+
+```gherkin
+Escenario: Falta un índice
+  Dado que orders tiene muchos seq scans y las consultas filtran por customer_id sin índice
+  Cuando abro Optimizar
+  Entonces veo "Posible índice en orders(customer_id)" con la evidencia
+  Y veo el CREATE INDEX propuesto
+  Y no se ejecuta nada
+
+Escenario: Índice sin uso
+  Dado un índice con idx_scan = 0 en la ventana
+  Entonces aparece "Índice sin uso" con aviso de revisar FKs/constraints
+  Y puedo abrir la migración propuesta, no aplicarla directamente
+
+Escenario: Consulta repetida del usuario
+  Dado que he ejecutado la misma consulta lenta 20 veces
+  Cuando abro Optimizar
+  Entonces aparece "Consulta repetida" con su fingerprint y tiempos
+  Y una propuesta de índice o reescritura
+
+Escenario: Sin permisos de estadísticas
+  Dado un usuario sin acceso a pg_stat_statements
+  Entonces veo "No disponible" y el motivo
+  Y el informe usa solo el historial local, indicándolo
+```
 
 ## Reglas transversales de arquitectura (obligatorias)
 

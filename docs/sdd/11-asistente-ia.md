@@ -7,7 +7,7 @@
 - Hecho: OpenRouter, preguntas sobre el esquema y SQL propuesto, vista previa de lo que se envía, círculo de
   contexto (estimación de ~4 caracteres por token), redacción de credenciales y clave en el llavero.
 - Pendiente: streaming y botón «Detener», Anthropic, OpenAI y Ollama, planes de ejecución, historial persistente,
-  reintentos y «Abrir en el editor».
+  reintentos, «Abrir en el editor» y **edición inline del SQL con diff (F-20)**.
 
 ## Objetivo
 Ayudar a escribir, entender y optimizar SQL usando el contexto real del esquema, sin obligar a subir datos a la nube
@@ -32,6 +32,8 @@ ni atar al usuario a un proveedor.
 4. **Preguntas de esquema**: «¿dónde se guarda el pago?», «¿qué tablas tocan `customer_id`?».
 5. **Borrador de migración**: a partir de un diff, proponer `up`/`down` y advertir del riesgo.
 6. **Resumen de resultados**: describir un result set (sin enviar los datos si el usuario no lo permite).
+7. **Reescribir la consulta actual (F-20)**: una caja de prompt junto al editor pide un cambio («añade un filtro por
+   fecha») y devuelve una propuesta con diff; el usuario la aplica o la descarta. Nunca se ejecuta sola.
 
 ## Contexto
 ```rust
@@ -65,8 +67,37 @@ pub struct PromptContext {
 - Panel lateral `Ctrl/Cmd+I` con chat, contexto por chips (tabla, selección, consulta, plan), preview de tokens y
   botón «Detener».
 - Las respuestas con SQL se muestran en un bloque con «Copiar», «Abrir en el editor» y «Comparar con la actual».
-- Nunca se ejecuta al pulsar «Abrir en el editor»; el usuario ejecuta.
+- **Caja de IA en el editor (F-20)**: campo de prompt bajo el editor, acciones rápidas y vista de diff con
+  «Aplicar al editor», «Reemplazar selección», «Deshacer» y «Descartar».
+- Nunca se ejecuta al pulsar «Abrir en el editor» ni «Aplicar al editor»; el usuario ejecuta.
 - Errores claros: clave inválida, cuota, modelo inexistente, timeout.
+
+## Edición inline del SQL (F-20)
+
+```rust
+pub struct SqlRewriteRequest {
+    pub target: ContextTargetDto,
+    pub current_sql: String,
+    pub selection: Option<String>,
+    pub instruction: String,
+    pub dialect: String,
+}
+
+pub struct SqlRewriteSuggestion {
+    pub sql: String,
+    pub explanation: String,
+    pub warnings: Vec<String>,
+    pub destructive: bool,
+}
+```
+
+- El backend construye el prompt con el mismo `PromptBuilder` y la misma redacción que F-14; el SQL actual se envía
+  redactado y sin filas.
+- La respuesta se valida como SQL del dialecto (best-effort). Si falla, se muestra como texto y no se aplica sin
+  confirmación.
+- El diff se calcula en la UI sobre el SQL actual y la propuesta; aplicar guarda el estado anterior para deshacer.
+- Un `destructive: true` obliga a la confirmación tipada de F-06.4 antes de aplicar/ejecutar.
+- El usuario puede convertir la propuesta en una consulta guardada o descartarla.
 
 ## Streaming y cancelación
 - `dispatch_stream` con `Channel`; el usuario puede cancelar en cualquier momento.

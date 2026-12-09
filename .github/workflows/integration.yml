@@ -1,0 +1,107 @@
+name: Integration
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * *"
+  pull_request:
+    branches: [main, developer]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  engines-live:
+    name: engines-live (PostgreSQL, MySQL, MariaDB, Redis)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: arka
+          POSTGRES_PASSWORD: arka-secret
+          POSTGRES_DB: shop
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U arka -d shop"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: arka-root
+          MYSQL_DATABASE: shop
+          MYSQL_USER: arka
+          MYSQL_PASSWORD: arka-secret
+        ports:
+          - 53306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uarka -parka-secret"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+      mariadb:
+        image: mariadb:latest
+        env:
+          MARIADB_ROOT_PASSWORD: arka-root
+          MARIADB_DATABASE: shop
+          MARIADB_USER: arka
+          MARIADB_PASSWORD: arka-secret
+        ports:
+          - 53307:3306
+        options: >-
+          --health-cmd "mariadb-admin ping -h 127.0.0.1 -uarka -parka-secret"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 56379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Caché de Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Dependencias del sistema (Tauri/WebKitGTK)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+
+      - name: Redis con contraseña
+        run: |
+          docker exec "${{ job.services.redis.id }}" \
+            redis-cli CONFIG SET requirepass arka-secret
+
+      - name: Tests live (motores reales)
+        env:
+          ARKA_LIVE_POSTGRES: "55432"
+          ARKA_LIVE_MYSQL: "53306"
+          ARKA_LIVE_MARIADB: "53307"
+          ARKA_LIVE_REDIS: "56379"
+        run: |
+          cargo test -p arka-db-engines --test live -- --ignored --nocapture
+
+      - name: Contratos bloqueantes
+        run: |
+          cargo test -p arka-db-core --test architecture
+          cargo test -p arka-db-core --test cqrs
+          cargo test --workspace

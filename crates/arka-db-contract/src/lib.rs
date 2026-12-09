@@ -11,10 +11,19 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod advisor;
 pub mod assistant;
+pub mod backup;
 pub mod catalog;
 pub mod connection;
+pub mod data;
+pub mod driver;
+pub mod health;
+pub mod history;
 pub mod map;
+pub mod query;
+pub mod redis;
+pub mod schema;
 
 /// Versión del contrato IPC. Cambia cuando un mensaje o DTO rompe compatibilidad.
 pub const CONTRACT_VERSION: &str = "0.1.0";
@@ -38,7 +47,8 @@ impl MessageKind {
     }
 }
 
-/// Salidas admitidas para un comando: nada o el id de lo creado.
+/// Salidas admitidas para un comando: nada, el id de lo creado o el resultado declarado de una
+/// consola (la respuesta textual de un comando Redis, que no se puede obtener con una query).
 pub trait CommandOutput: Serialize + DeserializeOwned {}
 
 impl CommandOutput for () {}
@@ -75,7 +85,8 @@ pub trait Message: Serialize + DeserializeOwned + Send + 'static {
     type Output: Serialize + DeserializeOwned;
 }
 
-/// Marca un [`Message`] como comando: su salida solo puede ser `()` o [`MutationId`].
+/// Marca un [`Message`] como comando: su salida solo puede ser `()`, [`MutationId`] o un tipo que
+/// implemente [`CommandOutput`] explícitamente (la respuesta de una consola).
 pub trait CommandMessage: Message<Output: CommandOutput> {}
 
 /// Marca un [`Message`] como consulta: no muta y devuelve un DTO plano.

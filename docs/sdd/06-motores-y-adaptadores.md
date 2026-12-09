@@ -65,6 +65,26 @@ pub trait SchemaWriter: Send + Sync {
 pub trait KeyValueReader: Send + Sync {
     async fn scan(&self, session: &Session, query: &KeyScan) -> Result<KeyPage>;
 }
+
+#[async_trait]
+pub trait BackupRunner: Send + Sync {
+    async fn dump(&self, job: &BackupJob, ctx: &Ctx) -> Result<BackupArtifact>;
+}
+
+#[async_trait]
+pub trait RestoreRunner: Send + Sync {
+    async fn restore(&self, plan: &RestorePlan, ctx: &Ctx) -> Result<RestoreOutcome>;
+}
+
+#[async_trait]
+pub trait HealthReader: Send + Sync {
+    async fn snapshot(&self, session: &Session, ctx: &Ctx) -> Result<HealthSnapshot>;
+}
+
+#[async_trait]
+pub trait QueryStatsReader: Send + Sync {
+    async fn page(&self, session: &Session, filter: &QueryStatsFilter, ctx: &Ctx) -> Result<QueryStatPage>;
+}
 ```
 
 - `RowSink` recibe `RowBatch` y respeta backpressure; si la UI no consume, el driver pausa.
@@ -105,6 +125,9 @@ pub trait KeyValueReader: Send + Sync {
 - Backpressure: si el canal de la UI está lleno, el adaptador espera; no acumula memoria sin límite.
 - Límite de filas por sentencia (por defecto 10 000) y `fetch more` por cursor/offset seguro.
 - Varios result sets: el adaptador emite `ResultSetStarted`/`ResultSetFinished`.
+- **Fases**: cada adaptador emite `query.phase` al empezar/terminar `Connect`, `Prepare`, `Send`, `Execute`,
+  `FirstRow`, `Stream` y `Finish`, con `duration_ms` y detalle (versión, lotes, filas, comando). El handler añade el
+  total. Si el driver no permite medir una fase, se emite `Skipped` con el motivo.
 - Errores: se traducen a `DomainError` con `code` estable (`pg.auth_failed`, `mysql.unknown_table`,
   `sqlite.busy`, `redis.wrong_type`) y mensaje accionable.
 
@@ -121,6 +144,54 @@ pub trait KeyValueReader: Send + Sync {
 
 - Cancelar deja la sesión en `Idle` (o `Failed` si la transacción quedó rota) y la conexión sigue usable.
 - Si el driver no puede cancelar, se avisa y se ofrece cerrar la sesión.
+
+## Salud y diagnóstico
+
+| Motor | Conexiones/sesiones | Tamaño | Actividad | Bloqueos |
+|---|---|---|---|---|
+| PostgreSQL | `pg_stat_activity`, `pg_stat_database` | `pg_database_size`, `pg_total_relation_size`, `pg_stat_user_tables` | `pg_stat_database`, `pg_stat_statements` | `pg_locks` + `pg_blocking_pids` |
+| MySQL/MariaDB | `SHOW STATUS`, `information_schema.PROCESSLIST`, `performance_schema` | `information_schema.TABLES`, `INNODB_METRICS` | `SHOW GLOBAL STATUS`, `performance_schema` | `performance_schema.data_lock_waits` / `INNODB_LOCK_WAITS` |
+| SQLite | No hay sesiones remotas; conexiones locales | `PRAGMA page_count/page_size`, `dbstat` si está disponible | `PRAGMA` y tamaño del archivo | No aplica (bloqueo de archivo) |
+| Redis | `INFO clients`, `CLIENT LIST` | `INFO memory`, `DBSIZE` | `INFO stats`, `SLOWLOG` | No aplica (operaciones atómicas) |
+
+- Consultas fijas, de solo lectura, con timeout y cancelación; nunca `SELECT *` de tablas de usuario.
+- Si falta permiso (`pg_monitor`, `PROCESS`, etc.), la métrica va a `unavailable` con motivo; el resto se muestra.
+- El histórico de 5 minutos vive en memoria y no se envía a ningún servidor externo.
+- El mapa y el inspector consumen el mismo `HealthSnapshot`; no hay dos fuentes de verdad.
+- **Consultas del motor**: `pg_stat_activity` + `pg_stat_statements` (PG), `performance_schema` + slow log (MySQL),
+  `SLOWLOG`/`commandstats` (Redis); SQLite usa el historial local. Se pagina, se ordena en el servidor si es posible
+  y se redacta el SQL. Si la extensión/vista no existe, `unavailable` con instrucciones; nunca se instala sola.
+
+## Optimización (F-21)
+
+| Fuente | PostgreSQL | MySQL/MariaDB | SQLite | Redis |
+|---|---|---|---|---|
+| Consultas | `pg_stat_statements` | `performance_schema` / slow log | Historial local | `SLOWLOG`, `commandstats` |
+| Índices | `pg_stat_user_indexes` | `information_schema.STATISTICS` + `performance_schema` | `PRAGMA index_list/index_info` | — |
+| Tablas | `pg_stat_user_tables` | `information_schema.TABLES` | `dbstat` si existe | — |
+| Planes | `EXPLAIN` ya solicitado | `EXPLAIN` ya solicitado | `EXPLAIN QUERY PLAN` | — |
+
+- El adaptador solo **lee**; las reglas y el prompt viven en el núcleo (contexto `advisor`).
+- Nunca se lanza `EXPLAIN ANALYZE` ni se crea un índice automáticamente. La propuesta `CREATE INDEX` se abre en el
+  editor o en el wizard de migración (F-09).
+- El SQL y las muestras se redactan; no se guardan filas ni valores.
+- Si la fuente no existe o no hay permisos, `unavailable` con el motivo y cómo habilitarla.
+
+## Copias de seguridad y restauración
+
+| Motor | Dump | Restauración | Notas |
+|---|---|---|---|
+| PostgreSQL | `pg_dump --format=plain\|custom` | `psql` / `pg_restore` | Credenciales por `PGPASSFILE` temporal `0600`; nunca en argv |
+| MySQL/MariaDB | `mysqldump` / `mariadb-dump` | `mysql` / `mariadb` | Credenciales por `--defaults-extra-file` temporal `0600` |
+| SQLite | API de backup de `rusqlite`; SQL `.dump` si se pide | Copia atómica o SQL | Sin binario externo obligatorio |
+| Redis | `SCAN` + serialización de claves (P2) | `RESTORE`/comandos (P2) | Respetar TTL y tipos; nunca `KEYS *` |
+
+- Los binarios externos son **opcionales**: se detectan en el equipo del usuario y se puede configurar la ruta. No se
+  empaquetan ni se redistribuyen con Arka DB (evita licencias y tamaño).
+- Sin shell: `tokio::process::Command` con argumentos en array.
+- Escritura atómica: archivo temporal en el mismo directorio + `rename`; checksum SHA-256 al terminar.
+- Cancelación: matar el proceso hijo o interrumpir la copia, borrar el temporal y dejar la conexión usable.
+- La restauración se planifica antes de ejecutar (`RestorePlan`) y se audita con archivo, hash y resultado.
 
 ## Planes de ejecución
 

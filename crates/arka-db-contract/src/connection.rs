@@ -21,11 +21,17 @@ pub enum EngineKindDto {
 }
 
 /// Entorno operativo de una conexión.
+///
+/// Serializa los valores canónicos del SDD (`development`, `test`, `staging`, `production`) y
+/// acepta los alias heredados `dev` y `prod` para no romper payloads antiguos.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EnvironmentDto {
+    #[serde(rename = "development", alias = "dev")]
     Dev,
+    Test,
     Staging,
+    #[serde(rename = "production", alias = "prod")]
     Prod,
 }
 
@@ -51,12 +57,58 @@ pub struct ConnectionSummaryDto {
     pub name: String,
     pub engine: EngineKindDto,
     pub environment: EnvironmentDto,
+    #[serde(default)]
+    pub environment_label: Option<String>,
     pub read_only: bool,
     pub target: ConnectionTargetDto,
     #[serde(default)]
     pub color: Option<String>,
     #[serde(default)]
     pub icon: Option<String>,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub favorite: bool,
+}
+
+/// Vista segura de un túnel SSH: nunca incluye contraseñas ni frases de paso.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshSummaryDto {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    /// `agent`, `key` o `password`.
+    pub method: String,
+    #[serde(default)]
+    pub key_path: Option<String>,
+    /// `true` si el llavero guarda el secreto que exige este método.
+    pub has_secret: bool,
+}
+
+/// Detalle seguro de una conexión guardada. No contiene credenciales.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionDetailDto {
+    pub id: String,
+    pub name: String,
+    pub engine: EngineKindDto,
+    pub environment: EnvironmentDto,
+    #[serde(default)]
+    pub environment_label: Option<String>,
+    pub read_only: bool,
+    pub path: Option<String>,
+    pub host: Option<String>,
+    pub port: Option<u16>,
+    pub database: Option<String>,
+    pub username: Option<String>,
+    pub has_password: bool,
+    pub tls: TlsModeDto,
+    pub ssh: Option<SshSummaryDto>,
+    pub color: Option<String>,
+    pub icon: Option<String>,
+    pub group: Option<String>,
+    pub favorite: bool,
 }
 
 /// Crea una conexión SQLite a partir de un archivo local.
@@ -138,6 +190,12 @@ pub struct ConnectionDraft {
     pub name: String,
     pub engine: EngineKindDto,
     pub environment: EnvironmentDto,
+    /// Etiqueta personalizada (máx. 32 caracteres) mostrada como insignia.
+    #[serde(default)]
+    pub environment_label: Option<String>,
+    /// `None` hereda la política del entorno; `Some(true)` bloquea; `Some(false)` permite escritura.
+    #[serde(default)]
+    pub read_only: Option<bool>,
     pub path: String,
     pub host: String,
     pub port: u16,
@@ -148,6 +206,10 @@ pub struct ConnectionDraft {
     pub ssh: Option<SshTunnelDto>,
     pub color: Option<String>,
     pub icon: Option<String>,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub favorite: bool,
 }
 
 /// Crea una conexión de cualquier motor; los secretos van al llavero.
@@ -198,3 +260,169 @@ impl Message for TestConnection {
 }
 
 impl QueryMessage for TestConnection {}
+
+/// Lee el detalle seguro de una conexión guardada.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadConnection {
+    pub connection: String,
+}
+
+impl Message for ReadConnection {
+    const TYPE: &'static str = "connections.read";
+    const KIND: MessageKind = MessageKind::Query;
+    type Output = ConnectionDetailDto;
+}
+
+impl QueryMessage for ReadConnection {}
+
+/// Actualiza todos los datos editables de una conexión existente.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateConnection {
+    pub connection: String,
+    pub draft: ConnectionDraft,
+}
+
+impl Message for UpdateConnection {
+    const TYPE: &'static str = "connections.update";
+    const KIND: MessageKind = MessageKind::Command;
+    type Output = ();
+}
+
+impl CommandMessage for UpdateConnection {}
+
+/// Borra una conexión, sus secretos y su desbloqueo de sesión.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteConnection {
+    pub connection: String,
+}
+
+impl Message for DeleteConnection {
+    const TYPE: &'static str = "connections.delete";
+    const KIND: MessageKind = MessageKind::Command;
+    type Output = ();
+}
+
+impl CommandMessage for DeleteConnection {}
+
+/// Duplica una conexión con un nombre nuevo, copiando sus secretos.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateConnection {
+    pub connection: String,
+    pub name: String,
+}
+
+impl Message for DuplicateConnection {
+    const TYPE: &'static str = "connections.duplicate";
+    const KIND: MessageKind = MessageKind::Command;
+    type Output = MutationId;
+}
+
+impl CommandMessage for DuplicateConnection {}
+
+/// Marca o desmarca una conexión como favorita.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetFavorite {
+    pub connection: String,
+    pub favorite: bool,
+}
+
+impl Message for SetFavorite {
+    const TYPE: &'static str = "connections.set_favorite";
+    const KIND: MessageKind = MessageKind::Command;
+    type Output = ();
+}
+
+impl CommandMessage for SetFavorite {}
+
+/// Asigna o quita el grupo de una conexión.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetConnectionGroup {
+    pub connection: String,
+    pub group: Option<String>,
+}
+
+impl Message for SetConnectionGroup {
+    const TYPE: &'static str = "connections.set_group";
+    const KIND: MessageKind = MessageKind::Command;
+    type Output = ();
+}
+
+impl CommandMessage for SetConnectionGroup {}
+
+/// Desbloquea la escritura de una conexión de producción en esta sesión.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnlockConnection {
+    pub connection: String,
+    /// Debe coincidir exactamente con el nombre de la conexión.
+    pub confirmation: String,
+}
+
+impl Message for UnlockConnection {
+    const TYPE: &'static str = "connections.unlock";
+    const KIND: MessageKind = MessageKind::Command;
+    type Output = ();
+}
+
+impl CommandMessage for UnlockConnection {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f_01_3_environment_accepts_legacy_aliases_and_serializes_canonical_values() {
+        for (payload, expected) in [
+            ("\"dev\"", EnvironmentDto::Dev),
+            ("\"development\"", EnvironmentDto::Dev),
+            ("\"test\"", EnvironmentDto::Test),
+            ("\"staging\"", EnvironmentDto::Staging),
+            ("\"prod\"", EnvironmentDto::Prod),
+            ("\"production\"", EnvironmentDto::Prod),
+        ] {
+            let parsed: EnvironmentDto =
+                serde_json::from_str(payload).expect("payload de entorno válido");
+            assert_eq!(parsed, expected, "payload {payload}");
+        }
+
+        assert_eq!(
+            serde_json::to_string(&EnvironmentDto::Dev).expect("serializa"),
+            "\"development\""
+        );
+        assert_eq!(
+            serde_json::to_string(&EnvironmentDto::Prod).expect("serializa"),
+            "\"production\""
+        );
+    }
+
+    #[test]
+    fn f_01_3_draft_defaults_the_optional_environment_fields() {
+        let draft: ConnectionDraft = serde_json::from_str(
+            r#"{
+                "name": "Tienda",
+                "engine": "postgres",
+                "environment": "dev",
+                "path": "",
+                "host": "db.local",
+                "port": 5432,
+                "database": null,
+                "username": null,
+                "password": null,
+                "tls": "disable",
+                "ssh": null,
+                "color": null,
+                "icon": null
+            }"#,
+        )
+        .expect("borrador legado");
+
+        assert_eq!(draft.environment_label, None);
+        assert_eq!(draft.read_only, None);
+    }
+}

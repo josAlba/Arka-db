@@ -75,6 +75,9 @@ profundidad de herramientas (SQL, datos, DDL, planes, migraciones), pero sin su 
 | NFR-10 | Windows 10+, macOS 13+ y Linux x64 (AppImage y .deb) |
 | NFR-11 | Sin telemetría por defecto; sin red no solicitada |
 | NFR-12 | Actualización firmada y verificable a partir de 1.0 |
+| NFR-13 | SQL de hasta 1 MB se envía completo y se ejecuta; el resaltado se degrada por encima de 20 000 caracteres sin bloquear |
+| NFR-14 | 10 000 filas por sentencia por defecto; primer lote < 300 ms; la UI no re-renderiza todo el grid por cada batch |
+| NFR-15 | Consultas repetidas reutilizan sesión/pool cuando el motor lo permite; overhead de apertura < 50 ms en local |
 
 ## Identidad y marca
 - **Logo**: arca blanca con una base de datos naranja sobre fondo cálido (ámbar → naranja → rojo).

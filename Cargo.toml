@@ -9,21 +9,24 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.2"
+version = "0.3.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.89"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/josAlba/Arka-db"
 authors = ["Arka DB contributors"]
 
 [workspace.dependencies]
-arka-db-contract = { path = "crates/arka-db-contract", version = "0.2.2" }
-arka-db-core = { path = "crates/arka-db-core", version = "0.2.2" }
-arka-db-infra = { path = "crates/arka-db-infra", version = "0.2.2" }
-arka-db-engines = { path = "crates/arka-db-engines", version = "0.2.2" }
+arka-db-contract = { path = "crates/arka-db-contract", version = "0.3.0" }
+arka-db-core = { path = "crates/arka-db-core", version = "0.3.0" }
+arka-db-infra = { path = "crates/arka-db-infra", version = "0.3.0" }
+arka-db-engines = { path = "crates/arka-db-engines", version = "0.3.0" }
 
 async-trait = "0.1"
-rusqlite = { version = "0.37", features = ["bundled"] }
+getrandom = "0.3"
+hmac = "0.12"
+sha2 = "0.10"
+rusqlite = { version = "0.41", features = ["bundled"] }
 mysql_async = { version = "0.36", features = ["native-tls-tls"] }
 tokio-postgres = "0.7"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }

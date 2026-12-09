@@ -6,24 +6,25 @@ use arka_db_contract::map::ServerMapDto;
 
 use crate::catalog::application::CatalogReader;
 use crate::catalog::domain::{CatalogSnapshot, TableKind};
-use crate::connections::application::{ConnectionRepository, SecretStore};
+use crate::connections::application::{ConnectionReader, SecretReader};
+use crate::connections::domain::{ConnectionProfile, ConnectionSecrets};
 use crate::map::application::map_to_dto;
 use crate::map::domain::{DatabaseNode, DatabaseStatus, ServerMap, ServerNode, ServerStatus};
-use crate::shared::{AppResult, Clock, Ctx, Handler};
+use crate::shared::{AppResult, Clock, Ctx, DomainError, Handler};
 
 pub struct ServerMapHandler {
-    repository: Arc<dyn ConnectionRepository>,
+    repository: Arc<dyn ConnectionReader>,
     reader: Arc<dyn CatalogReader>,
     clock: Arc<dyn Clock>,
-    secrets: Arc<dyn SecretStore>,
+    secrets: Arc<dyn SecretReader>,
 }
 
 impl ServerMapHandler {
     pub fn new(
-        repository: Arc<dyn ConnectionRepository>,
+        repository: Arc<dyn ConnectionReader>,
         reader: Arc<dyn CatalogReader>,
         clock: Arc<dyn Clock>,
-        secrets: Arc<dyn SecretStore>,
+        secrets: Arc<dyn SecretReader>,
     ) -> Self {
         Self {
             repository,
@@ -43,20 +44,50 @@ impl Handler<arka_db_contract::map::ServerMapQuery> for ServerMapHandler {
     ) -> AppResult<ServerMapDto> {
         let profiles = self.repository.list()?;
         let generated_at = self.clock.now();
-        let mut servers = Vec::with_capacity(profiles.len());
+        let started_at = self.clock.now();
 
-        for profile in profiles {
-            let started_at = self.clock.now();
-            // Un llavero bloqueado se ve como error de ese servidor, no tumba el mapa.
-            let snapshot = match self.secrets.resolve(&profile) {
-                Ok(secrets) => self.reader.snapshot(&profile, &secrets).await,
-                Err(error) => Err(error),
-            };
-            match snapshot {
+        // Resolver secretos es barato y local; aun así se hace antes del lote para no mezclar
+        // errores de llavero con errores de red. Cada petición recuerda su índice original para
+        // reconstruir el mapa en el orden de la lista de conexiones.
+        let mut requests: Vec<(ConnectionProfile, ConnectionSecrets)> =
+            Vec::with_capacity(profiles.len());
+        let mut request_positions = Vec::with_capacity(profiles.len());
+        let mut secret_errors: Vec<Option<DomainError>> = vec![None; profiles.len()];
+        for (index, profile) in profiles.iter().enumerate() {
+            match self.secrets.resolve(profile) {
+                Ok(secrets) => {
+                    requests.push((profile.clone(), secrets));
+                    request_positions.push(index);
+                }
+                Err(error) => secret_errors[index] = Some(error),
+            }
+        }
+
+        // Un solo lote: el adaptador decide la concurrencia y el timeout. Los resultados vuelven
+        // en el orden de `requests`, no en el de finalización.
+        let snapshots = self.reader.snapshots(&requests).await;
+        let latency_ms = elapsed_ms(started_at, self.clock.now());
+
+        let mut outcomes: Vec<Option<AppResult<CatalogSnapshot>>> = vec![None; profiles.len()];
+        for (position, outcome) in request_positions.into_iter().zip(snapshots) {
+            outcomes[position] = Some(outcome);
+        }
+
+        let mut servers = Vec::with_capacity(profiles.len());
+        for (index, profile) in profiles.into_iter().enumerate() {
+            let outcome = outcomes[index].take().unwrap_or_else(|| {
+                Err(secret_errors[index].take().unwrap_or_else(|| {
+                    DomainError::new(
+                        "map.incomplete",
+                        "No se pudo resolver el estado de este servidor",
+                    )
+                }))
+            });
+
+            let node = match outcome {
                 Ok(snapshot) => {
-                    let latency_ms = elapsed_ms(started_at, self.clock.now());
                     let databases = databases_from_snapshot(&snapshot)?;
-                    let node = ServerNode::new(
+                    ServerNode::new(
                         profile.id().clone(),
                         profile.name().as_str(),
                         profile.engine(),
@@ -66,25 +97,21 @@ impl Handler<arka_db_contract::map::ServerMapQuery> for ServerMapHandler {
                         Some(latency_ms),
                         databases,
                         None,
-                    )?;
-                    servers.push(node);
+                    )?
                 }
-                Err(error) => {
-                    let latency_ms = elapsed_ms(started_at, self.clock.now());
-                    let node = ServerNode::new(
-                        profile.id().clone(),
-                        profile.name().as_str(),
-                        profile.engine(),
-                        profile.environment(),
-                        ServerStatus::Error,
-                        profile.read_only().is_locked(),
-                        Some(latency_ms),
-                        Vec::new(),
-                        Some(error.message().to_owned()),
-                    )?;
-                    servers.push(node);
-                }
-            }
+                Err(error) => ServerNode::new(
+                    profile.id().clone(),
+                    profile.name().as_str(),
+                    profile.engine(),
+                    profile.environment(),
+                    ServerStatus::Error,
+                    profile.read_only().is_locked(),
+                    Some(latency_ms),
+                    Vec::new(),
+                    Some(error.message().to_owned()),
+                )?,
+            };
+            servers.push(node);
         }
 
         let map = ServerMap::new(servers, generated_at)?;
@@ -124,11 +151,13 @@ fn databases_from_snapshot(snapshot: &CatalogSnapshot) -> AppResult<Vec<Database
 mod tests {
     use super::*;
     use crate::catalog::domain::{CatalogState, Column, Database, Schema, Table};
+    use crate::connections::application::ConnectionWriter;
     use crate::connections::domain::{
-        ConnectionId, ConnectionName, ConnectionProfile, Environment, SqlitePath,
+        ConnectionId, ConnectionName, ConnectionProfile, Environment, SecretKind, SqlitePath,
     };
     use crate::shared::{DomainError, Timestamp};
     use arka_db_contract::map::{ServerMapQuery, ServerStatusDto};
+    use std::collections::HashMap;
     use std::sync::Mutex;
 
     #[derive(Default)]
@@ -136,25 +165,13 @@ mod tests {
         profiles: Mutex<Vec<ConnectionProfile>>,
     }
 
-    impl ConnectionRepository for FakeRepository {
-        fn save(&self, profile: &ConnectionProfile) -> AppResult<()> {
-            self.profiles
-                .lock()
-                .map_err(|_| DomainError::new("test.lock", "lock"))?
-                .push(profile.clone());
-            Ok(())
-        }
-
+    impl ConnectionReader for FakeRepository {
         fn list(&self) -> AppResult<Vec<ConnectionProfile>> {
             Ok(self
                 .profiles
                 .lock()
                 .map_err(|_| DomainError::new("test.lock", "lock"))?
                 .clone())
-        }
-
-        fn update(&self, _profile: &ConnectionProfile) -> AppResult<()> {
-            Ok(())
         }
 
         fn find(&self, id: &ConnectionId) -> AppResult<Option<ConnectionProfile>> {
@@ -168,6 +185,28 @@ mod tests {
         }
     }
 
+    impl ConnectionWriter for FakeRepository {
+        fn save(&self, profile: &ConnectionProfile) -> AppResult<()> {
+            self.profiles
+                .lock()
+                .map_err(|_| DomainError::new("test.lock", "lock"))?
+                .push(profile.clone());
+            Ok(())
+        }
+
+        fn update(&self, _profile: &ConnectionProfile) -> AppResult<()> {
+            Ok(())
+        }
+
+        fn delete(&self, id: &ConnectionId) -> AppResult<()> {
+            self.profiles
+                .lock()
+                .map_err(|_| DomainError::new("test.lock", "lock"))?
+                .retain(|profile| profile.id() != id);
+            Ok(())
+        }
+    }
+
     struct FakeReader {
         result: Result<CatalogSnapshot, DomainError>,
     }
@@ -177,9 +216,89 @@ mod tests {
         async fn snapshot(
             &self,
             _profile: &ConnectionProfile,
-            _secrets: &crate::connections::domain::ConnectionSecrets,
+            _secrets: &ConnectionSecrets,
         ) -> AppResult<CatalogSnapshot> {
             self.result.clone()
+        }
+    }
+
+    /// Devuelve un resultado distinto por conexión y cuenta las llamadas al lote.
+    struct PerProfileReader {
+        results: HashMap<String, Result<CatalogSnapshot, DomainError>>,
+        batch_calls: Mutex<Vec<Vec<String>>>,
+    }
+
+    impl PerProfileReader {
+        fn new(results: HashMap<String, Result<CatalogSnapshot, DomainError>>) -> Self {
+            Self {
+                results,
+                batch_calls: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl CatalogReader for PerProfileReader {
+        async fn snapshot(
+            &self,
+            profile: &ConnectionProfile,
+            _secrets: &ConnectionSecrets,
+        ) -> AppResult<CatalogSnapshot> {
+            self.results
+                .get(profile.id().as_str())
+                .cloned()
+                .unwrap_or_else(|| {
+                    Err(DomainError::new(
+                        "test.unknown-profile",
+                        "Perfil sin resultado preparado",
+                    ))
+                })
+        }
+
+        async fn snapshots(
+            &self,
+            requests: &[(ConnectionProfile, ConnectionSecrets)],
+        ) -> Vec<AppResult<CatalogSnapshot>> {
+            let ids = requests
+                .iter()
+                .map(|(profile, _)| profile.id().as_str().to_owned())
+                .collect();
+            self.batch_calls.lock().expect("lock").push(ids);
+
+            // El contrato del puerto obliga a devolver en el orden de las peticiones.
+            requests
+                .iter()
+                .map(|(profile, _)| {
+                    self.results
+                        .get(profile.id().as_str())
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            Err(DomainError::new(
+                                "test.unknown-profile",
+                                "Perfil sin resultado preparado",
+                            ))
+                        })
+                })
+                .collect()
+        }
+    }
+
+    /// Llavero que falla siempre, para comprobar que un error de secreto no tumba el mapa.
+    struct BrokenSecrets;
+
+    impl SecretReader for BrokenSecrets {
+        fn get(&self, _id: &ConnectionId, _kind: SecretKind) -> AppResult<Option<String>> {
+            Err(DomainError::new(
+                "connections.keyring-locked",
+                "El llavero está bloqueado",
+            ))
+        }
+
+        fn resolve(&self, _profile: &ConnectionProfile) -> AppResult<ConnectionSecrets> {
+            Err(DomainError::new(
+                "connections.keyring-locked",
+                "El llavero está bloqueado",
+            ))
         }
     }
 
@@ -269,6 +388,83 @@ mod tests {
         assert_eq!(
             map.servers[0].last_error.as_deref(),
             Some("No se pudo abrir")
+        );
+    }
+
+    #[test]
+    fn f_03_7_map_keeps_profile_order_and_per_server_errors_in_one_batch() {
+        let repository = Arc::new(FakeRepository::default());
+        let uno = profile("Uno");
+        let dos = profile("Dos");
+        let tres = profile("Tres");
+        repository.save(&uno).expect("save");
+        repository.save(&dos).expect("save");
+        repository.save(&tres).expect("save");
+
+        let mut results = HashMap::new();
+        results.insert(uno.id().as_str().to_owned(), Ok(snapshot(&uno)));
+        results.insert(
+            dos.id().as_str().to_owned(),
+            Err(DomainError::new(
+                "postgres.auth_failed",
+                "Credenciales inválidas",
+            )),
+        );
+        results.insert(tres.id().as_str().to_owned(), Ok(snapshot(&tres)));
+        let reader = Arc::new(PerProfileReader::new(results));
+
+        let handler = ServerMapHandler::new(
+            repository,
+            reader.clone(),
+            Arc::new(FixedClock),
+            Arc::new(crate::connections::application::fakes::FakeSecrets::default()),
+        );
+
+        let map = pollster::block_on(handler.handle(ServerMapQuery, &Ctx::new())).expect("mapa");
+
+        assert_eq!(map.servers.len(), 3);
+        assert_eq!(
+            map.servers
+                .iter()
+                .map(|server| server.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Uno", "Dos", "Tres"],
+            "el mapa respeta el orden de las conexiones, no el de finalización"
+        );
+        assert_eq!(map.servers[0].status, ServerStatusDto::Online);
+        assert_eq!(map.servers[1].status, ServerStatusDto::Error);
+        assert_eq!(
+            map.servers[1].last_error.as_deref(),
+            Some("Credenciales inválidas")
+        );
+        assert_eq!(map.servers[2].status, ServerStatusDto::Online);
+
+        let batches = reader.batch_calls.lock().expect("lock");
+        assert_eq!(batches.len(), 1, "se usa un único lote para todo el mapa");
+        assert_eq!(batches[0], vec!["conn-Uno", "conn-Dos", "conn-Tres"]);
+    }
+
+    #[test]
+    fn f_03_4_map_turns_a_secret_error_into_a_server_error() {
+        let repository = Arc::new(FakeRepository::default());
+        repository.save(&profile("Bloqueada")).expect("save");
+        let reader = Arc::new(FakeReader {
+            result: Ok(snapshot(&profile("Bloqueada"))),
+        });
+        let handler = ServerMapHandler::new(
+            repository,
+            reader,
+            Arc::new(FixedClock),
+            Arc::new(BrokenSecrets),
+        );
+
+        let map = pollster::block_on(handler.handle(ServerMapQuery, &Ctx::new())).expect("mapa");
+
+        assert_eq!(map.servers.len(), 1);
+        assert_eq!(map.servers[0].status, ServerStatusDto::Error);
+        assert_eq!(
+            map.servers[0].last_error.as_deref(),
+            Some("El llavero está bloqueado")
         );
     }
 }

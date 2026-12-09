@@ -4,8 +4,13 @@ use leptos::prelude::*;
 
 use super::constellation::Constellation;
 use crate::brand;
+use crate::features::advisor::OptimizeDialog;
 use crate::features::assistant::AssistantPanel;
+use crate::features::backup::BackupDialog;
+use crate::features::health::HealthDialog;
+use crate::features::history::HistoryDialog;
 use crate::features::map::{Dialog, Workspace};
+use crate::features::query::QueryPanel;
 use crate::features::schema::SchemaView;
 use crate::features::settings::{SettingsDialog, Shell};
 use crate::features::topbar::TopBar;
@@ -89,7 +94,7 @@ pub fn MapScreen() -> impl IntoView {
 
             <div class="main-column">
             <TopBar />
-            <div class="main-row">
+            <div class="main-row" class:main-row--query=move || is_open.get()>
             <main class="stage arka-canvas" style=origin>
                 <div
                     class="stage__layer stage__map"
@@ -121,13 +126,57 @@ pub fn MapScreen() -> impl IntoView {
                     <p class="stage__error" role="alert">{message}</p>
                 })}
             </main>
+            <Show when=move || is_open.get()>
+                <QueryPanel />
+            </Show>
             <AssistantPanel />
             </div>
             </div>
             <Show when=move || settings_open.get()>
                 <SettingsDialog />
             </Show>
-            {move || workspace.dialog.get().map(|dialog| view! { <ConnectionDialog dialog=dialog /> })}
+            <Show when=move || workspace.health_open.get()>
+                <HealthDialog />
+            </Show>
+            <Show when=move || workspace.history_open.get()>
+                <HistoryDialog />
+            </Show>
+            <Show when=move || workspace.optimize_open.get()>
+                <OptimizeDialog />
+            </Show>
+            {move || workspace.dialog.get().map(|dialog| match dialog {
+                Dialog::Backup(connection) => {
+                    let summary = workspace
+                        .targets
+                        .with_untracked(|targets| targets.get(&connection).cloned());
+                    let resolved = summary
+                        .map(|summary| (summary.name, summary.engine, summary.read_only))
+                        .or_else(|| {
+                            workspace.map.with_untracked(|map| {
+                                map.as_ref()?
+                                    .servers
+                                    .iter()
+                                    .find(|server| server.id == connection)
+                                    .map(|server| {
+                                        (server.name.clone(), server.engine, server.read_only)
+                                    })
+                            })
+                        });
+                    match resolved {
+                        Some((name, engine, read_only)) => view! {
+                            <BackupDialog
+                                connection=connection
+                                name=name
+                                engine=engine
+                                read_only=read_only
+                            />
+                        }
+                        .into_any(),
+                        None => ().into_any(),
+                    }
+                }
+                dialog => view! { <ConnectionDialog dialog=dialog /> }.into_any(),
+            })}
         </div>
     }
 }

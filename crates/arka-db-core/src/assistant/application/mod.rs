@@ -5,9 +5,10 @@ mod ports;
 
 pub use handlers::{
     AskAssistantHandler, ForgetApiKeyHandler, GetSettingsHandler, ListModelsHandler,
-    PreviewContextHandler, SaveAiSettingsHandler, SaveProfileHandler, SchemaSource,
+    PreviewContextHandler, RewriteSqlHandler, SaveAiSettingsHandler, SaveProfileHandler,
+    SchemaSource,
 };
 pub use ports::{
-    AiModel, AiProvider, ApiKeyStore, ChatRole, Completion, CompletionRequest, PromptMessage,
-    SettingsRepository,
+    AiModel, AiProvider, ApiKeyReader, ApiKeyStore, ApiKeyWriter, ChatRole, Completion,
+    CompletionRequest, PromptMessage, SettingsReader, SettingsRepository, SettingsWriter,
 };
