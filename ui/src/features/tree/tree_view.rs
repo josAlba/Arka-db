@@ -10,6 +10,7 @@ use crate::features::backup::supports_backup;
 use crate::features::icons::ConnectionIcon;
 use crate::features::map::{Dialog, Workspace};
 use crate::features::tree::model::{self, Row, RowKind};
+use crate::i18n::{t, tf};
 use crate::ipc;
 
 fn icon(kind: &RowKind) -> &'static str {
@@ -76,7 +77,8 @@ fn connection_actions(
         move |_| {
             let (id, name) = (id.clone(), name.clone());
             wasm_bindgen_futures::spawn_local(async move {
-                match ipc::duplicate_connection(id, format!("Copia de {name}")).await {
+                let copy_name = tf("sidebar.duplicate_name", &[("name", &name)]);
+                match ipc::duplicate_connection(id, copy_name).await {
                     Ok(_) => workspace.refresh(),
                     Err(error) => workspace.error.set(Some(error.message().to_owned())),
                 }
@@ -89,9 +91,7 @@ fn connection_actions(
         move |_| {
             let confirmed = web_sys::window().is_some_and(|window| {
                 window
-                    .confirm_with_message(&format!(
-                        "¿Borrar «{name}»? Se eliminarán sus credenciales y su desbloqueo de sesión. Esta acción no se puede deshacer."
-                    ))
+                    .confirm_with_message(&tf("sidebar.delete_confirm", &[("name", &name)]))
                     .unwrap_or(false)
             });
             if !confirmed {
@@ -124,10 +124,19 @@ fn connection_actions(
         }
     };
 
-    let favorite_label = if favorite {
-        "Quitar de favoritos"
-    } else {
-        "Marcar como favorito"
+    let favorite_aria = move || {
+        if favorite {
+            t("sidebar.favorite_remove")
+        } else {
+            t("sidebar.favorite_add")
+        }
+    };
+    let favorite_title = move || {
+        if favorite {
+            t("sidebar.favorite_remove")
+        } else {
+            t("sidebar.favorite_add")
+        }
     };
 
     view! {
@@ -137,8 +146,8 @@ fn connection_actions(
                 class="tree-row__action tree-row__star"
                 class:tree-row__action--on=favorite
                 aria-pressed=favorite.to_string()
-                aria-label=favorite_label
-                title=favorite_label
+                aria-label=favorite_aria
+                title=favorite_title
                 on:click=toggle
             >
                 {if favorite { "★" } else { "☆" }}
@@ -146,8 +155,8 @@ fn connection_actions(
             <button
                 type="button"
                 class="tree-row__action"
-                aria-label="Editar conexión"
-                title="Editar conexión"
+                aria-label=move || t("sidebar.edit")
+                title=move || t("sidebar.edit")
                 on:click=edit
             >
                 "✎"
@@ -155,8 +164,8 @@ fn connection_actions(
             <button
                 type="button"
                 class="tree-row__action"
-                aria-label="Duplicar conexión"
-                title="Duplicar conexión"
+                aria-label=move || t("sidebar.duplicate")
+                title=move || t("sidebar.duplicate")
                 on:click=duplicate
             >
                 "⧉"
@@ -165,8 +174,8 @@ fn connection_actions(
                 <button
                     type="button"
                     class="tree-row__action"
-                    aria-label="Copias de seguridad"
-                    title="Copias de seguridad"
+                    aria-label=move || t("sidebar.backup")
+                    title=move || t("sidebar.backup")
                     on:click=copies
                 >
                     <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
@@ -184,8 +193,8 @@ fn connection_actions(
             <button
                 type="button"
                 class="tree-row__action tree-row__action--danger"
-                aria-label="Borrar conexión"
-                title="Borrar conexión"
+                aria-label=move || t("sidebar.delete")
+                title=move || t("sidebar.delete")
                 on:click=delete
             >
                 "✕"
@@ -254,7 +263,7 @@ fn row_view(workspace: Workspace, row: Row) -> impl IntoView {
                 class:tree-row__chevron--open=row.expanded
                 class:tree-row__chevron--none=!row.expandable
                 tabindex="-1"
-                aria-label="Expandir o contraer"
+                aria-label=move || t("sidebar.expand")
                 on:click=move |_| toggle(workspace, &chevron_key, &chevron_kind)
             >
                 "›"
@@ -272,7 +281,9 @@ fn row_view(workspace: Workspace, row: Row) -> impl IntoView {
                 }}
                 <span class="tree-row__label">{row.label}</span>
                 {row.read_only.then(|| view! {
-                    <span class="tree-row__lock" title="Solo lectura">"🔒 Solo lectura"</span>
+                    <span class="tree-row__lock" title=move || t("sidebar.read_only")>
+                        "🔒 " {move || t("sidebar.read_only")}
+                    </span>
                 })}
                 <span class="tree-row__detail">{row.detail}</span>
                 {row.size.map(|size| view! { <span class="tree-row__size">{size}</span> })}
@@ -328,23 +339,23 @@ pub fn TreeView() -> impl IntoView {
 
     view! {
         <div class="column-search">
-            <label class="arka-sr-only" for="tree-filter">"Filtrar conexiones y tablas"</label>
+            <label class="arka-sr-only" for="tree-filter">{move || t("sidebar.filter_label")}</label>
             <input
                 id="tree-filter"
                 class="field"
                 type="search"
                 prop:value=move || filter.get()
                 on:input=move |event| filter.set(event_target_value(&event))
-                placeholder="Filtrar conexiones y tablas"
+                placeholder=move || t("sidebar.filter_placeholder")
                 autocomplete="off"
             />
         </div>
-        <div class="column-scroll tree" role="tree" aria-label="Conexiones" node_ref=scroller>
+        <div class="column-scroll tree" role="tree" aria-label=move || t("sidebar.connections") node_ref=scroller>
             {move || {
                 rows.with(Vec::is_empty).then(|| view! {
                     <div class="column-empty">
-                        <p class="column-empty__title">"Nada que mostrar"</p>
-                        <p class="column-empty__text">"Crea una conexión para verla aquí."</p>
+                        <p class="column-empty__title">{t("sidebar.empty_title")}</p>
+                        <p class="column-empty__text">{t("sidebar.empty_text")}</p>
                     </div>
                 })
             }}

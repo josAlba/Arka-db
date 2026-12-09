@@ -81,10 +81,200 @@ impl AiSettings {
     }
 }
 
+/// Tema visual elegido. El color de identidad no depende de él.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+impl Theme {
+    pub fn new(value: &str) -> AppResult<Self> {
+        match value {
+            "dark" => Ok(Self::Dark),
+            "light" => Ok(Self::Light),
+            "system" => Ok(Self::System),
+            _ => Err(DomainError::new(
+                "settings.invalid-theme",
+                "El tema debe ser dark, light o system",
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::Light => "light",
+            Self::System => "system",
+        }
+    }
+}
+
+/// Densidad de la interfaz: más aire o más datos por pantalla.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Density {
+    #[default]
+    Comfortable,
+    Compact,
+}
+
+impl Density {
+    pub fn new(value: &str) -> AppResult<Self> {
+        match value {
+            "comfortable" => Ok(Self::Comfortable),
+            "compact" => Ok(Self::Compact),
+            _ => Err(DomainError::new(
+                "settings.invalid-density",
+                "La densidad debe ser comfortable o compact",
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Comfortable => "comfortable",
+            Self::Compact => "compact",
+        }
+    }
+}
+
+/// Idioma de la interfaz. v1 admite español e inglés.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Language {
+    #[default]
+    Spanish,
+    English,
+}
+
+impl Language {
+    pub fn new(value: &str) -> AppResult<Self> {
+        match value {
+            "es" => Ok(Self::Spanish),
+            "en" => Ok(Self::English),
+            _ => Err(DomainError::new(
+                "settings.invalid-language",
+                "El idioma debe ser es o en",
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Spanish => "es",
+            Self::English => "en",
+        }
+    }
+}
+
+const DEFAULT_EDITOR_FONT_SIZE: u32 = 13;
+const DEFAULT_ROW_LIMIT: u32 = 10_000;
+const MIN_EDITOR_FONT_SIZE: u32 = 12;
+const MAX_EDITOR_FONT_SIZE: u32 = 24;
+const MIN_ROW_LIMIT: u32 = 100;
+const MAX_ROW_LIMIT: u32 = 100_000;
+const MAX_STATEMENT_TIMEOUT_MS: u32 = 3_600_000;
+
+/// Preferencias de apariencia y del editor. No guardan secretos.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Preferences {
+    theme: Theme,
+    reduce_motion: bool,
+    density: Density,
+    language: Language,
+    editor_font_size: u32,
+    row_limit: u32,
+    statement_timeout_ms: u32,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            theme: Theme::Dark,
+            reduce_motion: false,
+            density: Density::Comfortable,
+            language: Language::Spanish,
+            editor_font_size: DEFAULT_EDITOR_FONT_SIZE,
+            row_limit: DEFAULT_ROW_LIMIT,
+            statement_timeout_ms: 0,
+        }
+    }
+}
+
+impl Preferences {
+    pub fn new(
+        theme: &str,
+        reduce_motion: bool,
+        density: &str,
+        language: &str,
+        editor_font_size: u32,
+        row_limit: u32,
+        statement_timeout_ms: u32,
+    ) -> AppResult<Self> {
+        if !(MIN_EDITOR_FONT_SIZE..=MAX_EDITOR_FONT_SIZE).contains(&editor_font_size) {
+            return Err(DomainError::new(
+                "settings.invalid-font",
+                "El tamaño de fuente debe estar entre 12 y 24",
+            ));
+        }
+        if !(MIN_ROW_LIMIT..=MAX_ROW_LIMIT).contains(&row_limit) {
+            return Err(DomainError::new(
+                "settings.invalid-row-limit",
+                "El límite de filas debe estar entre 100 y 100000",
+            ));
+        }
+        if statement_timeout_ms > MAX_STATEMENT_TIMEOUT_MS {
+            return Err(DomainError::new(
+                "settings.invalid-timeout",
+                "El tiempo máximo de ejecución no puede superar una hora",
+            ));
+        }
+        Ok(Self {
+            theme: Theme::new(theme)?,
+            reduce_motion,
+            density: Density::new(density)?,
+            language: Language::new(language)?,
+            editor_font_size,
+            row_limit,
+            statement_timeout_ms,
+        })
+    }
+
+    pub fn theme(&self) -> Theme {
+        self.theme
+    }
+
+    pub fn reduce_motion(&self) -> bool {
+        self.reduce_motion
+    }
+
+    pub fn density(&self) -> Density {
+        self.density
+    }
+
+    pub fn language(&self) -> Language {
+        self.language
+    }
+
+    pub fn editor_font_size(&self) -> u32 {
+        self.editor_font_size
+    }
+
+    pub fn row_limit(&self) -> u32 {
+        self.row_limit
+    }
+
+    pub fn statement_timeout_ms(&self) -> u32 {
+        self.statement_timeout_ms
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
     pub profile: UserProfile,
     pub ai: AiSettings,
+    pub preferences: Preferences,
 }
 
 #[cfg(test)]
@@ -124,5 +314,82 @@ mod tests {
         assert_eq!(chosen.context_length(), Some(128_000));
         let error = AiSettings::new(Some("dos palabras"), None).expect_err("espacios");
         assert_eq!(error.code(), "assistant.invalid-model");
+    }
+
+    #[test]
+    fn f_13_preferences_default_to_the_comfortable_dark_experience() {
+        let preferences = Preferences::default();
+        assert_eq!(preferences.theme(), Theme::Dark);
+        assert!(!preferences.reduce_motion());
+        assert_eq!(preferences.density(), Density::Comfortable);
+        assert_eq!(preferences.language(), Language::Spanish);
+        assert_eq!(preferences.editor_font_size(), 13);
+        assert_eq!(preferences.row_limit(), 10_000);
+        assert_eq!(preferences.statement_timeout_ms(), 0);
+    }
+
+    #[test]
+    fn f_13_preferences_accept_the_supported_values() {
+        let preferences =
+            Preferences::new("light", true, "compact", "en", 18, 500, 30_000).expect("válidas");
+        assert_eq!(preferences.theme(), Theme::Light);
+        assert!(preferences.reduce_motion());
+        assert_eq!(preferences.density(), Density::Compact);
+        assert_eq!(preferences.language(), Language::English);
+        assert_eq!(preferences.editor_font_size(), 18);
+        assert_eq!(preferences.row_limit(), 500);
+        assert_eq!(preferences.statement_timeout_ms(), 30_000);
+
+        let system =
+            Preferences::new("system", false, "comfortable", "es", 12, 100, 0).expect("válidas");
+        assert_eq!(system.theme(), Theme::System);
+        let largest =
+            Preferences::new("dark", false, "comfortable", "es", 24, 100_000, 0).expect("válidas");
+        assert_eq!(largest.editor_font_size(), 24);
+        assert_eq!(largest.row_limit(), 100_000);
+    }
+
+    #[test]
+    fn f_13_preferences_reject_values_outside_the_contract() {
+        assert_eq!(
+            Preferences::new("neon", false, "comfortable", "es", 13, 10_000, 0)
+                .expect_err("tema")
+                .code(),
+            "settings.invalid-theme"
+        );
+        assert_eq!(
+            Preferences::new("dark", false, "dense", "es", 13, 10_000, 0)
+                .expect_err("densidad")
+                .code(),
+            "settings.invalid-density"
+        );
+        assert_eq!(
+            Preferences::new("dark", false, "comfortable", "fr", 13, 10_000, 0)
+                .expect_err("idioma")
+                .code(),
+            "settings.invalid-language"
+        );
+        for font in [11, 25] {
+            assert_eq!(
+                Preferences::new("dark", false, "comfortable", "es", font, 10_000, 0)
+                    .expect_err("fuente")
+                    .code(),
+                "settings.invalid-font"
+            );
+        }
+        for rows in [99, 100_001] {
+            assert_eq!(
+                Preferences::new("dark", false, "comfortable", "es", 13, rows, 0)
+                    .expect_err("filas")
+                    .code(),
+                "settings.invalid-row-limit"
+            );
+        }
+        assert_eq!(
+            Preferences::new("dark", false, "comfortable", "es", 13, 10_000, 3_600_001)
+                .expect_err("timeout")
+                .code(),
+            "settings.invalid-timeout"
+        );
     }
 }

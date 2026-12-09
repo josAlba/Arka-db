@@ -1,0 +1,1278 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Panel modal de datos de una tabla (F-08).
+//!
+//! Pide páginas con `data.page`, mantiene un borrador local por fila y aplica los cambios con
+//! `data.apply`. El SQL por clave primaria, la transacción, la política de solo lectura y la
+//! confirmación tipada son responsabilidad del backend; aquí solo se presentan y se piden.
+
+use arka_db_contract::catalog::TableDto;
+use arka_db_contract::data::{DataApply, DataApplyResultDto, DataPageDto, DataPageQuery};
+use arka_db_contract::query::{CellValueDto, ColumnMetaDto};
+use leptos::html::{Div, Input};
+use leptos::prelude::*;
+use wasm_bindgen_futures::spawn_local;
+
+use super::model::{
+    cell_kind, cell_text, cell_tone, confirmation_required, confirmation_satisfied, editability,
+    format_count, input_text, next_sort, page_summary, parse_cell_input, previous_page_offset,
+    primary_key, result_label, sort_aria, sort_label, DataIssue, Draft, Editability, RowDraft,
+    Sort, PAGE_SIZE,
+};
+use crate::features::map::Workspace;
+use crate::features::tree::model::TableRef;
+use crate::ipc;
+
+/// Celda que se está editando en este momento.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Editing {
+    row: usize,
+    column: usize,
+}
+
+/// Datos de la conexión que condicionan la edición.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ConnectionInfo {
+    name: String,
+    read_only: bool,
+    production: bool,
+}
+
+impl ConnectionInfo {
+    fn locked(connection: &str) -> Self {
+        Self {
+            name: connection.to_owned(),
+            read_only: true,
+            production: false,
+        }
+    }
+}
+
+/// Señales de la vista. Es `Copy`, así que viaja por closures y tareas asíncronas.
+#[derive(Clone, Copy)]
+struct DataRuntime {
+    page: RwSignal<Option<DataPageDto>>,
+    loading: RwSignal<bool>,
+    load_error: RwSignal<Option<DataIssue>>,
+    offset: RwSignal<u32>,
+    sort: RwSignal<Option<Sort>>,
+    seq: RwSignal<u64>,
+    draft: RwSignal<Draft>,
+    editing: RwSignal<Option<Editing>>,
+    edit_text: RwSignal<String>,
+    edit_null: RwSignal<bool>,
+    edit_error: RwSignal<Option<String>>,
+    confirm_delete: RwSignal<Option<usize>>,
+    apply_busy: RwSignal<bool>,
+    apply_error: RwSignal<Option<DataIssue>>,
+    apply_result: RwSignal<Option<DataApplyResultDto>>,
+    confirm_typed: RwSignal<String>,
+    notice: RwSignal<Option<String>>,
+}
+
+impl DataRuntime {
+    fn new() -> Self {
+        Self {
+            page: RwSignal::new(None),
+            loading: RwSignal::new(false),
+            load_error: RwSignal::new(None),
+            offset: RwSignal::new(0),
+            sort: RwSignal::new(None),
+            seq: RwSignal::new(0),
+            draft: RwSignal::new(Draft::default()),
+            editing: RwSignal::new(None),
+            edit_text: RwSignal::new(String::new()),
+            edit_null: RwSignal::new(false),
+            edit_error: RwSignal::new(None),
+            confirm_delete: RwSignal::new(None),
+            apply_busy: RwSignal::new(false),
+            apply_error: RwSignal::new(None),
+            apply_result: RwSignal::new(None),
+            confirm_typed: RwSignal::new(String::new()),
+            notice: RwSignal::new(None),
+        }
+    }
+
+    /// Vacía todo lo que depende de la tabla seleccionada (borrador incluido).
+    fn reset(self) {
+        self.page.set(None);
+        self.loading.set(false);
+        self.load_error.set(None);
+        self.offset.set(0);
+        self.sort.set(None);
+        self.seq.update(|seq| *seq = seq.wrapping_add(1));
+        self.draft.update(Draft::clear);
+        self.editing.set(None);
+        self.edit_text.set(String::new());
+        self.edit_null.set(false);
+        self.edit_error.set(None);
+        self.confirm_delete.set(None);
+        self.apply_busy.set(false);
+        self.apply_error.set(None);
+        self.apply_result.set(None);
+        self.confirm_typed.set(String::new());
+        self.notice.set(None);
+    }
+
+    /// Pide la página actual. Las respuestas viejas se descartan con `seq`.
+    fn load(self, workspace: Workspace) {
+        let Some(table) = workspace.selected.get_untracked() else {
+            return;
+        };
+        let sequence = self.seq.get_untracked().wrapping_add(1);
+        self.seq.set(sequence);
+        self.loading.set(true);
+        self.load_error.set(None);
+
+        let offset = self.offset.get_untracked();
+        let sort = self.sort.get_untracked();
+        let query = DataPageQuery {
+            connection: table.db.connection.clone(),
+            database: table.db.database.clone(),
+            schema: table.schema.clone(),
+            table: table.table.clone(),
+            limit: PAGE_SIZE,
+            offset,
+            order_by: sort.as_ref().map(|sort| sort.column.clone()),
+            descending: sort.is_some_and(|sort| sort.descending),
+        };
+
+        spawn_local(async move {
+            let result = ipc::data_page(query).await;
+            if self.seq.get_untracked() != sequence {
+                return;
+            }
+            self.loading.set(false);
+            match result {
+                Ok(page) => {
+                    // Tras borrar la última fila de una página, retrocede en vez de mostrar
+                    // un vacío que no existe.
+                    if page.rows.is_empty() && offset > 0 {
+                        self.offset
+                            .set(previous_page_offset(offset).unwrap_or_default());
+                        self.load(workspace);
+                        return;
+                    }
+                    self.page.set(Some(page));
+                }
+                Err(error) => self
+                    .load_error
+                    .set(Some(DataIssue::new(error.code(), error.message()))),
+            }
+        });
+    }
+
+    fn change_sort(self, workspace: Workspace, column: &str) {
+        if self.navigation_locked() {
+            self.notice.set(Some(
+                "Aplica o descarta el borrador antes de ordenar.".to_owned(),
+            ));
+            return;
+        }
+        let next = next_sort(self.sort.get_untracked().as_ref(), column);
+        self.sort.set(Some(next));
+        self.offset.set(0);
+        self.load(workspace);
+    }
+
+    fn previous_page(self, workspace: Workspace) {
+        if self.navigation_locked() {
+            self.notice.set(Some(
+                "Aplica o descarta el borrador antes de paginar.".to_owned(),
+            ));
+            return;
+        }
+        let Some(offset) = previous_page_offset(self.offset.get_untracked()) else {
+            return;
+        };
+        self.offset.set(offset);
+        self.load(workspace);
+    }
+
+    fn next_page(self, workspace: Workspace) {
+        if self.navigation_locked() {
+            self.notice.set(Some(
+                "Aplica o descarta el borrador antes de paginar.".to_owned(),
+            ));
+            return;
+        }
+        let next = self
+            .page
+            .with_untracked(|page| page.as_ref().and_then(|page| page.next_offset));
+        let Some(next) = next else {
+            return;
+        };
+        self.offset.set(next);
+        self.load(workspace);
+    }
+
+    fn refresh(self, workspace: Workspace) {
+        if self.navigation_locked() {
+            self.notice.set(Some(
+                "Aplica o descarta el borrador antes de actualizar.".to_owned(),
+            ));
+            return;
+        }
+        self.apply_result.set(None);
+        self.apply_error.set(None);
+        self.notice.set(None);
+        self.load(workspace);
+    }
+
+    fn navigation_locked(self) -> bool {
+        !self.draft.with_untracked(|draft| draft.is_empty())
+            || self.editing.get_untracked().is_some()
+            || self.apply_busy.get_untracked()
+    }
+
+    fn begin_edit(self, row: usize, column: usize, value: &CellValueDto) {
+        self.edit_text.set(input_text(value));
+        self.edit_null.set(matches!(value, CellValueDto::Null));
+        self.edit_error.set(None);
+        self.editing.set(Some(Editing { row, column }));
+    }
+
+    fn cancel_edit(self) {
+        self.editing.set(None);
+        self.edit_text.set(String::new());
+        self.edit_null.set(false);
+        self.edit_error.set(None);
+    }
+
+    fn commit_edit(self, workspace: Workspace) {
+        let Some(editing) = self.editing.get_untracked() else {
+            return;
+        };
+        let Some(page) = self.page.get_untracked() else {
+            return;
+        };
+        let Some(column) = page.columns.get(editing.column).cloned() else {
+            self.cancel_edit();
+            return;
+        };
+        let Some(values) = page.rows.get(editing.row).cloned() else {
+            self.cancel_edit();
+            return;
+        };
+
+        let value = if self.edit_null.get_untracked() {
+            CellValueDto::Null
+        } else {
+            match parse_cell_input(
+                cell_kind(&column.data_type),
+                &self.edit_text.get_untracked(),
+            ) {
+                Ok(value) => value,
+                Err(message) => {
+                    self.edit_error.set(Some(message.to_owned()));
+                    return;
+                }
+            }
+        };
+        if matches!(value, CellValueDto::Null) && !column.nullable {
+            self.edit_error
+                .set(Some("Esta columna no admite NULL.".to_owned()));
+            return;
+        }
+
+        let Some(table) = workspace.selected.get_untracked() else {
+            return;
+        };
+        let keys = primary_key_of(workspace, &table);
+        let columns = page.columns.clone();
+        let mut result = Ok(());
+        self.draft.update(|draft| {
+            result = draft.set_cell(editing.row, &columns, &values, &keys, &column.name, value);
+        });
+        match result {
+            Ok(()) => {
+                self.cancel_edit();
+                self.notice.set(None);
+            }
+            Err(error) => self.edit_error.set(Some(error.message().to_owned())),
+        }
+    }
+
+    fn request_delete(self, row: usize) {
+        if self
+            .editing
+            .get_untracked()
+            .is_some_and(|editing| editing.row == row)
+        {
+            self.cancel_edit();
+        }
+        self.confirm_delete.set(Some(row));
+    }
+
+    fn confirm_delete_row(self, workspace: Workspace) {
+        let Some(row) = self.confirm_delete.get_untracked() else {
+            return;
+        };
+        let Some(page) = self.page.get_untracked() else {
+            self.confirm_delete.set(None);
+            return;
+        };
+        let Some(values) = page.rows.get(row).cloned() else {
+            self.confirm_delete.set(None);
+            return;
+        };
+        let Some(table) = workspace.selected.get_untracked() else {
+            self.confirm_delete.set(None);
+            return;
+        };
+        let keys = primary_key_of(workspace, &table);
+        let columns = page.columns.clone();
+        let mut result = Ok(());
+        self.draft.update(|draft| {
+            result = draft.delete(row, &columns, &values, &keys);
+        });
+        match result {
+            Ok(()) => {
+                self.confirm_delete.set(None);
+                self.editing.set(None);
+                self.notice.set(Some(
+                    "Fila marcada para borrar. Revisa el borrador y pulsa «Aplicar cambios»."
+                        .to_owned(),
+                ));
+            }
+            Err(error) => {
+                self.confirm_delete.set(None);
+                self.notice.set(Some(error.message().to_owned()));
+            }
+        }
+    }
+
+    fn discard(self) {
+        self.draft.update(Draft::clear);
+        self.cancel_edit();
+        self.confirm_delete.set(None);
+        self.apply_error.set(None);
+        self.notice.set(None);
+    }
+
+    fn apply(self, workspace: Workspace) {
+        if self.apply_busy.get_untracked() {
+            return;
+        }
+        let Some(table) = workspace.selected.get_untracked() else {
+            return;
+        };
+        if self.editing.get_untracked().is_some() {
+            self.notice.set(Some(
+                "Pulsa Enter para aplicar la celda antes de aplicar la fila.".to_owned(),
+            ));
+            return;
+        }
+        let changes = self.draft.get_untracked();
+        if changes.is_empty() {
+            self.apply_error
+                .set(Some(DataIssue::new("data.no-changes", "")));
+            return;
+        }
+
+        let info = connection_info(workspace, &table.db.connection);
+        if info.read_only {
+            self.apply_error.set(Some(DataIssue::new(
+                "data.read-only",
+                "La conexión está en solo lectura",
+            )));
+            return;
+        }
+        let typed = self.confirm_typed.get_untracked();
+        if !confirmation_satisfied(info.production, &info.name, &typed) {
+            self.apply_error
+                .set(Some(DataIssue::new("data.confirmation-required", "")));
+            return;
+        }
+
+        let message = DataApply {
+            connection: table.db.connection.clone(),
+            database: table.db.database.clone(),
+            schema: table.schema.clone(),
+            table: table.table.clone(),
+            changes: changes.changes(),
+            confirm_typed: info
+                .production
+                .then(|| typed.trim().to_owned())
+                .filter(|typed| !typed.is_empty()),
+        };
+        self.apply_busy.set(true);
+        self.apply_error.set(None);
+        self.apply_result.set(None);
+        self.notice.set(None);
+
+        spawn_local(async move {
+            let result = ipc::data_apply(message).await;
+            self.apply_busy.set(false);
+            match result {
+                Ok(result) => {
+                    self.apply_result.set(Some(result));
+                    self.draft.update(Draft::clear);
+                    self.editing.set(None);
+                    self.confirm_delete.set(None);
+                    self.confirm_typed.set(String::new());
+                    self.load(workspace);
+                }
+                Err(error) => {
+                    self.apply_error
+                        .set(Some(DataIssue::new(error.code(), error.message())));
+                }
+            }
+        });
+    }
+}
+
+/// Metadatos de la tabla seleccionada a partir del grafo ya cargado.
+fn table_meta(workspace: Workspace, table: &TableRef) -> Option<TableDto> {
+    workspace.graphs.with(|graphs| {
+        graphs.get(&table.db).and_then(|graph| {
+            graph
+                .nodes
+                .iter()
+                .find(|node| node.schema == table.schema && node.table.name == table.table)
+                .map(|node| node.table.clone())
+        })
+    })
+}
+
+fn primary_key_of(workspace: Workspace, table: &TableRef) -> Vec<String> {
+    table_meta(workspace, table).map_or_else(Vec::new, |table| primary_key(&table))
+}
+
+fn connection_info(workspace: Workspace, connection: &str) -> ConnectionInfo {
+    let unlocked = workspace
+        .unlocked
+        .with(|unlocked| unlocked.as_deref() == Some(connection));
+    if let Some((name, read_only, environment)) = workspace.targets.with(|targets| {
+        targets
+            .get(connection)
+            .map(|summary| (summary.name.clone(), summary.read_only, summary.environment))
+    }) {
+        return ConnectionInfo {
+            name,
+            // El perfil sigue en solo lectura; el desbloqueo de sesión lo anula para escribir.
+            read_only: read_only && !unlocked,
+            production: confirmation_required(environment),
+        };
+    }
+    if let Some((name, read_only, environment)) = workspace.map.with(|map| {
+        map.as_ref().and_then(|map| {
+            map.servers
+                .iter()
+                .find(|server| server.id == connection)
+                .map(|server| (server.name.clone(), server.read_only, server.environment))
+        })
+    }) {
+        return ConnectionInfo {
+            name,
+            read_only: read_only && !unlocked,
+            production: confirmation_required(environment),
+        };
+    }
+    ConnectionInfo::locked(connection)
+}
+
+/// Valor que hay que pintar en una celda: el borrador manda sobre la página.
+fn displayed_value(
+    draft: Option<&RowDraft>,
+    column: &str,
+    value: &CellValueDto,
+) -> (CellValueDto, bool) {
+    match draft.and_then(|draft| {
+        draft
+            .changes
+            .iter()
+            .find(|change| change.column == column)
+            .map(|change| change.value.clone())
+    }) {
+        Some(change) => (change, true),
+        None => (value.clone(), false),
+    }
+}
+
+/// Descripción de la PK de una fila para la confirmación de borrado.
+fn primary_key_description(
+    keys: &[String],
+    columns: &[ColumnMetaDto],
+    values: &[CellValueDto],
+) -> String {
+    keys.iter()
+        .filter_map(|key| {
+            let index = columns.iter().position(|column| &column.name == key)?;
+            let value = values.get(index)?;
+            Some(format!("{key} = {}", cell_text(value)))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[component]
+pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
+    let workspace = expect_context::<Workspace>();
+    let runtime = DataRuntime::new();
+    let dialog_ref = NodeRef::<Div>::new();
+    let editor_ref = NodeRef::<Input>::new();
+
+    let info = Memo::new(move |_| {
+        workspace.selected.with(|table| {
+            table
+                .as_ref()
+                .map(|table| connection_info(workspace, &table.db.connection))
+                .unwrap_or_else(|| ConnectionInfo::locked(""))
+        })
+    });
+    let keys = Memo::new(move |_| {
+        workspace.selected.with(|table| {
+            table
+                .as_ref()
+                .map(|table| primary_key_of(workspace, table))
+                .unwrap_or_default()
+        })
+    });
+    let access = Memo::new(move |_| editability(info.get().read_only, &keys.get()));
+
+    let close = move || on_close.run(());
+
+    // Cambiar de tabla cierra el panel (si no hay selección) o limpia el borrador y recarga.
+    let last_table = StoredValue::new(None::<TableRef>);
+    Effect::new(move |_| {
+        let current = workspace.selected.get();
+        if current == last_table.get_value() {
+            return;
+        }
+        last_table.set_value(current.clone());
+        runtime.reset();
+        match current {
+            Some(_) => runtime.load(workspace),
+            None => on_close.run(()),
+        }
+    });
+
+    Effect::new(move |_| {
+        request_animation_frame(move || {
+            if let Some(dialog) = dialog_ref.get_untracked() {
+                let _ = dialog.focus();
+            }
+        });
+    });
+
+    // Al abrir el editor de una celda, el foco va al input; nunca se depende del ratón.
+    Effect::new(move |_| {
+        if runtime.editing.get().is_some() {
+            request_animation_frame(move || {
+                if let Some(input) = editor_ref.get_untracked() {
+                    let _ = input.focus();
+                    input.select();
+                }
+            });
+        }
+    });
+
+    let escape = window_event_listener(leptos::ev::keydown, move |event| {
+        if event.key() != "Escape" {
+            return;
+        }
+        if runtime.editing.get_untracked().is_some() {
+            event.prevent_default();
+            event.stop_propagation();
+            runtime.cancel_edit();
+        } else if runtime.confirm_delete.get_untracked().is_some() {
+            event.prevent_default();
+            event.stop_propagation();
+            runtime.confirm_delete.set(None);
+        } else {
+            close();
+        }
+    });
+    on_cleanup(move || escape.remove());
+
+    let copy_sql = move |sql: String| {
+        if let Some(window) = web_sys::window() {
+            let _ = window.navigator().clipboard().write_text(&sql);
+        }
+    };
+
+    let can_apply = move || {
+        let summary = runtime.draft.get().summary();
+        !summary.is_empty()
+            && access.get().editable()
+            && !runtime.apply_busy.get()
+            && runtime.editing.get().is_none()
+            && runtime.confirm_delete.get().is_none()
+            && confirmation_satisfied(
+                info.get().production,
+                &info.get().name,
+                &runtime.confirm_typed.get(),
+            )
+    };
+
+    let navigation_locked = move || {
+        !runtime.draft.get().is_empty()
+            || runtime.editing.get().is_some()
+            || runtime.apply_busy.get()
+    };
+
+    let permission_banner = move || match access.get() {
+        Editability::Writable => None,
+        Editability::ReadOnly => Some(("Solo lectura", Editability::ReadOnly.explanation())),
+        Editability::NoPrimaryKey => Some((
+            "Solo lectura: sin PK",
+            Editability::NoPrimaryKey.explanation(),
+        )),
+    };
+
+    let table_body = move || {
+        let Some(table) = workspace.selected.get() else {
+            return view! {
+                <div class="data-state">
+                    <p>"No hay ninguna tabla seleccionada."</p>
+                </div>
+            }
+            .into_any();
+        };
+
+        let page = runtime.page.get();
+        let draft = runtime.draft.get();
+        let editing = runtime.editing.get();
+        let keys = keys.get();
+        let offset = runtime.offset.get();
+        let offset_usize = offset as usize;
+        let sort = runtime.sort.get();
+        let editable = access.get().editable();
+        let applying = runtime.apply_busy.get();
+
+        let issue = runtime.load_error.get();
+        let Some(page) = page else {
+            if let Some(issue) = issue {
+                return view! {
+                    <div class="data-state data-state--fill data-state--error" role="alert">
+                        <strong>{issue.title()}</strong>
+                        <p>{issue.explanation()}</p>
+                        <button type="button" class="button" on:click=move |_| runtime.load(workspace)>
+                            "Reintentar"
+                        </button>
+                    </div>
+                }
+                .into_any();
+            }
+            if runtime.loading.get() {
+                return view! {
+                    <div class="data-state data-state--fill" role="status">
+                        <p>"Leyendo datos…"</p>
+                    </div>
+                }
+                .into_any();
+            }
+            return view! {
+                <div class="data-state data-state--fill">
+                    <p>"Sin datos."</p>
+                </div>
+            }
+            .into_any();
+        };
+
+        let error = issue.map(|issue| {
+            view! {
+                <div class="data-state data-state--error" role="alert">
+                    <strong>{issue.title()}</strong>
+                    <p>{issue.explanation()}</p>
+                    <button type="button" class="button" on:click=move |_| runtime.load(workspace)>
+                        "Reintentar"
+                    </button>
+                </div>
+            }
+            .into_any()
+        });
+
+        let summary = if runtime.loading.get() {
+            "Actualizando…".to_owned()
+        } else {
+            page_summary(offset, page.rows.len(), page.total)
+        };
+
+        let columns = page.columns.clone();
+        let header = columns
+            .iter()
+            .map(|column| {
+                let name = column.name.clone();
+                let is_pk = keys.iter().any(|key| key == &name);
+                let aria = sort_aria(sort.as_ref(), &name);
+                let label = sort_label(sort.as_ref(), &name);
+                let type_label = column.data_type.clone();
+                let locked = navigation_locked();
+                view! {
+                    <th scope="col" aria-sort=aria class="data-grid__th">
+                        <button
+                            type="button"
+                            class="data-grid__sort"
+                            aria-label=format!("Ordenar por {} ({})", name, type_label)
+                            title=format!("Tipo: {type_label}")
+                            disabled=locked
+                            on:click=move |_| runtime.change_sort(workspace, &name)
+                        >
+                            <span class="data-grid__name">{label}</span>
+                            <span class="data-grid__type">{type_label.clone()}</span>
+                            {is_pk.then(|| view! {
+                                <span class="data-grid__pk" aria-label="Clave primaria">"PK"</span>
+                            })}
+                        </button>
+                    </th>
+                }
+            })
+            .collect_view();
+
+        let rows = page
+            .rows
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(row_index, values)| {
+                let draft_row = draft.row(row_index).cloned();
+                let deleted = draft_row.as_ref().is_some_and(RowDraft::is_delete);
+                let dirty = draft_row.is_some() && !deleted;
+                let row_editing = editing.is_some_and(|editing| editing.row == row_index);
+                let number = offset_usize + row_index + 1;
+                let row_class = format!(
+                    "data-row{}{}{}",
+                    if dirty { " data-row--dirty" } else { "" },
+                    if deleted { " data-row--delete" } else { "" },
+                    if row_editing {
+                        " data-row--editing"
+                    } else {
+                        ""
+                    }
+                );
+                let selection = dirty || deleted || row_editing;
+                let status = if deleted {
+                    "Marcada para borrar"
+                } else if dirty {
+                    "Cambios pendientes"
+                } else if row_editing {
+                    "Fila en edición"
+                } else {
+                    "Fila sin cambios"
+                };
+
+                let cells = columns
+                    .iter()
+                    .cloned()
+                    .enumerate()
+                    .map(|(column_index, column)| {
+                        let is_pk = keys.iter().any(|key| key == &column.name);
+                        let original = values
+                            .get(column_index)
+                            .cloned()
+                            .unwrap_or(CellValueDto::Null);
+                        let (value, changed) =
+                            displayed_value(draft_row.as_ref(), &column.name, &original);
+                        let is_editing = editing
+                            == Some(Editing {
+                                row: row_index,
+                                column: column_index,
+                            });
+                        let kind = cell_kind(&column.data_type);
+                        let editable_cell = editable && !deleted && !is_pk && !applying;
+                        let title = if is_pk {
+                            "Clave primaria: no se edita".to_owned()
+                        } else if !editable {
+                            access
+                                .get()
+                                .explanation()
+                                .unwrap_or("Edición no disponible")
+                                .to_owned()
+                        } else if applying {
+                            "Espera a que termine la aplicación de cambios".to_owned()
+                        } else if deleted {
+                            "La fila está marcada para borrar".to_owned()
+                        } else {
+                            format!("Doble clic para editar ({})", kind.hint())
+                        };
+                        let cell_class = format!(
+                            "data-cell {}{}{}",
+                            cell_tone(&value),
+                            if changed { " is-changed" } else { "" },
+                            if is_pk { " is-pk" } else { "" }
+                        );
+                        if is_editing {
+                            let aria = format!(
+                                "Editar {} de la fila {}, {}",
+                                column.name,
+                                number,
+                                kind.hint()
+                            );
+                            let value_for_null = value.clone();
+                            view! {
+                                <td class="data-cell is-editing">
+                                    <div class="data-cell-editor">
+                                        <input
+                                            node_ref=editor_ref
+                                            class="data-cell-editor__input"
+                                            type="text"
+                                            inputmode=if kind.numeric() { "decimal" } else { "text" }
+                                            autocomplete="off"
+                                            spellcheck="false"
+                                            aria-label=aria
+                                            placeholder=kind.hint()
+                                            prop:value=move || {
+                                                if runtime.edit_null.get() {
+                                                    String::new()
+                                                } else {
+                                                    runtime.edit_text.get()
+                                                }
+                                            }
+                                            on:input=move |event| {
+                                                runtime.edit_null.set(false);
+                                                runtime
+                                                    .edit_text
+                                                    .set(event_target_value(&event));
+                                                runtime.edit_error.set(None);
+                                            }
+                                            on:keydown=move |event| {
+                                                match event.key().as_str() {
+                                                    "Enter" => {
+                                                        event.prevent_default();
+                                                        event.stop_propagation();
+                                                        runtime.commit_edit(workspace);
+                                                    }
+                                                    "Escape" => {
+                                                        event.prevent_default();
+                                                        event.stop_propagation();
+                                                        runtime.cancel_edit();
+                                                    }
+                                                    _ => {}
+                                                }
+                                            }
+                                        />
+                                        <button
+                                            type="button"
+                                            class="data-cell-editor__null"
+                                            aria-pressed=move || runtime.edit_null.get().to_string()
+                                            aria-label="Marcar el valor como NULL"
+                                            title="Marcar como NULL"
+                                            on:click=move |_| {
+                                                let next = !runtime.edit_null.get_untracked();
+                                                runtime.edit_null.set(next);
+                                                runtime.edit_error.set(None);
+                                                if next {
+                                                    runtime.edit_text.set(String::new());
+                                                } else {
+                                                    runtime.edit_text.set(input_text(&value_for_null));
+                                                }
+                                            }
+                                        >
+                                            "∅"
+                                        </button>
+                                    </div>
+                                    {move || runtime.edit_error.get().map(|message| view! {
+                                        <span class="data-cell-editor__error" role="alert">{message}</span>
+                                    })}
+                                </td>
+                            }
+                            .into_any()
+                        } else {
+                            let value_for_edit = value.clone();
+                            view! {
+                                <td
+                                    class=cell_class
+                                    title=title
+                                    tabindex=if editable_cell { "0" } else { "-1" }
+                                    on:dblclick=move |_| {
+                                        if editable_cell {
+                                            runtime.begin_edit(row_index, column_index, &value_for_edit);
+                                        }
+                                    }
+                                >
+                                    <span class=if changed {
+                                        "data-cell__value is-changed"
+                                    } else {
+                                        "data-cell__value"
+                                    }>
+                                        {cell_text(&value)}
+                                    </span>
+                                    {changed.then(|| view! {
+                                        <span class="data-cell__badge" aria-label="Valor modificado">"●"</span>
+                                    })}
+                                </td>
+                            }
+                            .into_any()
+                        }
+                    })
+                    .collect_view();
+
+                let request_delete = draft_row.as_ref().is_none_or(|draft| !draft.is_delete());
+                view! {
+                    <tr class=row_class aria-selected=selection.to_string() aria-label=status>
+                        <th scope="row" class="data-row__number">
+                            <span>{number}</span>
+                            {dirty.then(|| view! {
+                                <span class="data-row__badge data-row__badge--dirty">"editada"</span>
+                            })}
+                            {deleted.then(|| view! {
+                                <span class="data-row__badge data-row__badge--delete">"borrar"</span>
+                            })}
+                        </th>
+                        {cells}
+                        <td class="data-cell data-cell--actions">
+                            {if request_delete {
+                                view! {
+                                    <button
+                                        type="button"
+                                        class="button button--ghost data-row__action"
+                                        disabled=!editable || applying
+                                        title=if editable && !applying {
+                                            "Marcar la fila para borrar"
+                                        } else {
+                                            "La edición está deshabilitada"
+                                        }
+                                        aria-label=format!("Borrar la fila {number}")
+                                        on:click=move |_| runtime.request_delete(row_index)
+                                    >
+                                        "Borrar"
+                                    </button>
+                                }
+                                .into_any()
+                            } else {
+                                view! {
+                                    <button
+                                        type="button"
+                                        class="button button--ghost data-row__action"
+                                        disabled=applying
+                                        title="Quitar la fila del borrador"
+                                        aria-label=format!("Quitar la fila {number} del borrador")
+                                        on:click=move |_| {
+                                            runtime.draft.update(|draft| draft.remove_row(row_index));
+                                            runtime.notice.set(None);
+                                        }
+                                    >
+                                        "Quitar"
+                                    </button>
+                                }
+                                .into_any()
+                            }}
+                        </td>
+                    </tr>
+                }
+            })
+            .collect_view();
+
+        let empty = page.rows.is_empty().then(|| {
+            view! {
+                <div class="data-state" role="status">
+                    <strong>"Sin filas"</strong>
+                    <p>"Esta página no tiene filas. Actualiza o vuelve a la página anterior."</p>
+                    <button type="button" class="button" on:click=move |_| runtime.refresh(workspace)>
+                        "Actualizar"
+                    </button>
+                </div>
+            }
+            .into_any()
+        });
+
+        let previous = previous_page_offset(offset);
+        let next = page.next_offset;
+        let locked = navigation_locked();
+
+        view! {
+            <div class="data-body">
+                <div class="data-toolbar">
+                    <div class="data-toolbar__group">
+                        <span class="data-summary arka-mono" role="status" aria-live="polite">
+                            {summary}
+                        </span>
+                        <span class="data-toolbar__db" title=format!("{}.{}", table.db.database, table.schema)>
+                            {format!("{}.{}.{}", table.db.database, table.schema, table.table)}
+                        </span>
+                    </div>
+                    <div class="data-toolbar__group">
+                        <button
+                            type="button"
+                            class="button button--ghost"
+                            disabled=locked
+                            title=if locked {
+                                "Aplica o descarta el borrador antes de actualizar"
+                            } else {
+                                "Volver a leer la página actual"
+                            }
+                            on:click=move |_| runtime.refresh(workspace)
+                        >
+                            "Actualizar"
+                        </button>
+                        <button
+                            type="button"
+                            class="button button--ghost"
+                            disabled=locked || previous.is_none()
+                            aria-label="Página anterior"
+                            on:click=move |_| runtime.previous_page(workspace)
+                        >
+                            "← Anterior"
+                        </button>
+                        <button
+                            type="button"
+                            class="button button--ghost"
+                            disabled=locked || next.is_none()
+                            aria-label="Página siguiente"
+                            on:click=move |_| runtime.next_page(workspace)
+                        >
+                            "Siguiente →"
+                        </button>
+                    </div>
+                </div>
+
+                {runtime.notice.get().map(|notice| view! {
+                    <p class="data-note" role="status">{notice}</p>
+                })}
+
+                {error}
+                {empty}
+                {(!page.rows.is_empty()).then(|| view! {
+                    <div class="data-grid__scroll">
+                        <table class="data-grid" aria-label=format!("Datos de {}", table.table)>
+                            <thead>
+                                <tr>
+                                    <th scope="col" class="data-grid__th data-grid__th--number">"#"</th>
+                                    {header}
+                                    <th scope="col" class="data-grid__th data-grid__th--actions">"Acciones"</th>
+                                </tr>
+                            </thead>
+                            <tbody>{rows}</tbody>
+                        </table>
+                    </div>
+                })}
+
+                <div class="data-footnote">
+                    <span>"Página de {PAGE_SIZE} filas. " {page.total.map(|total| format!("Total: {} filas.", format_count(total))).unwrap_or_else(|| "El total no está disponible.".to_owned())}</span>
+                    <span>"Insertar y duplicar todavía no están disponibles: el backend solo aplica UPDATE y DELETE por clave primaria."</span>
+                </div>
+            </div>
+        }
+        .into_any()
+    };
+
+    let draft_bar = move || {
+        let summary = runtime.draft.get().summary();
+        let production = info.get().production;
+        let name = info.get().name;
+        let typed = runtime.confirm_typed.get();
+        let confirmed = confirmation_satisfied(production, &name, &typed);
+        let apply_error = runtime.apply_error.get().map(|issue| {
+            view! {
+                <div class="data-apply-error" role="alert">
+                    <strong>{issue.title()}</strong>
+                    <span>{issue.explanation()}</span>
+                </div>
+            }
+            .into_any()
+        });
+        let result = runtime.apply_result.get().map(|result| {
+            let sql = result.sql_preview.clone();
+            view! {
+                <div class="data-result" role="status">
+                    <div class="data-result__head">
+                        <strong>"Cambios aplicados"</strong>
+                        <span>{result_label(result.affected)}</span>
+                        <button
+                            type="button"
+                            class="button button--ghost"
+                            on:click=move |_| copy_sql(sql.clone())
+                        >
+                            "Copiar SQL"
+                        </button>
+                    </div>
+                    <pre class="data-result__sql" aria-label="SQL ejecutado por el motor">{result.sql_preview.clone()}</pre>
+                    <p class="data-result__hint">
+                        "El SQL lo generó el backend con identificadores citados y valores parametrizados."
+                    </p>
+                </div>
+            }
+            .into_any()
+        });
+
+        let confirmation = (production && !info.get().read_only).then(|| {
+            view! {
+                <label class="data-confirm-typed">
+                    <span>{format!("Producción: escribe «{name}» para confirmar")}</span>
+                    <input
+                        class="field"
+                        type="text"
+                        autocomplete="off"
+                        prop:value=move || runtime.confirm_typed.get()
+                        on:input=move |event| runtime.confirm_typed.set(event_target_value(&event))
+                    />
+                    <span class=if confirmed { "data-confirm-typed__ok" } else { "data-confirm-typed__pending" }>
+                        {if confirmed { "Confirmación válida" } else { "Falta la confirmación exacta" }}
+                    </span>
+                </label>
+            }
+        });
+
+        if summary.is_empty() && result.is_none() && apply_error.is_none() {
+            return ().into_any();
+        }
+
+        let actions = (!summary.is_empty()).then(|| {
+            view! {
+                <div class="data-draft__bar">
+                    <div class="data-draft__summary">
+                        <strong>{summary.label()}</strong>
+                        <span class="data-draft__hint">
+                            "Se envía en una sola transacción. El SQL exacto (con placeholders) se muestra al aplicar."
+                        </span>
+                    </div>
+                    {confirmation}
+                    <div class="data-draft__actions">
+                        <button
+                            type="button"
+                            class="button button--ghost"
+                            disabled=move || runtime.apply_busy.get()
+                            on:click=move |_| runtime.discard()
+                        >
+                            "Descartar"
+                        </button>
+                        <button
+                            type="button"
+                            class="button button--primary"
+                            disabled=move || !can_apply()
+                            title=move || {
+                                if runtime.apply_busy.get() {
+                                    "Aplicando cambios…"
+                                } else if !confirmed {
+                                    "Escribe el nombre exacto de la conexión para confirmar"
+                                } else {
+                                    "Aplicar el borrador al motor"
+                                }
+                            }
+                            on:click=move |_| runtime.apply(workspace)
+                        >
+                            {move || if runtime.apply_busy.get() { "Aplicando…" } else { "Aplicar cambios" }}
+                        </button>
+                    </div>
+                </div>
+            }
+        });
+
+        view! {
+            <div class="data-draft" role="region" aria-label="Borrador de cambios">
+                {result}
+                {apply_error}
+                {actions}
+            </div>
+        }
+        .into_any()
+    };
+
+    let delete_confirmation = move || {
+        let Some(row) = runtime.confirm_delete.get() else {
+            return ().into_any();
+        };
+        let Some(page) = runtime.page.get() else {
+            return ().into_any();
+        };
+        let Some(values) = page.rows.get(row).cloned() else {
+            return ().into_any();
+        };
+        let description = primary_key_description(&keys.get(), &page.columns, &values);
+        view! {
+            <div class="data-confirm" role="alertdialog" aria-label="Confirmar borrado">
+                <div>
+                    <strong>"¿Borrar esta fila?"</strong>
+                    <p>
+                        "Se enviará un DELETE con la clave primaria original"
+                        {if description.is_empty() {
+                            String::new()
+                        } else {
+                            format!(": {description}")
+                        }}
+                        ". Esta acción no se puede deshacer."
+                    </p>
+                </div>
+                <div class="data-confirm__actions">
+                    <button
+                        type="button"
+                        class="button button--ghost"
+                        on:click=move |_| runtime.confirm_delete.set(None)
+                    >
+                        "Cancelar"
+                    </button>
+                    <button
+                        type="button"
+                        class="button button--danger"
+                        on:click=move |_| runtime.confirm_delete_row(workspace)
+                    >
+                        "Marcar para borrar"
+                    </button>
+                </div>
+            </div>
+        }
+        .into_any()
+    };
+
+    view! {
+        <div class="wz-backdrop data-backdrop" on:click=move |_| close()>
+            <div
+                class="data-sheet"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="data-sheet-title"
+                tabindex="-1"
+                node_ref=dialog_ref
+                on:click=move |event| event.stop_propagation()
+            >
+                <header class="data-sheet__header">
+                    <div class="data-sheet__title">
+                        <h2 id="data-sheet-title">"Datos"</h2>
+                        <p>
+                            {move || {
+                                workspace.selected.get().map(|table| {
+                                    format!(
+                                        "{} · {} · {}",
+                                        table.table, table.db.database, info.get().name
+                                    )
+                                })
+                            }}
+                        </p>
+                    </div>
+                    <div class="data-sheet__meta">
+                        <span class=move || format!(
+                            "data-access data-access--{}",
+                            if info.get().read_only { "locked" } else { "writable" }
+                        )>
+                            {move || if info.get().read_only { "Solo lectura" } else { "Edición habilitada" }}
+                        </span>
+                        <span class=move || format!(
+                            "data-access data-access--{}",
+                            if info.get().production { "prod" } else { "dev" }
+                        )>
+                            {move || if info.get().production { "Producción" } else { "No producción" }}
+                        </span>
+                        <button
+                            type="button"
+                            class="icon-button"
+                            aria-label="Cerrar datos"
+                            on:click=move |_| close()
+                        >
+                            "✕"
+                        </button>
+                    </div>
+                </header>
+
+                {move || permission_banner().map(|(title, explanation)| view! {
+                    <div class="data-banner" role="note">
+                        <strong>{title}</strong>
+                        <span>{explanation.unwrap_or("")}</span>
+                    </div>
+                })}
+
+                {move || (info.get().production && !info.get().read_only).then(|| view! {
+                    <div class="data-banner data-banner--prod" role="note">
+                        <strong>"Producción"</strong>
+                        <span>"Los cambios exigen el nombre exacto de la conexión en la barra del borrador."</span>
+                    </div>
+                })}
+
+                <div class="data-sheet__content">{table_body}</div>
+                {delete_confirmation}
+                {draft_bar}
+            </div>
+        </div>
+    }
+}

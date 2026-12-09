@@ -25,10 +25,10 @@ Una app de escritorio local, escrita en Rust.
 </div>
 
 > [!NOTE]
-> Arka DB está **en desarrollo**. La oleada 0.3.0 («Consultar») incluye mapa, ERD, editor SQL con streaming,
-> salud/optimizador, dumps, Redis, historial e IA inline. La **edición de datos y el DDL/migraciones todavía no tienen
-> UI** (el backend de datos ya existe; la UI llega en 0.4.0). Los instaladores de la
-> [página de releases](https://github.com/josAlba/Arka-db/releases) no están firmados.
+> Arka DB está **en desarrollo**. La versión 0.5.0 incluye mapa, ERD, editor SQL con streaming, edición de datos,
+> DDL/diff/migraciones, salud/optimizador, dumps, Redis, historial, IA inline, ajustes con tema claro y paleta de
+> comandos. La i18n cubre el chrome principal; algunos formularios profundos siguen en español. Los instaladores de
+> la [página de releases](https://github.com/josAlba/Arka-db/releases) no están firmados.
 >
 > Las capturas son de la interfaz real con datos de ejemplo.
 
@@ -64,6 +64,15 @@ El panel **Salud** muestra conexiones, tamaño, actividad, bloqueos, caché y sp
 reglas locales con evidencia (tablas sin PK, `SELECT *`, consultas repetidas/lentas, índices candidatos/sin uso) y
 propone SQL sin ejecutarlo.
 
+### Datos y esquema
+
+- **Datos**: abre una tabla desde el ERD, pagina/ordena y edita celdas por tipo. Los cambios se agrupan por PK y se
+  aplican en una transacción; sin PK o en solo lectura la tabla queda de consulta.
+- **DDL**: copia el `CREATE TABLE` del dialecto o ábrelo en el editor.
+- **Diff y migraciones**: compara dos conexiones/bases/esquemas, revisa cambios por riesgo (`safe/warning/breaking`),
+  genera un plan `up/down` y aplícalo con token firmado y confirmación tipada en producción. Los pasos manuales
+  bloquean el plan.
+
 ### Copias de seguridad
 
 Crea un dump (base/esquema/tablas; esquema, datos o ambos) y restáuralo con confirmación tipada. PostgreSQL/MySQL usan
@@ -78,6 +87,11 @@ errores honestos si falta la herramienta.
 - **IA inline**: pide un cambio en lenguaje natural, revisa el diff y aplica al editor. Nunca ejecuta.
 
 <img src="docs/screenshots/history.png" alt="Historial de consultas con SQL redactado y consultas guardadas" />
+
+### Ajustes y paleta
+
+Tema oscuro/claro/sistema, densidad, movimiento reducido, idioma, fuente, límite de filas y timeout. `Ctrl/⌘ K` abre
+la paleta de comandos con acciones reales y búsqueda difusa.
 
 ### Conexiones en cuatro pasos
 
@@ -226,8 +240,9 @@ flowchart LR
 | Redis | ✅ SCAN, inspector y consola |
 | Historial, guardadas y auditoría | ✅ Local SQLite |
 | Catálogo de motores | 🟡 25 motores; 6 con adaptador |
-| Edición de datos y DDL/migraciones | ⏳ Backend de datos listo; UI y DDL en 0.4.0 |
-| Ajustes, paleta e i18n | ⏳ 0.5.0 |
+| Edición de datos | ✅ Grid, edición por PK y borrado; faltan INSERT/duplicar |
+| DDL, diff y migraciones | ✅ DDL, comparación, plan y apply con token; faltan índices/rutinas |
+| Ajustes, paleta e i18n | 🟡 Tema/densidad/idioma/paleta; i18n profundo parcial |
 
 El plan por versiones está en el [roadmap](docs/sdd/10-roadmap.md).
 
@@ -264,7 +279,8 @@ databases; opening one reveals an ER graph of its tables. It connects to Postgre
 and InfluxDB, with TLS and SSH tunnels. It has a SQL editor with dialect highlighting, autocomplete, selection
 execution, streaming results, cancellation, per-statement status and a phase timeline; health/query inspection;
 rule-based optimization; dumps/restore; Redis keyspace and console; history/audit; and an opt-in AI assistant that can
-rewrite SQL with a diff. Data editing and DDL are the next wave; installers are unsigned.
+rewrite SQL with a diff. It also has data editing, DDL/schema diff/migrations, settings with light theme and a
+command palette; installers are unsigned.
 
 ## Licencia
 

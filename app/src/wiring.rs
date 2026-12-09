@@ -6,7 +6,7 @@ use std::sync::Arc;
 use arka_db_contract::advisor::OptimizeDatabase;
 use arka_db_contract::assistant::{
     AskAssistant, ForgetApiKey, GetSettings, ListModels, PreviewContext, RewriteSql,
-    SaveAiSettings, SaveProfile,
+    SaveAiSettings, SavePreferences, SaveProfile,
 };
 use arka_db_contract::backup::{ListBackups, ReadBackupJob, StartDump, StartRestore};
 use arka_db_contract::catalog::{ReadCatalog, RefreshCatalog};
@@ -24,12 +24,15 @@ use arka_db_contract::history::{
 use arka_db_contract::map::ServerMapQuery;
 use arka_db_contract::query::{ExecuteQuery, PreviewQuery};
 use arka_db_contract::redis::{ReadRedisKey, RedisScan, RunRedisCommand};
-use arka_db_contract::schema::ReadSchemaGraph;
+use arka_db_contract::schema::{
+    ApplyMigration, CompareSchemas, PlanMigration, ReadDdl, ReadSchemaGraph,
+};
 use arka_db_core::advisor::application::OptimizeDatabaseHandler;
 use arka_db_core::assistant::application::{
     AiProvider, ApiKeyReader, ApiKeyWriter, AskAssistantHandler, ForgetApiKeyHandler,
     GetSettingsHandler, ListModelsHandler, PreviewContextHandler, RewriteSqlHandler,
-    SaveAiSettingsHandler, SaveProfileHandler, SchemaSource, SettingsReader, SettingsRepository,
+    SaveAiSettingsHandler, SavePreferencesHandler, SaveProfileHandler, SchemaSource,
+    SettingsReader, SettingsRepository,
 };
 use arka_db_core::backup::application::{
     BackupHistory, BackupJobStore, BackupRunner, ListBackupsHandler, ReadBackupJobHandler,
@@ -52,8 +55,8 @@ use arka_db_core::health::application::{
     HealthReader, QueryStatsReader, ReadHealthHandler, ReadQueryStatsHandler,
 };
 use arka_db_core::history::application::{
-    AuditReader, ClearHistoryHandler, DeleteSavedQueryHandler, HistoryReader, HistoryWriter,
-    ListAuditHandler, ListHistoryHandler, ListSavedQueriesHandler, SaveQueryHandler,
+    AuditReader, AuditWriter, ClearHistoryHandler, DeleteSavedQueryHandler, HistoryReader,
+    HistoryWriter, ListAuditHandler, ListHistoryHandler, ListSavedQueriesHandler, SaveQueryHandler,
     SavedQueryReader, SavedQueryWriter,
 };
 use arka_db_core::keyvalue::application::{
@@ -65,7 +68,10 @@ use arka_db_core::query::{
     ConfirmationSigner, ConnectionReader as QueryConnectionReader, ExecuteQueryHandler,
     PreviewQueryHandler, QueryExecutor, QueryRecorder,
 };
-use arka_db_core::schema::application::ReadSchemaGraphHandler;
+use arka_db_core::schema::application::{
+    ApplyMigrationHandler, CompareSchemasHandler, PlanMigrationHandler, ReadDdlHandler,
+    ReadSchemaGraphHandler,
+};
 use arka_db_core::shared::{AppResult, Bus, Clock, IdGenerator};
 use arka_db_core::system::{PingHandler, PingQuery};
 use arka_db_engines::{
@@ -99,6 +105,7 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
     let saved_reader: Arc<dyn SavedQueryReader> = history_store.clone();
     let saved_writer: Arc<dyn SavedQueryWriter> = history_store.clone();
     let audit_reader: Arc<dyn AuditReader> = history_store.clone();
+    let audit_writer: Arc<dyn AuditWriter> = history_store.clone();
     let query_recorder: Arc<dyn QueryRecorder> = history_store;
     let repository: Arc<dyn ConnectionRepository> = profile_store.clone();
     let connections_reader: Arc<dyn ConnectionsReader> = profile_store.clone();
@@ -204,6 +211,17 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
         Arc::clone(&secrets_reader),
         Arc::clone(&catalog_reader),
     ))?;
+    bus.register_query::<ReadDdl, _>(ReadDdlHandler::new(
+        Arc::clone(&connections_reader),
+        Arc::clone(&secrets_reader),
+        Arc::clone(&catalog_reader),
+    ))?;
+    bus.register_query::<CompareSchemas, _>(CompareSchemasHandler::new(
+        Arc::clone(&connections_reader),
+        Arc::clone(&secrets_reader),
+        Arc::clone(&catalog_reader),
+    ))?;
+    bus.register_query::<PlanMigration, _>(PlanMigrationHandler::new())?;
     bus.register_query::<ReadHealth, _>(ReadHealthHandler::new(
         Arc::clone(&connections_reader),
         Arc::clone(&secrets_reader),
@@ -245,12 +263,22 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
     bus.register_command::<ExecuteQuery, _>(ExecuteQueryHandler::new(
         Arc::clone(&connections_reader),
         Arc::clone(&secrets_reader),
-        query_executor,
-        signer,
+        Arc::clone(&query_executor),
+        Arc::clone(&signer),
         Arc::clone(&clock),
         Arc::clone(&ids),
         Arc::clone(&session),
         query_recorder,
+    ))?;
+    bus.register_command::<ApplyMigration, _>(ApplyMigrationHandler::new(
+        Arc::clone(&connections_reader),
+        Arc::clone(&secrets_reader),
+        query_executor,
+        signer,
+        Arc::clone(&session),
+        Arc::clone(&clock),
+        Arc::clone(&ids),
+        audit_writer,
     ))?;
     bus.register_query::<DataPageQuery, _>(ReadDataPageHandler::new(
         Arc::clone(&connections_reader),
@@ -338,6 +366,7 @@ fn register_assistant(bus: &mut Bus, schema: SchemaSource, store: &Path) -> AppR
         Arc::clone(&keys_reader),
     ))?;
     bus.register_command::<SaveProfile, _>(SaveProfileHandler::new(Arc::clone(&settings)))?;
+    bus.register_command::<SavePreferences, _>(SavePreferencesHandler::new(Arc::clone(&settings)))?;
     bus.register_command::<SaveAiSettings, _>(SaveAiSettingsHandler::new(
         Arc::clone(&settings),
         Arc::clone(&keys_writer),

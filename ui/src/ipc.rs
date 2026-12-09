@@ -18,6 +18,7 @@ use arka_db_contract::connection::{
     SetConnectionGroup, SetFavorite, TestConnection, UnlockConnection, UpdateAppearance,
     UpdateConnection,
 };
+use arka_db_contract::data::{DataApply, DataApplyResultDto, DataPageDto, DataPageQuery};
 use arka_db_contract::driver::{DriverDescriptorDto, ListDrivers};
 use arka_db_contract::health::{
     HealthSnapshotDto, QueryStatOrderDto, QueryStatPageDto, ReadHealth, ReadQueryStats,
@@ -31,7 +32,10 @@ use arka_db_contract::query::{ExecuteQuery, PreviewQuery, QueryConfirmationDto, 
 use arka_db_contract::redis::{
     ReadRedisKey, RedisKeyPageDto, RedisKeyValueDto, RedisReplyDto, RedisScan, RunRedisCommand,
 };
-use arka_db_contract::schema::{ReadSchemaGraph, SchemaGraphDto};
+use arka_db_contract::schema::{
+    ApplyMigration, CompareSchemas, DdlDto, MigrationOutcomeDto, MigrationPlanDto, PlanMigration,
+    ReadDdl, ReadSchemaGraph, SchemaDiffDto, SchemaGraphDto, SchemaTargetDto,
+};
 use arka_db_contract::{
     DispatchRequest, ErrorDto, Message, MessageKind, MutationId, PingOutput, StreamEvent,
 };
@@ -198,6 +202,69 @@ pub async fn schema_graph(
         database,
     })
     .await
+}
+
+/// DDL de una tabla generado por el dialecto del motor (F-09.1).
+///
+/// Las vistas y los motores sin generador devuelven `schema.ddl-unsupported` o
+/// `schema.dialect-unsupported`; la UI solo explica el error, nunca inventa el SQL.
+pub async fn read_ddl(
+    connection: String,
+    database: String,
+    schema: String,
+    table: String,
+) -> Result<DdlDto, IpcError> {
+    send(ReadDdl {
+        connection,
+        database,
+        schema,
+        table,
+    })
+    .await
+}
+
+/// Compara dos esquemas y devuelve el diff por objeto con su riesgo (F-09.2).
+pub async fn compare_schemas(
+    left: SchemaTargetDto,
+    right: SchemaTargetDto,
+) -> Result<SchemaDiffDto, IpcError> {
+    send(CompareSchemas { left, right }).await
+}
+
+/// Genera el plan ordenado de un diff; no ejecuta nada (F-09.3).
+pub async fn plan_migration(diff: SchemaDiffDto) -> Result<MigrationPlanDto, IpcError> {
+    send(PlanMigration { diff }).await
+}
+
+/// Aplica un plan de migración ya confirmado (F-09.4).
+///
+/// `confirmation` lleva el token firmado de `query.preview`, ligado a la conexión destino y al
+/// script exacto. `confirm_typed` solo viaja en producción destructiva con el nombre del
+/// esquema (o de la base si el esquema está vacío).
+pub async fn apply_migration(
+    plan: MigrationPlanDto,
+    confirmation: Option<QueryConfirmationDto>,
+    confirm_typed: Option<String>,
+) -> Result<MigrationOutcomeDto, IpcError> {
+    send(ApplyMigration {
+        plan,
+        confirmation,
+        confirm_typed,
+    })
+    .await
+}
+
+/// Página de filas de una tabla o vista (F-08.1), ya tipada y acotada por el dominio.
+pub async fn data_page(query: DataPageQuery) -> Result<DataPageDto, IpcError> {
+    send(query).await
+}
+
+/// Aplica cambios de filas por clave primaria (F-08.2/F-08.3).
+///
+/// El backend decide si la conexión es escribible, exige la confirmación tipada en producción
+/// y devuelve el SQL ejecutado con placeholders. La UI nunca construye ese SQL.
+pub async fn data_apply(apply: DataApply) -> Result<DataApplyResultDto, IpcError> {
+    send(apply).await
 }
 
 /// Página del keyspace Redis recorrida con `SCAN` por cursor (nunca `KEYS *`).

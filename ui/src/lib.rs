@@ -9,6 +9,7 @@ use leptos::prelude::*;
 mod app;
 pub mod brand;
 pub mod features;
+pub mod i18n;
 pub mod ipc;
 
 pub use app::App;

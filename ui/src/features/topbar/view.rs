@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Barra superior: búsqueda (Ctrl/⌘ K), asistente (Ctrl/⌘ I), avisos, ajustes y perfil.
+//! Barra superior: paleta de comandos (Ctrl/⌘ K), asistente (Ctrl/⌘ I), avisos, ajustes y perfil.
 
-use arka_db_contract::map::ServerStatusDto;
 use leptos::prelude::*;
 
-use super::model::{self, Hit, Target};
+use super::model::{self, Target};
 use crate::features::map::Workspace;
 use crate::features::settings::{Avatar, Shell, Tab};
 use crate::features::tree::model as tree;
+use crate::i18n::t;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Menu {
@@ -22,7 +22,8 @@ fn is_mac() -> bool {
         .is_some_and(|platform| platform.starts_with("Mac"))
 }
 
-fn open_hit(workspace: Workspace, target: Target) {
+/// Lleva la selección de una conexión, base o tabla al mapa y a la columna.
+pub(super) fn open_hit(workspace: Workspace, target: Target) {
     workspace.origin.set((50.0, 50.0));
     match target {
         Target::Connection(id) => {
@@ -51,150 +52,32 @@ fn open_hit(workspace: Workspace, target: Target) {
     }
 }
 
+/// Lanzador de la paleta: sustituye al campo de búsqueda, que ahora vive dentro de la paleta.
 #[component]
 fn Search() -> impl IntoView {
-    let workspace = expect_context::<Workspace>();
-    let query = RwSignal::new(String::new());
-    let focused = RwSignal::new(false);
-    let active = RwSignal::new(0_usize);
-    let input = NodeRef::<leptos::html::Input>::new();
-
-    let hits = Memo::new(move |_| {
-        workspace.map.with(|map| {
-            let servers = map
-                .as_ref()
-                .map(|map| map.servers.as_slice())
-                .unwrap_or(&[]);
-            workspace
-                .catalogs
-                .with(|catalogs| query.with(|query| model::search(servers, catalogs, query)))
-        })
-    });
-
+    let shell = expect_context::<Shell>();
     let shortcut = window_event_listener(leptos::ev::keydown, move |event| {
         if (event.ctrl_key() || event.meta_key()) && event.key().eq_ignore_ascii_case("k") {
             event.prevent_default();
-            if let Some(input) = input.get_untracked() {
-                let _ = input.focus();
-            }
+            shell.open_palette();
         }
     });
     on_cleanup(move || shortcut.remove());
 
-    // Las tablas se buscan en los catálogos: se cargan al entrar en la búsqueda.
-    let load_catalogs = move || {
-        let online: Vec<String> = workspace.map.with_untracked(|map| {
-            map.iter()
-                .flat_map(|map| &map.servers)
-                .filter(|server| server.status == ServerStatusDto::Online)
-                .map(|server| server.id.clone())
-                .collect()
-        });
-        for id in online {
-            workspace.load_catalog(id);
-        }
-    };
-
-    let choose = move |hit: Hit| {
-        query.set(String::new());
-        if let Some(input) = input.get_untracked() {
-            let _ = input.blur();
-        }
-        open_hit(workspace, hit.target);
-    };
-
-    let keys = move |event: leptos::ev::KeyboardEvent| {
-        let count = hits.with(Vec::len);
-        match event.key().as_str() {
-            "ArrowDown" if count > 0 => {
-                event.prevent_default();
-                active.update(|index| *index = (*index + 1) % count);
-            }
-            "ArrowUp" if count > 0 => {
-                event.prevent_default();
-                active.update(|index| *index = (*index + count - 1) % count);
-            }
-            "Enter" => {
-                if let Some(hit) = hits.with(|hits| hits.get(active.get_untracked()).cloned()) {
-                    choose(hit);
-                }
-            }
-            "Escape" => {
-                // Que el grafo no interprete este Escape.
-                event.stop_propagation();
-                query.set(String::new());
-                if let Some(input) = input.get_untracked() {
-                    let _ = input.blur();
-                }
-            }
-            _ => {}
-        }
-    };
-
     view! {
-        <div class="global-search">
+        <button
+            type="button"
+            class="global-search global-search--launcher"
+            aria-haspopup="dialog"
+            aria-label=move || t("topbar.search_aria")
+            on:click=move |_| shell.open_palette()
+        >
             <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
                 <circle cx="11" cy="11" r="7" /><path d="m21 21-5-5" />
             </svg>
-            <input
-                node_ref=input
-                type="search"
-                autocomplete="off"
-                aria-label="Buscar conexiones, bases y tablas"
-                placeholder="Buscar conexiones, bases y tablas…"
-                prop:value=move || query.get()
-                on:input=move |event| {
-                    active.set(0);
-                    query.set(event_target_value(&event));
-                }
-                on:focus=move |_| {
-                    focused.set(true);
-                    load_catalogs();
-                }
-                on:blur=move |_| focused.set(false)
-                on:keydown=keys
-            />
+            <span class="global-search__placeholder">{move || t("topbar.search_placeholder")}</span>
             <kbd>{if is_mac() { "⌘ K" } else { "Ctrl K" }}</kbd>
-            <Show when=move || focused.get() && query.with(|query| !query.trim().is_empty())>
-                <div class="popover global-search__results" role="listbox">
-                    {move || {
-                        let list = hits.get();
-                        if list.is_empty() {
-                            return view! { <p class="popover__empty">"Sin resultados"</p> }.into_any();
-                        }
-                        list.into_iter()
-                            .enumerate()
-                            .map(|(index, hit)| {
-                                let kind = match hit.target {
-                                    Target::Connection(_) => "connection",
-                                    Target::Database(_) => "database",
-                                    Target::Table(_) => "table",
-                                };
-                                let (label, detail) = (hit.label.clone(), hit.detail.clone());
-                                view! {
-                                    <button
-                                        type="button"
-                                        role="option"
-                                        class="popover__item"
-                                        aria-selected=move || (active.get() == index).to_string()
-                                        // mousedown: antes de que el input pierda el foco.
-                                        on:mousedown=move |event| {
-                                            event.prevent_default();
-                                            choose(hit.clone());
-                                        }
-                                    >
-                                        <span class=format!("tree-icon tree-icon--{kind}") aria-hidden="true"></span>
-                                        <span class="popover__label">{label}</span>
-                                        <span class="popover__detail">{detail}</span>
-                                    </button>
-                                }
-                            })
-                            .collect_view()
-                            .into_any()
-                    }}
-                </div>
-            </Show>
-        </div>
+        </button>
     }
 }
 
@@ -203,6 +86,13 @@ pub fn TopBar() -> impl IntoView {
     let workspace = expect_context::<Workspace>();
     let shell = expect_context::<Shell>();
     let menu = RwSignal::new(None::<Menu>);
+
+    // Abrir la paleta cierra los menús de la barra para no dejar capas superpuestas.
+    Effect::new(move |_| {
+        if shell.palette_open.get() {
+            menu.set(None);
+        }
+    });
 
     let notices = Memo::new(move |_| {
         workspace.map.with(|map| {
@@ -230,7 +120,7 @@ pub fn TopBar() -> impl IntoView {
     let display_name = move || {
         let name = shell.settings.get().display_name;
         if name.is_empty() {
-            "Tu perfil".to_owned()
+            t("topbar.profile").to_owned()
         } else {
             name
         }
@@ -243,8 +133,8 @@ pub fn TopBar() -> impl IntoView {
                 <button
                     type="button"
                     class="icon-button"
-                    title="Historial, consultas guardadas y auditoría"
-                    aria-label="Historial de consultas"
+                    title=move || t("topbar.history")
+                    aria-label=move || t("topbar.history")
                     on:click=move |_| workspace.open_history()
                 >
                     <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
@@ -255,8 +145,8 @@ pub fn TopBar() -> impl IntoView {
                 <button
                     type="button"
                     class="icon-button"
-                    title="Salud y consultas del motor"
-                    aria-label="Salud del motor"
+                    title=move || t("topbar.health")
+                    aria-label=move || t("topbar.health")
                     disabled=move || workspace.open.with(Option::is_none)
                     on:click=move |_| workspace.health_open.set(true)
                 >
@@ -267,8 +157,8 @@ pub fn TopBar() -> impl IntoView {
                 <button
                     type="button"
                     class="icon-button"
-                    title="Optimizar la base abierta"
-                    aria-label="Optimizar base de datos"
+                    title=move || t("topbar.optimize")
+                    aria-label=move || t("topbar.optimize")
                     disabled=move || workspace.open.with(Option::is_none)
                     on:click=move |_| {
                         workspace.health_open.set(false);
@@ -283,8 +173,8 @@ pub fn TopBar() -> impl IntoView {
                 <button
                     type="button"
                     class="icon-button icon-button--ai"
-                    title="Asistente IA"
-                    aria-label="Asistente IA"
+                    title=move || t("topbar.assistant")
+                    aria-label=move || t("topbar.assistant")
                     aria-pressed=move || shell.assistant_open.get().to_string()
                     on:click=move |_| shell.assistant_open.update(|open| *open = !*open)
                 >
@@ -296,8 +186,8 @@ pub fn TopBar() -> impl IntoView {
                 <button
                     type="button"
                     class="icon-button"
-                    title="Avisos"
-                    aria-label=move || format!("Avisos: {}", notices.with(Vec::len))
+                    title=move || t("topbar.notices")
+                    aria-label=move || format!("{}: {}", t("topbar.notices"), notices.with(Vec::len))
                     aria-expanded=move || (menu.get() == Some(Menu::Notices)).to_string()
                     on:click=move |_| toggle(Menu::Notices)
                 >
@@ -312,9 +202,9 @@ pub fn TopBar() -> impl IntoView {
                 <button
                     type="button"
                     class="icon-button"
-                    title="Configuración"
-                    aria-label="Configuración"
-                    on:click=move |_| open_settings(Tab::Profile)
+                    title=move || t("topbar.settings")
+                    aria-label=move || t("topbar.settings")
+                    on:click=move |_| open_settings(Tab::General)
                 >
                     <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
                         <circle cx="12" cy="12" r="3" />
@@ -341,12 +231,12 @@ pub fn TopBar() -> impl IntoView {
                 <div class="popover-dismiss" on:click=move |_| menu.set(None)></div>
             </Show>
             <Show when=move || menu.get() == Some(Menu::Notices)>
-                <div class="popover topbar__popover" aria-label="Avisos">
-                    <p class="popover__title">"Avisos"</p>
+                <div class="popover topbar__popover" aria-label=move || t("topbar.notices")>
+                    <p class="popover__title">{move || t("topbar.notices")}</p>
                     {move || {
                         let list = notices.get();
                         if list.is_empty() {
-                            return view! { <p class="popover__empty">"Todo responde."</p> }.into_any();
+                            return view! { <p class="popover__empty">{t("topbar.no_notices")}</p> }.into_any();
                         }
                         list.into_iter()
                             .map(|notice| {
@@ -373,10 +263,10 @@ pub fn TopBar() -> impl IntoView {
             <Show when=move || menu.get() == Some(Menu::Profile)>
                 <div class="popover topbar__popover" role="menu">
                     <button type="button" role="menuitem" class="popover__item" on:click=move |_| open_settings(Tab::Profile)>
-                        "Editar perfil"
+                        {move || t("topbar.edit_profile")}
                     </button>
                     <button type="button" role="menuitem" class="popover__item" on:click=move |_| open_settings(Tab::Assistant)>
-                        "Asistente IA"
+                        {move || t("topbar.assistant_settings")}
                     </button>
                 </div>
             </Show>

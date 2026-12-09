@@ -19,6 +19,7 @@ use super::model::{
 };
 use crate::features::health::model::{gap_reason_label, Window};
 use crate::features::map::Workspace;
+use crate::i18n::t;
 use crate::ipc;
 
 /// Estado reactivo del informe.
@@ -389,9 +390,9 @@ pub fn OptimizeDialog() -> impl IntoView {
     let refresh = move |_| state.load(workspace);
     let refresh_label = move || {
         if state.loading.get() {
-            "Actualizando…"
+            t("common.refreshing")
         } else {
-            "Refrescar"
+            t("advisor.refresh")
         }
     };
 
@@ -399,10 +400,10 @@ pub fn OptimizeDialog() -> impl IntoView {
         if let Some(message) = state.error.get() {
             return view! {
                 <div class="advisor-unavailable" role="alert">
-                    <strong>"No se pudo generar el informe"</strong>
+                    <strong>{move || t("advisor.error")}</strong>
                     <span>{message}</span>
                     <button type="button" class="button button--ghost" on:click=refresh>
-                        "Reintentar"
+                        {move || t("advisor.retry")}
                     </button>
                 </div>
             }
@@ -411,14 +412,14 @@ pub fn OptimizeDialog() -> impl IntoView {
         if state.loading.get() && state.report.get().is_none() {
             return view! {
                 <p class="advisor-empty" role="status" aria-live="polite">
-                    "Analizando la base de datos…"
+                    {move || t("advisor.loading")}
                 </p>
             }
             .into_any();
         }
         let Some(report) = state.report.get() else {
             return view! {
-                <p class="advisor-empty" role="status">"Sin informe todavía."</p>
+                <p class="advisor-empty" role="status">{move || t("advisor.empty")}</p>
             }
             .into_any();
         };
@@ -577,7 +578,7 @@ pub fn OptimizeDialog() -> impl IntoView {
                 <div class="settings-header advisor-header">
                     <div class="advisor-header__main">
                         <h2 id="advisor-title">
-                            "Optimizar · "
+                            {move || t("advisor.title")} " · "
                             <span class="advisor-header__target">{target_label}</span>
                         </h2>
                         {header_meta}
@@ -586,7 +587,7 @@ pub fn OptimizeDialog() -> impl IntoView {
                         <button
                             type="button"
                             class="icon-button"
-                            aria-label="Cerrar optimización"
+                            aria-label=move || t("advisor.close")
                             on:click=move |_| close()
                         >
                             "✕"

@@ -13,9 +13,10 @@ use crate::features::map::{Dialog, Workspace};
 use crate::features::query::QueryPanel;
 use crate::features::schema::SchemaView;
 use crate::features::settings::{SettingsDialog, Shell};
-use crate::features::topbar::TopBar;
+use crate::features::topbar::{CommandPalette, TopBar};
 use crate::features::tree::TreeView;
 use crate::features::wizard::ConnectionDialog;
+use crate::i18n::t;
 
 /// Pantalla principal: árbol a la izquierda y, al centro, el mapa de bases (F-03) o,
 /// tras el zoom, el grafo de tablas (F-04).
@@ -28,6 +29,11 @@ pub fn MapScreen() -> impl IntoView {
     Effect::new(move |_| {
         workspace.refresh();
         shell.reload();
+    });
+    // Cualquier cambio de ajustes (carga inicial, guardado o paleta) se refleja en el DOM.
+    Effect::new(move |_| {
+        let _ = shell.settings.get();
+        shell.apply_current();
     });
     let show_connections = RwSignal::new(true);
     let settings_open = Memo::new(move |_| shell.dialog.with(Option::is_some));
@@ -47,7 +53,7 @@ pub fn MapScreen() -> impl IntoView {
 
     view! {
         <div class="app-body">
-            <aside class="server-column" aria-label="Navegación">
+            <aside class="server-column" aria-label=move || t("sidebar.navigation")>
                 <div class="side-brand">
                     <img src=brand::logo_url() alt="" width="44" height="44" />
                     <h1>"Arka " <b>"DB"</b></h1>
@@ -62,7 +68,7 @@ pub fn MapScreen() -> impl IntoView {
                         <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
                             <path d="M3 11l9-8 9 8M5 9.5V21h5v-6h4v6h5V9.5" />
                         </svg>
-                        <span>"Inicio"</span>
+                        <span>{move || t("sidebar.home")}</span>
                     </button>
                     <button
                         type="button"
@@ -74,7 +80,7 @@ pub fn MapScreen() -> impl IntoView {
                             <ellipse cx="12" cy="5" rx="8" ry="3" />
                             <path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" />
                         </svg>
-                        <span>"Conexiones"</span>
+                        <span>{move || t("sidebar.connections")}</span>
                         <span class="count-badge">
                             {move || workspace.map.with(|map| map.as_ref().map_or(0, |map| map.servers.len()))}
                         </span>
@@ -87,7 +93,7 @@ pub fn MapScreen() -> impl IntoView {
                 </div>
                 <div class="column-footer">
                     <button type="button" class="button button--ghost" on:click=create_connection>
-                        "+ Nueva conexión"
+                        {move || t("sidebar.new_connection")}
                     </button>
                 </div>
             </aside>
@@ -99,17 +105,17 @@ pub fn MapScreen() -> impl IntoView {
                 <div
                     class="stage__layer stage__map"
                     class:stage__map--behind=move || is_open.get()
-                    aria-label="Mapa de servidores y bases de datos"
+                    aria-label=move || t("map.canvas_aria")
                 >
                     <Show
                         when=move || has_servers.get()
                         fallback=move || view! {
                             <div class="map-empty">
                                 <img class="map-empty__logo" src=brand::logo_url() alt="Arka DB" width="148" height="148" />
-                                <h1>"Tu mapa de datos"</h1>
-                                <p class="map-empty__lead">"Crea una conexión para ver tus bases aquí."</p>
+                                <h1>{move || t("map.empty_title")}</h1>
+                                <p class="map-empty__lead">{move || t("map.empty_lead")}</p>
                                 <button type="button" class="button button--primary" on:click=create_connection>
-                                    "Crear mi primera conexión"
+                                    {move || t("map.first_connection")}
                                 </button>
                             </div>
                         }
@@ -144,6 +150,7 @@ pub fn MapScreen() -> impl IntoView {
             <Show when=move || workspace.optimize_open.get()>
                 <OptimizeDialog />
             </Show>
+            <CommandPalette />
             {move || workspace.dialog.get().map(|dialog| match dialog {
                 Dialog::Backup(connection) => {
                     let summary = workspace

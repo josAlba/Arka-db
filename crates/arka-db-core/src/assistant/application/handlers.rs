@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use arka_db_contract::assistant::{
     AiModelDto, AskAssistant, AssistantAnswerDto, ChatRoleDto, ContextPreviewDto, ContextTargetDto,
-    ForgetApiKey, GetSettings, ListModels, PreviewContext, RewriteSql, SaveAiSettings, SaveProfile,
-    SettingsDto, SqlRewriteSuggestionDto,
+    ForgetApiKey, GetSettings, ListModels, PreviewContext, RewriteSql, SaveAiSettings,
+    SavePreferences, SaveProfile, SettingsDto, SqlRewriteSuggestionDto,
 };
 
 use super::{
@@ -14,7 +14,7 @@ use super::{
 };
 use crate::assistant::domain::{
     estimate_tokens, extract_proposal, redact, rewrite_system_prompt, rewrite_user_prompt,
-    schema_context, system_prompt, AiSettings, SchemaContext, UserProfile,
+    schema_context, system_prompt, AiSettings, Preferences, SchemaContext, UserProfile,
 };
 use crate::catalog::application::CatalogReader;
 use crate::connections::application::{ConnectionReader, SecretReader};
@@ -59,12 +59,20 @@ impl GetSettingsHandler {
 impl Handler<GetSettings> for GetSettingsHandler {
     async fn handle(&self, _message: GetSettings, _ctx: &Ctx) -> AppResult<SettingsDto> {
         let settings = self.settings.get()?;
+        let preferences = &settings.preferences;
         Ok(SettingsDto {
             display_name: settings.profile.display_name().to_owned(),
             email: settings.profile.email().to_owned(),
             ai_model: settings.ai.model().map(str::to_owned),
             context_length: settings.ai.context_length(),
             has_api_key: self.keys.exists()?,
+            theme: preferences.theme().as_str().to_owned(),
+            reduce_motion: preferences.reduce_motion(),
+            density: preferences.density().as_str().to_owned(),
+            language: preferences.language().as_str().to_owned(),
+            editor_font_size: preferences.editor_font_size(),
+            row_limit: preferences.row_limit(),
+            statement_timeout_ms: preferences.statement_timeout_ms(),
         })
     }
 }
@@ -84,6 +92,34 @@ impl Handler<SaveProfile> for SaveProfileHandler {
     async fn handle(&self, message: SaveProfile, _ctx: &Ctx) -> AppResult<()> {
         let mut settings = self.settings.get()?;
         settings.profile = UserProfile::new(&message.display_name, &message.email)?;
+        self.settings.save(&settings)
+    }
+}
+
+pub struct SavePreferencesHandler {
+    settings: Arc<dyn SettingsRepository>,
+}
+
+impl SavePreferencesHandler {
+    pub fn new(settings: Arc<dyn SettingsRepository>) -> Self {
+        Self { settings }
+    }
+}
+
+#[async_trait::async_trait]
+impl Handler<SavePreferences> for SavePreferencesHandler {
+    async fn handle(&self, message: SavePreferences, _ctx: &Ctx) -> AppResult<()> {
+        let preferences = Preferences::new(
+            &message.theme,
+            message.reduce_motion,
+            &message.density,
+            &message.language,
+            message.editor_font_size,
+            message.row_limit,
+            message.statement_timeout_ms,
+        )?;
+        let mut settings = self.settings.get()?;
+        settings.preferences = preferences;
         self.settings.save(&settings)
     }
 }
@@ -686,6 +722,83 @@ mod tests {
 
         run(&ForgetApiKeyHandler::new(world.keys.clone()), ForgetApiKey).expect("olvidar");
         assert!(!run(&get, GetSettings).expect("ajustes").has_api_key);
+    }
+
+    #[test]
+    fn f_13_settings_without_saved_preferences_report_the_defaults() {
+        let world = world();
+
+        let get = GetSettingsHandler::new(world.settings.clone(), world.keys.clone());
+        let dto = run(&get, GetSettings).expect("ajustes");
+
+        assert_eq!(dto.theme, "dark");
+        assert!(!dto.reduce_motion);
+        assert_eq!(dto.density, "comfortable");
+        assert_eq!(dto.language, "es");
+        assert_eq!(dto.editor_font_size, 13);
+        assert_eq!(dto.row_limit, 10_000);
+        assert_eq!(dto.statement_timeout_ms, 0);
+    }
+
+    #[test]
+    fn f_13_saved_preferences_come_back_and_keep_the_profile_and_the_assistant() {
+        let world = world();
+        world.configure();
+        run(
+            &SaveProfileHandler::new(world.settings.clone()),
+            SaveProfile {
+                display_name: "Ada".to_owned(),
+                email: "ada@example.com".to_owned(),
+            },
+        )
+        .expect("perfil");
+        run(
+            &SavePreferencesHandler::new(world.settings.clone()),
+            SavePreferences {
+                theme: "light".to_owned(),
+                reduce_motion: true,
+                density: "compact".to_owned(),
+                language: "en".to_owned(),
+                editor_font_size: 18,
+                row_limit: 500,
+                statement_timeout_ms: 30_000,
+            },
+        )
+        .expect("preferencias");
+
+        let get = GetSettingsHandler::new(world.settings.clone(), world.keys.clone());
+        let dto = run(&get, GetSettings).expect("ajustes");
+        assert_eq!(dto.theme, "light");
+        assert!(dto.reduce_motion);
+        assert_eq!(dto.density, "compact");
+        assert_eq!(dto.language, "en");
+        assert_eq!(dto.editor_font_size, 18);
+        assert_eq!(dto.row_limit, 500);
+        assert_eq!(dto.statement_timeout_ms, 30_000);
+        assert_eq!(dto.display_name, "Ada");
+        assert_eq!(dto.ai_model.as_deref(), Some("vendor/model"));
+        assert_eq!(world.keys.get().expect("clave").as_deref(), Some("clave"));
+    }
+
+    #[test]
+    fn f_13_invalid_preferences_are_rejected_without_touching_the_store() {
+        let world = world();
+
+        let error = run(
+            &SavePreferencesHandler::new(world.settings.clone()),
+            SavePreferences {
+                theme: "neon".to_owned(),
+                reduce_motion: false,
+                density: "comfortable".to_owned(),
+                language: "es".to_owned(),
+                editor_font_size: 13,
+                row_limit: 10_000,
+                statement_timeout_ms: 0,
+            },
+        )
+        .expect_err("tema inválido");
+        assert_eq!(error.code(), "settings.invalid-theme");
+        assert_eq!(world.settings.get().expect("leer"), Settings::default());
     }
 
     #[test]

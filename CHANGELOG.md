@@ -6,6 +6,31 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
 > **En desarrollo.** `v0.1.0` se etiquetó pero no llegó a publicarse. El changelog registra la documentación, las
 > decisiones y el código que ya compila y pasa CI.
 
+## [0.5.0] - 2026-12-09
+
+Oleadas **Datos/esquema** y **Productividad**: edición de datos, DDL/diff/migraciones, ajustes, tema claro, paleta de
+comandos e i18n del chrome principal.
+
+### Added
+- Explorador/edición de datos: grid paginado/ordenado, edición inline por tipo, borrador por PK, aplicar/borrar y
+  guardias de solo lectura/sin PK (sin INSERT/duplicar todavía).
+- DDL por tabla, comparación de esquemas con diff por objeto/riesgo y plan de migración con up/down e impacto.
+- Wizard de migración con token firmado, confirmación tipada en producción y paso fallido; transacción PG/SQLite y
+  aviso de no atomicidad en MySQL/MariaDB.
+- Ajustes General/Editor: tema oscuro/claro/sistema, densidad, movimiento reducido, idioma, tamaño de fuente, límite de
+  filas y timeout.
+- Paleta de comandos `Ctrl/Cmd+K` con acciones reales y búsqueda difusa.
+- i18n es/en del chrome principal, tema claro y `prefers-reduced-motion`.
+
+### Security
+- Migraciones destructivas con token ligado a conexión+script, nombre tipado en producción y sesión desbloqueada.
+- Datos con UPDATE/DELETE por PK, transacción y binding nativo; sin PK solo lectura.
+
+### Known limitations
+- i18n profundo incompleto (algunas tablas/formularios siguen en español).
+- INSERT/duplicar en datos y rollback automático de migraciones quedan para iteración.
+- DDL no cubre índices/secuencias/rutinas/triggers/vistas (no están en el catálogo normalizado).
+
 ## [0.3.0] - 2026-12-09
 
 Oleada **«Consultar»**: editor SQL real, resultados en streaming, seguridad de solo lectura, salud y optimizador,

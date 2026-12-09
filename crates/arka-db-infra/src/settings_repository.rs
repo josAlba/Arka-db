@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use arka_db_core::assistant::application::{SettingsReader, SettingsWriter};
-use arka_db_core::assistant::domain::{AiSettings, Settings, UserProfile};
+use arka_db_core::assistant::domain::{AiSettings, Preferences, Settings, UserProfile};
 use arka_db_core::shared::{AppResult, DomainError};
 use rusqlite::{params, Connection};
 
@@ -57,6 +57,22 @@ impl SettingsReader for SqliteSettingsRepository {
             .collect::<Result<_, _>>()
             .map_err(storage)?;
         let text = |key: &str| values.get(key).map(String::as_str);
+        let number = |key: &str| values.get(key).and_then(|value| value.parse::<u32>().ok());
+        let defaults = Preferences::default();
+        let reduce_motion = text("ui.reduce_motion").map_or(defaults.reduce_motion(), |value| {
+            matches!(value, "true" | "1")
+        });
+        let preferences = Preferences::new(
+            text("ui.theme").unwrap_or_else(|| defaults.theme().as_str()),
+            reduce_motion,
+            text("ui.density").unwrap_or_else(|| defaults.density().as_str()),
+            text("ui.language").unwrap_or_else(|| defaults.language().as_str()),
+            number("editor.font_size").unwrap_or(defaults.editor_font_size()),
+            number("editor.row_limit").unwrap_or(defaults.row_limit()),
+            number("editor.statement_timeout_ms").unwrap_or(defaults.statement_timeout_ms()),
+        )
+        // Un valor corrupto en disco nunca impide abrir la app: vuelven los valores por defecto.
+        .unwrap_or(defaults);
         Ok(Settings {
             profile: UserProfile::new(
                 text("profile.name").unwrap_or_default(),
@@ -66,6 +82,7 @@ impl SettingsReader for SqliteSettingsRepository {
                 text("ai.model"),
                 text("ai.context_length").and_then(|value| value.parse().ok()),
             )?,
+            preferences,
         })
     }
 }
@@ -86,6 +103,31 @@ impl SettingsWriter for SqliteSettingsRepository {
                     .context_length()
                     .map_or_else(String::new, |length| length.to_string()),
             ),
+            ("ui.theme", settings.preferences.theme().as_str().to_owned()),
+            (
+                "ui.reduce_motion",
+                settings.preferences.reduce_motion().to_string(),
+            ),
+            (
+                "ui.density",
+                settings.preferences.density().as_str().to_owned(),
+            ),
+            (
+                "ui.language",
+                settings.preferences.language().as_str().to_owned(),
+            ),
+            (
+                "editor.font_size",
+                settings.preferences.editor_font_size().to_string(),
+            ),
+            (
+                "editor.row_limit",
+                settings.preferences.row_limit().to_string(),
+            ),
+            (
+                "editor.statement_timeout_ms",
+                settings.preferences.statement_timeout_ms().to_string(),
+            ),
         ];
         let mut connection = self.lock()?;
         let transaction = connection.transaction().map_err(storage)?;
@@ -104,7 +146,101 @@ impl SettingsWriter for SqliteSettingsRepository {
 
 #[cfg(test)]
 mod tests {
+    use arka_db_core::assistant::domain::Preferences;
+
     use super::*;
+
+    fn temp_store(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("arka-ajustes-{}-{name}.sqlite", std::process::id()))
+    }
+
+    #[test]
+    fn f_13_preferences_survive_reopening_the_store() {
+        let path = temp_store("preferences");
+        let _ = std::fs::remove_file(&path);
+
+        let mut settings = SqliteSettingsRepository::open(&path)
+            .expect("abrir")
+            .get()
+            .expect("vacío");
+        assert_eq!(settings.preferences, Preferences::default());
+
+        settings.preferences =
+            Preferences::new("light", true, "compact", "en", 20, 250, 15_000).expect("prefs");
+        SqliteSettingsRepository::open(&path)
+            .expect("abrir")
+            .save(&settings)
+            .expect("guardar");
+
+        let reopened = SqliteSettingsRepository::open(&path).expect("abrir");
+        assert_eq!(reopened.get().expect("leer"), settings);
+        std::fs::remove_file(path).expect("limpiar");
+    }
+
+    #[test]
+    fn f_13_corrupt_preferences_fall_back_to_defaults() {
+        let path = temp_store("corrupt");
+        let _ = std::fs::remove_file(&path);
+        let store = SqliteSettingsRepository::open(&path).expect("abrir");
+        store
+            .lock()
+            .expect("lock")
+            .execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+                params!["ui.theme", "neon"],
+            )
+            .expect("sembrar valor inválido");
+
+        assert_eq!(
+            store.get().expect("leer").preferences,
+            Preferences::default()
+        );
+        std::fs::remove_file(path).expect("limpiar");
+    }
+
+    #[test]
+    fn f_13_settings_store_only_non_secret_keys() {
+        let path = temp_store("keys");
+        let _ = std::fs::remove_file(&path);
+        let mut settings = SqliteSettingsRepository::open(&path)
+            .expect("abrir")
+            .get()
+            .expect("vacío");
+        settings.preferences =
+            Preferences::new("system", false, "comfortable", "es", 14, 1_000, 0).expect("prefs");
+        SqliteSettingsRepository::open(&path)
+            .expect("abrir")
+            .save(&settings)
+            .expect("guardar");
+
+        let connection = Connection::open(&path).expect("abrir crudo");
+        let mut statement = connection
+            .prepare("SELECT key FROM settings ORDER BY key")
+            .expect("consulta");
+        let mut keys = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .expect("filas")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("claves");
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "ai.context_length",
+                "ai.model",
+                "editor.font_size",
+                "editor.row_limit",
+                "editor.statement_timeout_ms",
+                "profile.email",
+                "profile.name",
+                "ui.density",
+                "ui.language",
+                "ui.reduce_motion",
+                "ui.theme",
+            ]
+        );
+        std::fs::remove_file(path).expect("limpiar");
+    }
 
     #[test]
     fn f_11_settings_survive_reopening_the_store() {
