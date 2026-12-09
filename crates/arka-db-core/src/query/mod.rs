@@ -18,6 +18,7 @@ pub use domain::{
 
 /// Los adaptadores no dependen del contrato; lo reciben reexportado por el núcleo.
 pub use arka_db_contract::query::{
-    QUERY_FAILED, QUERY_FINISHED, QUERY_PHASE, QUERY_ROWS, QUERY_STARTED, QUERY_STATEMENT,
+    QueryConfirmationDto, QUERY_FAILED, QUERY_FINISHED, QUERY_PHASE, QUERY_ROWS, QUERY_STARTED,
+    QUERY_STATEMENT,
 };
 pub use arka_db_contract::StreamEvent;
