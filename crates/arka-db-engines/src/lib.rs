@@ -18,6 +18,8 @@ use arka_db_core::shared::{AppResult, Ctx, DomainError};
 mod backup;
 mod backup_router;
 mod catalog_router;
+mod data_router;
+mod data_sql;
 mod driver_registry;
 mod health_router;
 mod health_util;
@@ -35,16 +37,17 @@ pub mod tunnel;
 pub use backup::{BackupSettings, MySqlBackup, PostgresBackup, SqliteBackup};
 pub use backup_router::{DumpRouter, RestoreRouter};
 pub use catalog_router::CatalogReaderRouter;
+pub use data_router::DataRouter;
 pub use driver_registry::StaticDriverRegistry;
 pub use health_router::{HealthReaderRouter, HealthRouter, QueryStatsReaderRouter};
 pub use influxdb::InfluxDbCatalogReader;
 pub use keyvalue_router::KeyValueRouter;
 pub use map_cache::{MapCatalogCache, DEFAULT_MAP_CACHE_TTL};
-pub use mysql::{MySqlHealth, MySqlQueryExecutor, MysqlCatalogReader};
-pub use postgres::{PostgresCatalogReader, PostgresHealth, PostgresQueryExecutor};
+pub use mysql::{MySqlData, MySqlHealth, MySqlQueryExecutor, MysqlCatalogReader};
+pub use postgres::{PostgresCatalogReader, PostgresData, PostgresHealth, PostgresQueryExecutor};
 pub use query_router::QueryExecutorRouter;
 pub use redis::{RedisCatalogReader, RedisHealth};
-pub use sqlite::{SqliteCatalogReader, SqliteHealth, SqliteQueryExecutor};
+pub use sqlite::{SqliteCatalogReader, SqliteData, SqliteHealth, SqliteQueryExecutor};
 
 /// Motores con adaptador real disponible en esta build.
 pub const IMPLEMENTED_ENGINES: &[EngineKind] = &[

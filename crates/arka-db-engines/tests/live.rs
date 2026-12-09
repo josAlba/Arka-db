@@ -14,19 +14,23 @@ use arka_db_core::connections::{
     ConnectionId, ConnectionName, ConnectionProfile, ConnectionSecrets, Environment,
     ReadOnlyPolicy, ServerTarget, SqlitePath, SshAuth, SshTunnel, TlsMode,
 };
+use arka_db_core::data::{
+    CellEdit, DataApplyRequest, DataReader, DataWriter, PageRequest, RowPatch,
+};
 use arka_db_core::health::{
     HealthReader, HealthStatus, QueryStatOrder, QueryStatPage, QueryStatsFilter, QueryStatsReader,
 };
 use arka_db_core::keyvalue::application::{KeyValueReader, RedisCommandExecutor};
 use arka_db_core::keyvalue::domain::{KeyKind, KeyScan, KeyValue, RedisCommand};
 use arka_db_core::query::{
-    PhaseStatus, QueryExecutor, QueryOptions, QueryOutcome, QueryPhase, SqlStatement,
+    CellValue, PhaseStatus, QueryExecutor, QueryOptions, QueryOutcome, QueryPhase, SqlStatement,
 };
 use arka_db_core::query::{StreamEvent, QUERY_PHASE, QUERY_ROWS};
 use arka_db_core::shared::{CancelToken, Clock, Ctx, EventSink, Timestamp};
 use arka_db_engines::tunnel::TunnelSettings;
 use arka_db_engines::{
-    CatalogReaderRouter, HealthRouter, KeyValueRouter, MySqlQueryExecutor, PostgresQueryExecutor,
+    CatalogReaderRouter, DataRouter, HealthRouter, KeyValueRouter, MySqlQueryExecutor,
+    PostgresQueryExecutor,
 };
 
 struct FixedClock;
@@ -1404,5 +1408,319 @@ fn f_10_1_2_3_live_redis_keyspace_inspector_and_console() {
             .run(&profile, &secret, &command(cleanup), false, &ctx)
             .await
             .expect("limpieza final");
+    });
+}
+
+async fn run_sql(
+    executor: &dyn QueryExecutor,
+    profile: &ConnectionProfile,
+    secret: &ConnectionSecrets,
+    sql: &str,
+) {
+    executor
+        .execute(
+            profile,
+            secret,
+            &SqlStatement::new(sql).expect("SQL válido"),
+            QueryOptions::default(),
+            &Ctx::new(),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{sql}: {error:?}"));
+}
+
+/// Ejecuta un fixture versionado sentencia a sentencia (sin `;` dentro de literales).
+async fn run_script(
+    executor: &dyn QueryExecutor,
+    profile: &ConnectionProfile,
+    secret: &ConnectionSecrets,
+    script: &str,
+) {
+    let cleaned = script
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("--"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for statement in cleaned.split(';').map(str::trim) {
+        if !statement.is_empty() {
+            run_sql(executor, profile, secret, statement).await;
+        }
+    }
+}
+
+fn update_patch(id: i64, name: &str) -> RowPatch {
+    RowPatch::new(
+        vec![CellEdit::new("id", CellValue::Int(id)).expect("id")],
+        vec![CellEdit::new("name", CellValue::Text(name.to_owned())).expect("nombre")],
+    )
+    .expect("fila")
+}
+
+fn delete_patch(id: i64) -> RowPatch {
+    RowPatch::new(
+        vec![CellEdit::new("id", CellValue::Int(id)).expect("id")],
+        Vec::new(),
+    )
+    .expect("fila")
+}
+
+#[test]
+#[ignore = "necesita servidores reales"]
+fn f_08_live_postgres_data_pages_and_edits() {
+    let Some(p) = port("ARKA_LIVE_POSTGRES") else {
+        return;
+    };
+    runtime().block_on(async {
+        let profile = profile(ConnectionProfile::postgres, p, Some("shop"), Some("arka"));
+        let secret = password("arka-secret");
+        let executor = PostgresQueryExecutor::new();
+        let data = DataRouter::new();
+
+        run_script(
+            &executor,
+            &profile,
+            &secret,
+            include_str!("fixtures/data_shop_postgres.sql"),
+        )
+        .await;
+
+        let request = PageRequest::new(
+            "shop",
+            "public",
+            "arka_data_fixture",
+            1,
+            0,
+            Some("id".to_owned()),
+            false,
+        )
+        .expect("página");
+        let page = data
+            .page(&profile, &secret, &request, &Ctx::new())
+            .await
+            .expect("página PostgreSQL");
+        assert_eq!(page.columns().len(), 3);
+        assert_eq!(page.rows().len(), 1);
+        assert_eq!(page.rows()[0][0], CellValue::Int(1));
+        assert_eq!(page.rows()[0][1], CellValue::Text("Ana".to_owned()));
+        assert_eq!(page.total(), Some(2));
+        assert_eq!(page.next_offset(), Some(1));
+
+        let update = DataApplyRequest::new(
+            "shop",
+            "public",
+            "arka_data_fixture",
+            vec![update_patch(1, "Ana María")],
+            None,
+        )
+        .expect("update");
+        let result = data
+            .apply(&profile, &secret, &update, &Ctx::new())
+            .await
+            .expect("update PostgreSQL");
+        assert_eq!(result.affected(), 1);
+        assert!(result.sql_preview().contains("$1"));
+        assert!(!result.sql_preview().contains("Ana María"));
+
+        let page = data
+            .page(&profile, &secret, &request, &Ctx::new())
+            .await
+            .expect("releer");
+        assert_eq!(
+            page.rows()[0][1],
+            CellValue::Text("Ana María".to_owned()),
+            "el update se persiste"
+        );
+
+        let delete = DataApplyRequest::new(
+            "shop",
+            "public",
+            "arka_data_fixture",
+            vec![delete_patch(2)],
+            None,
+        )
+        .expect("delete");
+        let result = data
+            .apply(&profile, &secret, &delete, &Ctx::new())
+            .await
+            .expect("delete PostgreSQL");
+        assert_eq!(result.affected(), 1);
+
+        let locked = profile.clone().with_read_only(ReadOnlyPolicy::Locked);
+        let error = data
+            .apply(&locked, &secret, &update, &Ctx::new())
+            .await
+            .expect_err("solo lectura");
+        assert_eq!(error.code(), "data.read-only");
+        let page = data
+            .page(&locked, &secret, &request, &Ctx::new())
+            .await
+            .expect("lectura en solo lectura");
+        assert_eq!(page.rows().len(), 1);
+
+        run_sql(
+            &executor,
+            &profile,
+            &secret,
+            "CREATE TABLE arka_data_no_pk (name text)",
+        )
+        .await;
+        let no_pk = DataApplyRequest::new(
+            "shop",
+            "public",
+            "arka_data_no_pk",
+            vec![update_patch(1, "X")],
+            None,
+        )
+        .expect("petición");
+        let error = data
+            .apply(&profile, &secret, &no_pk, &Ctx::new())
+            .await
+            .expect_err("sin PK");
+        assert_eq!(error.code(), "data.no-primary-key");
+
+        run_sql(
+            &executor,
+            &profile,
+            &secret,
+            "DROP TABLE IF EXISTS arka_data_fixture",
+        )
+        .await;
+        run_sql(
+            &executor,
+            &profile,
+            &secret,
+            "DROP TABLE IF EXISTS arka_data_no_pk",
+        )
+        .await;
+    });
+}
+
+#[test]
+#[ignore = "necesita servidores reales"]
+fn f_08_live_mysql_data_pages_and_edits() {
+    let Some(p) = port("ARKA_LIVE_MYSQL") else {
+        return;
+    };
+    runtime().block_on(async {
+        let profile = profile(ConnectionProfile::mysql, p, Some("shop"), Some("arka"));
+        let secret = password("arka-secret");
+        let executor = MySqlQueryExecutor::new();
+        let data = DataRouter::new();
+
+        run_script(
+            &executor,
+            &profile,
+            &secret,
+            include_str!("fixtures/data_shop_mysql.sql"),
+        )
+        .await;
+
+        let request = PageRequest::new(
+            "shop",
+            "shop",
+            "arka_data_fixture",
+            10,
+            0,
+            Some("id".to_owned()),
+            false,
+        )
+        .expect("página");
+        let page = data
+            .page(&profile, &secret, &request, &Ctx::new())
+            .await
+            .expect("página MySQL");
+        assert_eq!(page.columns().len(), 3);
+        assert_eq!(page.rows().len(), 2);
+        assert_eq!(page.rows()[0][0], CellValue::Int(1));
+        assert_eq!(page.rows()[0][1], CellValue::Text("Ana".to_owned()));
+        assert_eq!(page.total(), Some(2));
+
+        let update = DataApplyRequest::new(
+            "shop",
+            "shop",
+            "arka_data_fixture",
+            vec![update_patch(1, "Ana María")],
+            None,
+        )
+        .expect("update");
+        let result = data
+            .apply(&profile, &secret, &update, &Ctx::new())
+            .await
+            .expect("update MySQL");
+        assert_eq!(result.affected(), 1);
+        assert!(result.sql_preview().contains("?"));
+        assert!(!result.sql_preview().contains("Ana María"));
+
+        let page = data
+            .page(&profile, &secret, &request, &Ctx::new())
+            .await
+            .expect("releer");
+        assert_eq!(
+            page.rows()[0][1],
+            CellValue::Text("Ana María".to_owned()),
+            "el update se persiste"
+        );
+
+        let delete = DataApplyRequest::new(
+            "shop",
+            "shop",
+            "arka_data_fixture",
+            vec![delete_patch(2)],
+            None,
+        )
+        .expect("delete");
+        let result = data
+            .apply(&profile, &secret, &delete, &Ctx::new())
+            .await
+            .expect("delete MySQL");
+        assert_eq!(result.affected(), 1);
+
+        let locked = profile.clone().with_read_only(ReadOnlyPolicy::Locked);
+        let error = data
+            .apply(&locked, &secret, &update, &Ctx::new())
+            .await
+            .expect_err("solo lectura");
+        assert_eq!(error.code(), "data.read-only");
+        let page = data
+            .page(&locked, &secret, &request, &Ctx::new())
+            .await
+            .expect("lectura en solo lectura");
+        assert_eq!(page.rows().len(), 1);
+
+        run_sql(
+            &executor,
+            &profile,
+            &secret,
+            "CREATE TABLE arka_data_no_pk (name VARCHAR(100))",
+        )
+        .await;
+        let no_pk = DataApplyRequest::new(
+            "shop",
+            "shop",
+            "arka_data_no_pk",
+            vec![update_patch(1, "X")],
+            None,
+        )
+        .expect("petición");
+        let error = data
+            .apply(&profile, &secret, &no_pk, &Ctx::new())
+            .await
+            .expect_err("sin PK");
+        assert_eq!(error.code(), "data.no-primary-key");
+
+        run_sql(
+            &executor,
+            &profile,
+            &secret,
+            "DROP TABLE IF EXISTS arka_data_fixture",
+        )
+        .await;
+        run_sql(
+            &executor,
+            &profile,
+            &secret,
+            "DROP TABLE IF EXISTS arka_data_no_pk",
+        )
+        .await;
     });
 }

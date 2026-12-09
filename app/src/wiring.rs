@@ -15,6 +15,7 @@ use arka_db_contract::connection::{
     ListConnections, ReadConnection, SetConnectionGroup, SetFavorite, TestConnection,
     UnlockConnection, UpdateAppearance, UpdateConnection,
 };
+use arka_db_contract::data::{DataApply, DataPageQuery};
 use arka_db_contract::driver::ListDrivers;
 use arka_db_contract::health::{ReadHealth, ReadQueryStats};
 use arka_db_contract::history::{
@@ -43,6 +44,9 @@ use arka_db_core::connections::application::{
     TestConnectionHandler, UnlockConnectionHandler, UpdateAppearanceHandler,
     UpdateConnectionHandler,
 };
+use arka_db_core::data::application::{
+    ApplyDataChangesHandler, DataReader, DataWriter, ReadDataPageHandler,
+};
 use arka_db_core::drivers::application::{DriverRegistry, ListDriversHandler};
 use arka_db_core::health::application::{
     HealthReader, QueryStatsReader, ReadHealthHandler, ReadQueryStatsHandler,
@@ -65,8 +69,8 @@ use arka_db_core::schema::application::ReadSchemaGraphHandler;
 use arka_db_core::shared::{AppResult, Bus, Clock, IdGenerator};
 use arka_db_core::system::{PingHandler, PingQuery};
 use arka_db_engines::{
-    BackupSettings, CatalogReaderRouter, DumpRouter, HealthRouter, KeyValueRouter, MapCatalogCache,
-    QueryExecutorRouter, RestoreRouter, StaticDriverRegistry,
+    BackupSettings, CatalogReaderRouter, DataRouter, DumpRouter, HealthRouter, KeyValueRouter,
+    MapCatalogCache, QueryExecutorRouter, RestoreRouter, StaticDriverRegistry,
 };
 use arka_db_infra::{
     KeyringSecretStore, OpenRouterProvider, SqliteHistoryRepository, SqliteProfileRepository,
@@ -103,6 +107,9 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
     // Una sola caché de catálogo: el mapa la usa en lote y leer/refrescar invalida su entrada.
     let catalog_reader: Arc<dyn CatalogReader> = Arc::new(MapCatalogCache::new(catalog_router));
     let query_executor: Arc<dyn QueryExecutor> = Arc::new(QueryExecutorRouter::new());
+    let data_router = Arc::new(DataRouter::new());
+    let data_reader: Arc<dyn DataReader> = data_router.clone();
+    let data_writer: Arc<dyn DataWriter> = data_router;
     let keyvalue_router = Arc::new(KeyValueRouter::new());
     let keyvalue_reader: Arc<dyn KeyValueReader> = keyvalue_router.clone();
     let redis_commands: Arc<dyn RedisCommandExecutor> = keyvalue_router;
@@ -245,6 +252,19 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
         Arc::clone(&session),
         query_recorder,
     ))?;
+    bus.register_query::<DataPageQuery, _>(ReadDataPageHandler::new(
+        Arc::clone(&connections_reader),
+        Arc::clone(&secrets_reader),
+        data_reader,
+    ))?;
+    bus.register_command::<DataApply, _>(
+        ApplyDataChangesHandler::new(
+            Arc::clone(&connections_reader),
+            Arc::clone(&secrets_reader),
+            data_writer,
+        )
+        .with_session_unlocks(Arc::clone(&session)),
+    )?;
     bus.register_query::<ListHistory, _>(ListHistoryHandler::new(history_reader))?;
     bus.register_command::<ClearHistory, _>(ClearHistoryHandler::new(history_writer))?;
     bus.register_query::<ListSavedQueries, _>(ListSavedQueriesHandler::new(saved_reader))?;

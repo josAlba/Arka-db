@@ -16,6 +16,7 @@ pub mod assistant;
 pub mod backup;
 pub mod catalog;
 pub mod connection;
+pub mod data;
 pub mod driver;
 pub mod health;
 pub mod history;
