@@ -8,6 +8,7 @@ use crate::features::advisor::OptimizeDialog;
 use crate::features::assistant::AssistantPanel;
 use crate::features::backup::BackupDialog;
 use crate::features::health::HealthDialog;
+use crate::features::history::HistoryDialog;
 use crate::features::map::{Dialog, Workspace};
 use crate::features::query::QueryPanel;
 use crate::features::schema::SchemaView;
@@ -136,6 +137,9 @@ pub fn MapScreen() -> impl IntoView {
             </Show>
             <Show when=move || workspace.health_open.get()>
                 <HealthDialog />
+            </Show>
+            <Show when=move || workspace.history_open.get()>
+                <HistoryDialog />
             </Show>
             <Show when=move || workspace.optimize_open.get()>
                 <OptimizeDialog />

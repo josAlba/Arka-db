@@ -43,6 +43,8 @@ pub struct Workspace {
     pub open: RwSignal<Option<DbRef>>,
     /// Diálogo de salud y consultas del motor (F-15.1/F-15.2).
     pub health_open: RwSignal<bool>,
+    /// Historial, consultas guardadas y auditoría (F-11.1/F-11.2/F-11.3).
+    pub history_open: RwSignal<bool>,
     /// Panel del asesor de optimización (F-21).
     pub optimize_open: RwSignal<bool>,
     /// SQL que «Abrir en el editor» deja pendiente; el panel lo consume y lo limpia.
@@ -68,6 +70,7 @@ impl Workspace {
             error: RwSignal::new(None),
             open: RwSignal::new(None),
             health_open: RwSignal::new(false),
+            history_open: RwSignal::new(false),
             optimize_open: RwSignal::new(false),
             editor_sql: RwSignal::new(None),
             selected: RwSignal::new(None),
@@ -303,6 +306,13 @@ impl Workspace {
     /// Abre el diálogo de copias y restauración para una conexión guardada.
     pub fn open_backup(self, connection: String) {
         self.dialog.set(Some(Dialog::Backup(connection)));
+    }
+
+    /// Abre el historial global: no exige una base abierta y comparte el filtro por conexión.
+    pub fn open_history(self) {
+        self.health_open.set(false);
+        self.optimize_open.set(false);
+        self.history_open.set(true);
     }
 
     /// Selecciona una tabla en el grafo y la expande en la columna.

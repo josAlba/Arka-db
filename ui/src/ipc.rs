@@ -22,6 +22,10 @@ use arka_db_contract::driver::{DriverDescriptorDto, ListDrivers};
 use arka_db_contract::health::{
     HealthSnapshotDto, QueryStatOrderDto, QueryStatPageDto, ReadHealth, ReadQueryStats,
 };
+use arka_db_contract::history::{
+    AuditPageDto, ClearHistory, DeleteSavedQuery, HistoryPageDto, ListAudit, ListHistory,
+    ListSavedQueries, SaveQuery, SavedQueryDto,
+};
 use arka_db_contract::map::{ServerMapDto, ServerMapQuery};
 use arka_db_contract::query::{ExecuteQuery, PreviewQuery, QueryConfirmationDto, QueryPreviewDto};
 use arka_db_contract::redis::{
@@ -240,6 +244,71 @@ pub async fn redis_command(
 /// Snapshot de salud de una conexión (F-15.1): estado, latencia, métricas y huecos.
 pub async fn health(connection: String) -> Result<HealthSnapshotDto, IpcError> {
     send(ReadHealth { connection }).await
+}
+
+/// Página del historial local de consultas (F-11.1), con el SQL ya redactado.
+///
+/// `connection = None` mezcla todas las conexiones; la UI nunca pide un SQL sin redactar.
+pub async fn list_history(
+    connection: Option<String>,
+    limit: u32,
+    offset: u32,
+) -> Result<HistoryPageDto, IpcError> {
+    send(ListHistory {
+        connection,
+        limit,
+        offset,
+    })
+    .await
+}
+
+/// Borra el historial completo o el de una conexión (F-11.1). No se puede deshacer.
+pub async fn clear_history(connection: Option<String>) -> Result<(), IpcError> {
+    send(ClearHistory { connection }).await
+}
+
+/// Consultas guardadas, opcionalmente filtradas por conexión (F-11.2).
+pub async fn list_saved_queries(
+    connection: Option<String>,
+) -> Result<Vec<SavedQueryDto>, IpcError> {
+    send(ListSavedQueries { connection }).await
+}
+
+/// Guarda una consulta nueva (F-11.2); solo persiste, nunca ejecuta SQL.
+pub async fn save_query(
+    name: String,
+    folder: Option<String>,
+    connection: Option<String>,
+    sql: String,
+    tags: Vec<String>,
+) -> Result<MutationId, IpcError> {
+    send(SaveQuery {
+        name,
+        folder,
+        connection,
+        sql,
+        tags,
+    })
+    .await
+}
+
+/// Elimina una consulta guardada (F-11.2). No se puede deshacer.
+pub async fn delete_saved_query(id: String) -> Result<(), IpcError> {
+    send(DeleteSavedQuery { id }).await
+}
+
+/// Página de auditoría (F-11.3) con acciones, riesgo, resultado y SQL redactado.
+pub async fn list_audit(
+    connection: Option<String>,
+    limit: u32,
+    offset: u32,
+) -> Result<AuditPageDto, IpcError> {
+    send(ListAudit {
+        connection,
+        limit,
+        offset,
+    })
+    .await
 }
 
 /// Inicia un dump en segundo plano (F-18). Devuelve el id del trabajo a seguir.

@@ -243,6 +243,18 @@ pub fn TopBar() -> impl IntoView {
                 <button
                     type="button"
                     class="icon-button"
+                    title="Historial, consultas guardadas y auditoría"
+                    aria-label="Historial de consultas"
+                    on:click=move |_| workspace.open_history()
+                >
+                    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                        <circle cx="12" cy="12" r="8.5" />
+                        <path d="M12 7.5V12l3 2" />
+                    </svg>
+                </button>
+                <button
+                    type="button"
+                    class="icon-button"
                     title="Salud y consultas del motor"
                     aria-label="Salud del motor"
                     disabled=move || workspace.open.with(Option::is_none)
