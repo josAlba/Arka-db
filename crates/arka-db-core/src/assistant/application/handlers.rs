@@ -3,9 +3,10 @@
 use std::sync::Arc;
 
 use arka_db_contract::assistant::{
-    AiModelDto, AskAssistant, AssistantAnswerDto, ChatRoleDto, ContextPreviewDto, ContextTargetDto,
-    ForgetApiKey, GetSettings, ListModels, PreviewContext, RewriteSql, SaveAiSettings,
-    SavePreferences, SaveProfile, SettingsDto, SqlRewriteSuggestionDto,
+    AiModelDto, AskAssistant, AssistantAnswerDto, ChatRoleDto, CompleteOnboarding,
+    ContextPreviewDto, ContextTargetDto, ForgetApiKey, GetSettings, ListModels, PreviewContext,
+    ResetOnboarding, RewriteSql, SaveAiSettings, SavePreferences, SaveProfile, SettingsDto,
+    SqlRewriteSuggestionDto,
 };
 
 use super::{
@@ -73,6 +74,7 @@ impl Handler<GetSettings> for GetSettingsHandler {
             editor_font_size: preferences.editor_font_size(),
             row_limit: preferences.row_limit(),
             statement_timeout_ms: preferences.statement_timeout_ms(),
+            onboarded: settings.onboarding.is_complete(),
         })
     }
 }
@@ -120,6 +122,44 @@ impl Handler<SavePreferences> for SavePreferencesHandler {
         )?;
         let mut settings = self.settings.get()?;
         settings.preferences = preferences;
+        self.settings.save(&settings)
+    }
+}
+
+pub struct CompleteOnboardingHandler {
+    settings: Arc<dyn SettingsRepository>,
+}
+
+impl CompleteOnboardingHandler {
+    pub fn new(settings: Arc<dyn SettingsRepository>) -> Self {
+        Self { settings }
+    }
+}
+
+#[async_trait::async_trait]
+impl Handler<CompleteOnboarding> for CompleteOnboardingHandler {
+    async fn handle(&self, _message: CompleteOnboarding, _ctx: &Ctx) -> AppResult<()> {
+        let mut settings = self.settings.get()?;
+        settings.onboarding.complete();
+        self.settings.save(&settings)
+    }
+}
+
+pub struct ResetOnboardingHandler {
+    settings: Arc<dyn SettingsRepository>,
+}
+
+impl ResetOnboardingHandler {
+    pub fn new(settings: Arc<dyn SettingsRepository>) -> Self {
+        Self { settings }
+    }
+}
+
+#[async_trait::async_trait]
+impl Handler<ResetOnboarding> for ResetOnboardingHandler {
+    async fn handle(&self, _message: ResetOnboarding, _ctx: &Ctx) -> AppResult<()> {
+        let mut settings = self.settings.get()?;
+        settings.onboarding.reset();
         self.settings.save(&settings)
     }
 }
@@ -778,6 +818,106 @@ mod tests {
         assert_eq!(dto.display_name, "Ada");
         assert_eq!(dto.ai_model.as_deref(), Some("vendor/model"));
         assert_eq!(world.keys.get().expect("clave").as_deref(), Some("clave"));
+    }
+
+    #[test]
+    fn f_13_onboarding_is_pending_until_it_is_completed_and_can_be_reset() {
+        let world = world();
+        let get = GetSettingsHandler::new(world.settings.clone(), world.keys.clone());
+
+        assert!(!run(&get, GetSettings).expect("ajustes").onboarded);
+
+        run(
+            &CompleteOnboardingHandler::new(world.settings.clone()),
+            CompleteOnboarding,
+        )
+        .expect("completar");
+        assert!(run(&get, GetSettings).expect("ajustes").onboarded);
+
+        run(
+            &ResetOnboardingHandler::new(world.settings.clone()),
+            ResetOnboarding,
+        )
+        .expect("resetear");
+        assert!(!run(&get, GetSettings).expect("ajustes").onboarded);
+    }
+
+    #[test]
+    fn f_13_completing_onboarding_keeps_profile_ai_and_preferences() {
+        let world = world();
+        world.configure();
+        run(
+            &SaveProfileHandler::new(world.settings.clone()),
+            SaveProfile {
+                display_name: "Ada".to_owned(),
+                email: "ada@example.com".to_owned(),
+            },
+        )
+        .expect("perfil");
+        run(
+            &SavePreferencesHandler::new(world.settings.clone()),
+            SavePreferences {
+                theme: "light".to_owned(),
+                reduce_motion: true,
+                density: "compact".to_owned(),
+                language: "en".to_owned(),
+                editor_font_size: 18,
+                row_limit: 500,
+                statement_timeout_ms: 30_000,
+            },
+        )
+        .expect("preferencias");
+
+        run(
+            &CompleteOnboardingHandler::new(world.settings.clone()),
+            CompleteOnboarding,
+        )
+        .expect("completar");
+
+        let get = GetSettingsHandler::new(world.settings.clone(), world.keys.clone());
+        let dto = run(&get, GetSettings).expect("ajustes");
+        assert!(dto.onboarded);
+        assert_eq!(dto.display_name, "Ada");
+        assert_eq!(dto.email, "ada@example.com");
+        assert_eq!(dto.ai_model.as_deref(), Some("vendor/model"));
+        assert_eq!(dto.theme, "light");
+        assert_eq!(dto.density, "compact");
+        assert_eq!(dto.language, "en");
+        assert_eq!(dto.editor_font_size, 18);
+        assert_eq!(dto.row_limit, 500);
+        assert_eq!(dto.statement_timeout_ms, 30_000);
+    }
+
+    #[test]
+    fn f_13_resetting_onboarding_only_flips_the_flag() {
+        let world = world();
+        world.configure();
+        run(
+            &SaveProfileHandler::new(world.settings.clone()),
+            SaveProfile {
+                display_name: "Ada".to_owned(),
+                email: String::new(),
+            },
+        )
+        .expect("perfil");
+        run(
+            &CompleteOnboardingHandler::new(world.settings.clone()),
+            CompleteOnboarding,
+        )
+        .expect("completar");
+
+        run(
+            &ResetOnboardingHandler::new(world.settings.clone()),
+            ResetOnboarding,
+        )
+        .expect("resetear");
+
+        let get = GetSettingsHandler::new(world.settings.clone(), world.keys.clone());
+        let dto = run(&get, GetSettings).expect("ajustes");
+        assert!(!dto.onboarded);
+        assert_eq!(dto.display_name, "Ada");
+        assert_eq!(dto.ai_model.as_deref(), Some("vendor/model"));
+        assert_eq!(dto.theme, "dark");
     }
 
     #[test]

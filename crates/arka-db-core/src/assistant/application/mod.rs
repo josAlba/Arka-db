@@ -4,9 +4,9 @@ mod handlers;
 mod ports;
 
 pub use handlers::{
-    AskAssistantHandler, ForgetApiKeyHandler, GetSettingsHandler, ListModelsHandler,
-    PreviewContextHandler, RewriteSqlHandler, SaveAiSettingsHandler, SavePreferencesHandler,
-    SaveProfileHandler, SchemaSource,
+    AskAssistantHandler, CompleteOnboardingHandler, ForgetApiKeyHandler, GetSettingsHandler,
+    ListModelsHandler, PreviewContextHandler, ResetOnboardingHandler, RewriteSqlHandler,
+    SaveAiSettingsHandler, SavePreferencesHandler, SaveProfileHandler, SchemaSource,
 };
 pub use ports::{
     AiModel, AiProvider, ApiKeyReader, ApiKeyStore, ApiKeyWriter, ChatRole, Completion,
