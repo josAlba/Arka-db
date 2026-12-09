@@ -594,6 +594,27 @@ fn ErdView() -> impl IntoView {
         <header class="er-header">
             <div class="er-header__group">
                 <button type="button" class="button" on:click=move |_| workspace.leave()>"← Mapa"</button>
+                <div class="er-tabs" role="tablist" aria-label="Vistas de la base">
+                    <button
+                        type="button"
+                        role="tab"
+                        class="er-tab"
+                        aria-selected=move || (!data_open.get()).to_string()
+                        on:click=move |_| data_open.set(false)
+                    >
+                        "Esquema"
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        class="er-tab"
+                        aria-selected=move || data_open.get().to_string()
+                        disabled=move || workspace.selected.get().is_none()
+                        on:click=move |_| data_open.set(true)
+                    >
+                        "Datos"
+                    </button>
+                </div>
                 <strong
                     class="er-header__database"
                     title=move || workspace.open.get().map(|db| db.database).unwrap_or_default()
@@ -602,19 +623,6 @@ fn ErdView() -> impl IntoView {
                 </strong>
             </div>
             <div class="er-header__group er-header__group--end">
-            <Show when=move || workspace.selected.get().is_some()>
-                <button
-                    type="button"
-                    class="button"
-                    aria-haspopup="dialog"
-                    aria-expanded=move || data_open.get().to_string()
-                    aria-label="Abrir los datos de la tabla seleccionada"
-                    on:click=move |_| data_open.set(true)
-                >
-                    <span class="er-action__icon" aria-hidden="true">"▦"</span>
-                    <span class="er-action__label">"Datos"</span>
-                </button>
-            </Show>
             <Show when=move || workspace.selected.get().is_some()>
                 <button
                     type="button"
@@ -726,6 +734,7 @@ fn ErdView() -> impl IntoView {
             </div>
         </header>
         <div class="er-main">
+        <Show when=move || !(data_open.get() && workspace.selected.get().is_some())>
         {move || {
             content.get().map(|(db, graph, error)| {
                 match graph_state(graph.as_ref(), error.as_deref()) {
@@ -762,10 +771,13 @@ fn ErdView() -> impl IntoView {
                 }
             })
         }}
-        </div>
-        <Show when=move || data_open.get() && workspace.selected.get().is_some()>
-            <DataSheet on_close=Callback::new(move |_| data_open.set(false)) />
         </Show>
+        <Show when=move || data_open.get() && workspace.selected.get().is_some()>
+            <div class="data-tab">
+                <DataSheet on_close=Callback::new(move |_| data_open.set(false)) />
+            </div>
+        </Show>
+        </div>
         {move || schema_dialog.get().map(|dialog| match dialog {
             SchemaDialog::Ddl(table) => view! {
                 <DdlDialog

@@ -1010,6 +1010,60 @@ strong {
   min-height: 0;
 }
 
+.er-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg-2);
+}
+
+.er-tab {
+  padding: 3px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg-3);
+  font-size: var(--text-12);
+  cursor: pointer;
+}
+
+.er-tab[aria-selected="true"] {
+  background: var(--bg-1);
+  color: var(--fg-1);
+  font-weight: 600;
+}
+
+.er-tab:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Datos como pestaña del espacio de trabajo (F-08), no como modal. */
+.data-tab {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+}
+
+.data-tab .data-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: auto;
+  padding: 0;
+  background: transparent;
+}
+
+.data-tab .data-sheet {
+  width: 100%;
+  height: 100%;
+  max-height: 100%;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
 .er-canvas {
   position: absolute;
   inset: 0;
@@ -1899,6 +1953,16 @@ strong {
   white-space: nowrap;
 }
 
+.tree-row__spinner {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  border: 1.5px solid var(--line-strong);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: er-spin 900ms linear infinite;
+}
+
 .tree-row__detail {
   flex: 1;
   overflow: hidden;
@@ -2387,6 +2451,26 @@ strong {
   color: var(--warn);
 }
 
+.wz-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+}
+
+.wz-section:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.wz-section h3 {
+  margin: 0;
+  color: var(--fg-2);
+  font-size: var(--text-13);
+  font-weight: 650;
+}
+
 /* Catálogo visual de motores (F-19) ------------------------------------- */
 
 .wz-catalog {
@@ -2862,6 +2946,7 @@ strong {
 }
 
 .main-row {
+  position: relative;
   display: flex;
   flex: 1;
   min-height: 0;
@@ -3130,6 +3215,46 @@ kbd {
 
 .popover__action:hover {
   color: var(--fg-1);
+}
+
+.notice-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2);
+}
+
+.notice-detail h3 {
+  margin: 0;
+  font-size: var(--text-16);
+}
+
+.notice-detail p {
+  color: var(--fg-2);
+  font-size: var(--text-13);
+  overflow-wrap: anywhere;
+}
+
+.popover__back {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--brand-300);
+  font-size: var(--text-12);
+  cursor: pointer;
+}
+
+.notice-detail__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.notice-detail__actions .button {
+  padding: 5px 9px;
+  font-size: var(--text-12);
 }
 
 .popover__empty {
@@ -4946,6 +5071,37 @@ kbd {
   background: var(--bg-1);
   box-shadow: var(--shadow-3);
   animation: node-in 220ms ease-out;
+}
+
+/* Salud acoplada abajo: panel ocultable y redimensionable, no modal (F-15). */
+.health-dock {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 6;
+  display: flex;
+  height: min(var(--health-height, 420px), 70vh);
+  border-top: 1px solid var(--line);
+  background: var(--bg-1);
+  box-shadow: 0 -12px 30px rgb(0 0 0 / 18%);
+}
+
+.health-dock .wz-backdrop {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  background: transparent;
+}
+
+.health-dock .health-dialog {
+  width: 100%;
+  height: 100%;
+  max-height: 100%;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  animation: none;
 }
 
 .health-header {

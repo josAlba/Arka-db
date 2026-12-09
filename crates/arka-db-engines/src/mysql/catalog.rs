@@ -75,13 +75,32 @@ impl CatalogReader for MysqlCatalogReader {
                 (database.clone(),),
             ).await.map_err(mysql_error)?;
             let mut foreign_keys = group_foreign_keys(key_rows)?;
+            // Una sola consulta por base en vez de una por tabla: con 200 tablas por SSH
+            // el N+1 agotaba el timeout del mapa (F-02/#64).
+            let column_rows: Vec<TableColumnRow> = connection
+                .exec(
+                    "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_DEFAULT, ORDINAL_POSITION
+                     FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME, ORDINAL_POSITION",
+                    (database.clone(),),
+                )
+                .await
+                .map_err(mysql_error)?;
+            let mut columns_by_table: BTreeMap<String, Vec<ColumnRow>> = BTreeMap::new();
+            for (table_name, column_name, data_type, nullable, key, default_value, ordinal) in
+                column_rows
+            {
+                columns_by_table.entry(table_name).or_default().push((
+                    column_name,
+                    data_type,
+                    nullable,
+                    key,
+                    default_value,
+                    ordinal,
+                ));
+            }
             let mut objects = Vec::with_capacity(tables.len());
             for (name, table_type, size_bytes) in tables {
-                let columns: Vec<ColumnRow> = connection.exec(
-                    "SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_DEFAULT, ORDINAL_POSITION
-                     FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION",
-                    (database.clone(), name.clone()),
-                ).await.map_err(mysql_error)?;
+                let columns = columns_by_table.remove(&name).unwrap_or_default();
                 let mut domain_columns = Vec::with_capacity(columns.len());
                 let mut primary_key = Vec::new();
                 for (column_name, data_type, nullable, key, default_value, ordinal) in columns {
@@ -140,6 +159,9 @@ impl CatalogReader for MysqlCatalogReader {
 
 /// `(columna, tipo, admite nulos, clave, valor por defecto, ordinal)`.
 type ColumnRow = (String, String, String, String, Option<String>, u32);
+
+/// Igual que [`ColumnRow`] pero con el nombre de la tabla delante, para agrupar por lote.
+type TableColumnRow = (String, String, String, String, String, Option<String>, u32);
 
 /// `(tabla, restricción, columna, tabla referenciada, columna referenciada)`, ya ordenadas.
 type KeyRow = (String, String, String, String, String);

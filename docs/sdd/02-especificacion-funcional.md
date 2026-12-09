@@ -22,6 +22,10 @@ trabajar sin escribir cadenas de conexión a mano.
    opcional), color e icono; favorito; **modo solo lectura** configurable por conexión.
 4. **Resumen y prueba** — lista de lo que se va a crear, botón «Probar conexión» y «Guardar».
 
+**Editar** una conexión no repite el wizard: abre una vista única con secciones (Conexión, Seguridad TLS/SSH,
+Apariencia y Entorno) y todos los valores actuales; las contraseñas guardadas se conservan salvo que se escriba otra.
+Al guardar se confirma visualmente y la conexión nueva aparece de inmediato en el mapa como «Leyendo catálogo…».
+
 ```gherkin
 Escenario: Crear una conexión PostgreSQL que funciona
   Dado que relleno el wizard con un PostgreSQL accesible
@@ -94,6 +98,8 @@ sin lanzar SQL a ciegas.
 ### F-02.4 Refresco, caché e invalidación
 - Instantánea de catálogo por conexión con `lastRefreshedAt` y estado (`fresh`, `stale`, `refreshing`, `error`).
 - Refresco manual e incremental; invalidación tras DDL propio y, si el motor lo permite, por notificaciones.
+- Introspección **por lotes**: columnas y claves se piden por esquema/base (sin N+1 por tabla); el mapa reutiliza
+  el catálogo recién leído dentro del TTL para no volver a introspeccionar y agotar el timeout.
 - La UI indica cuándo un dato es de caché y ofrece «Actualizar».
 
 ### F-02.5 Capacidades por motor
@@ -150,7 +156,8 @@ datos, para saber qué está bien, qué está consultando y qué necesita atenci
 - `slow` muestra una insignia ámbar que late despacio; `error` una insignia ✕ roja con una sacudida única;
   `offline` atenúa la tarjeta y muestra ⦸; `read-only` un candado ámbar; `prod` una insignia roja «PROD».
 - Los avisos de conexiones con error se pueden **marcar como leídos** (uno a uno o todos); la insignia cuenta solo
-  los no leídos. Si el error cambia, el aviso vuelve; al recuperarse la conexión desaparece.
+  los no leídos. Si el error cambia, el aviso vuelve; al recuperarse la conexión desaparece. Pulsar un aviso abre su
+  **detalle** con mensaje completo y acciones («Abrir conexión», «Reintentar», «Marcar leído»), sin saltar al mapa.
 - Con movimiento reducido no hay partículas ni latidos; el estado sigue con icono, texto y patrón.
 
 ### F-03.5 Zoom semántico y niveles de detalle
@@ -543,6 +550,9 @@ Escenario: Continuar en error
 
 **Historia**: Como usuario quiero navegar y editar filas con seguridad, para corregir datos sin escribir SQL a mano.
 
+- **«Datos» es una pestaña del espacio de trabajo** (Esquema / Datos), no un modal: conserva consulta, asistente y
+  selección, y se vuelve al grafo sin perder zoom ni foco.
+
 ### F-08.1 Navegar datos
 - Abrir tabla/vista en grid; filtros por columna, orden, paginación y búsqueda.
 - `SELECT` generado visible y copiable; el grid nunca oculta el SQL que lo alimenta.
@@ -704,12 +714,15 @@ datos con red de seguridad.
 ## F-15 · Salud y diagnóstico — P1
 
 ### F-15.1 Salud por conexión
+- **Salud se acopla como panel inferior** (o pestaña en ventanas estrechas), no como modal que tapa el mapa: se
+  oculta con su cierre/`Esc` y se puede redimensionar; conserva pestaña, scroll y selección.
 - Ping, latencia, versión, uptime, pool y errores.
 - **Conexiones**: actuales/máximas, por estado (activa, idle, idle in transaction), rechazadas y abortadas.
 - **Tamaño**: base de datos, tablas principales, índices, WAL/binlog, archivos temporales y crecimiento reciente.
 - **Actividad**: consultas activas/lentas, transacciones, commits/rollbacks, deadlocks, cache hit ratio y filas
   leídas/escritas.
-- **Bloqueos y sesiones**: bloqueos actuales, sesión bloqueadora, esperas y consultas de cada sesión.
+- **Bloqueos y sesiones**: bloqueos actuales, sesión bloqueadora, esperas y consultas de cada sesión. En MariaDB,
+  si `performance_schema` está desactivado, la tarjeta lo explica con el motivo en vez de un error genérico.
 - Estado en el mapa y en el inspector; histórico de 5 minutos con sparklines y umbrales configurables.
 - Si el usuario no tiene permisos para una métrica, se muestra «No disponible» con el motivo; nunca se inventa.
 - Las consultas de salud son de solo lectura, se ejecutan en segundo plano y se pueden cancelar.

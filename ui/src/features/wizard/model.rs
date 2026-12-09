@@ -75,6 +75,8 @@ pub struct Form {
     pub database: String,
     pub username: String,
     pub password: Secret,
+    /// El llavero ya guarda la contraseña del motor; editar sin escribirla la conserva.
+    pub has_password: bool,
     pub tls: TlsModeDto,
     pub ssh: bool,
     pub ssh_host: String,
@@ -83,6 +85,8 @@ pub struct Form {
     pub ssh_method: SshMethod,
     pub ssh_key: String,
     pub ssh_secret: Secret,
+    /// El llavero ya guarda el secreto SSH que exige el método actual.
+    pub has_ssh_secret: bool,
     pub color: Option<String>,
     pub icon: Option<String>,
     pub group: String,
@@ -104,6 +108,7 @@ impl Default for Form {
             database: String::new(),
             username: String::new(),
             password: Secret::default(),
+            has_password: false,
             tls: TlsModeDto::Disable,
             ssh: false,
             ssh_host: String::new(),
@@ -112,6 +117,7 @@ impl Default for Form {
             ssh_method: SshMethod::Agent,
             ssh_key: String::new(),
             ssh_secret: Secret::default(),
+            has_ssh_secret: false,
             color: None,
             icon: None,
             group: String::new(),
@@ -195,6 +201,7 @@ impl Form {
             database: detail.database.clone().unwrap_or_default(),
             username: detail.username.clone().unwrap_or_default(),
             password: Secret::default(),
+            has_password: detail.has_password,
             tls: detail.tls,
             ssh: ssh.is_some(),
             ssh_host: ssh.map(|ssh| ssh.host.clone()).unwrap_or_default(),
@@ -205,6 +212,7 @@ impl Form {
             ssh_method: ssh.map(|ssh| ssh_method(&ssh.method)).unwrap_or_default(),
             ssh_key: ssh.and_then(|ssh| ssh.key_path.clone()).unwrap_or_default(),
             ssh_secret: Secret::default(),
+            has_ssh_secret: ssh.is_some_and(|ssh| ssh.has_secret),
             color: detail.color.clone(),
             icon: detail.icon.clone(),
             group: detail.group.clone().unwrap_or_default(),
@@ -236,7 +244,10 @@ impl Form {
                     Some("El puerto SSH no es válido")
                 } else if self.ssh_method == SshMethod::Key && blank(&self.ssh_key) {
                     Some("Indica la ruta de la clave privada")
-                } else if self.ssh_method == SshMethod::Password && self.ssh_secret.0.is_empty() {
+                } else if self.ssh_method == SshMethod::Password
+                    && self.ssh_secret.0.is_empty()
+                    && !self.has_ssh_secret
+                {
                     Some("Indica la contraseña SSH")
                 } else {
                     None
