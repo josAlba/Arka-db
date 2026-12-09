@@ -7,7 +7,9 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use arka_db_core::assistant::application::{SettingsReader, SettingsWriter};
-use arka_db_core::assistant::domain::{AiSettings, Preferences, Settings, UserProfile};
+use arka_db_core::assistant::domain::{
+    AiSettings, OnboardingState, Preferences, Settings, UserProfile,
+};
 use arka_db_core::shared::{AppResult, DomainError};
 use rusqlite::{params, Connection};
 
@@ -83,6 +85,8 @@ impl SettingsReader for SqliteSettingsRepository {
                 text("ai.context_length").and_then(|value| value.parse().ok()),
             )?,
             preferences,
+            // La marca ausente o corrupta se trata como pendiente.
+            onboarding: OnboardingState::new(matches!(text("ui.onboarded"), Some("true" | "1"))),
         })
     }
 }
@@ -127,6 +131,10 @@ impl SettingsWriter for SqliteSettingsRepository {
             (
                 "editor.statement_timeout_ms",
                 settings.preferences.statement_timeout_ms().to_string(),
+            ),
+            (
+                "ui.onboarded",
+                settings.onboarding.is_complete().to_string(),
             ),
         ];
         let mut connection = self.lock()?;
@@ -174,6 +182,76 @@ mod tests {
 
         let reopened = SqliteSettingsRepository::open(&path).expect("abrir");
         assert_eq!(reopened.get().expect("leer"), settings);
+        std::fs::remove_file(path).expect("limpiar");
+    }
+
+    #[test]
+    fn f_13_onboarding_defaults_to_pending_when_the_key_is_absent() {
+        let path = temp_store("onboarding-absent");
+        let _ = std::fs::remove_file(&path);
+
+        let settings = SqliteSettingsRepository::open(&path)
+            .expect("abrir")
+            .get()
+            .expect("vacío");
+
+        assert!(!settings.onboarding.is_complete());
+        std::fs::remove_file(path).expect("limpiar");
+    }
+
+    #[test]
+    fn f_13_onboarding_survives_reopening_and_resets_without_losing_other_settings() {
+        let path = temp_store("onboarding-roundtrip");
+        let _ = std::fs::remove_file(&path);
+
+        let mut settings = SqliteSettingsRepository::open(&path)
+            .expect("abrir")
+            .get()
+            .expect("vacío");
+        settings.profile = UserProfile::new("Ada", "ada@example.com").expect("perfil");
+        settings.preferences =
+            Preferences::new("light", true, "compact", "en", 20, 250, 15_000).expect("prefs");
+        settings.onboarding.complete();
+        SqliteSettingsRepository::open(&path)
+            .expect("abrir")
+            .save(&settings)
+            .expect("guardar");
+
+        let reopened = SqliteSettingsRepository::open(&path).expect("abrir");
+        let loaded = reopened.get().expect("leer");
+        assert!(loaded.onboarding.is_complete());
+        assert_eq!(loaded.profile, settings.profile);
+        assert_eq!(loaded.preferences, settings.preferences);
+
+        let mut reset = loaded;
+        reset.onboarding.reset();
+        reopened.save(&reset).expect("resetear");
+
+        let again = SqliteSettingsRepository::open(&path)
+            .expect("abrir")
+            .get()
+            .expect("leer");
+        assert!(!again.onboarding.is_complete());
+        assert_eq!(again.profile, settings.profile);
+        assert_eq!(again.preferences, settings.preferences);
+        std::fs::remove_file(path).expect("limpiar");
+    }
+
+    #[test]
+    fn f_13_a_corrupt_onboarding_value_is_treated_as_pending() {
+        let path = temp_store("onboarding-corrupt");
+        let _ = std::fs::remove_file(&path);
+        let store = SqliteSettingsRepository::open(&path).expect("abrir");
+        store
+            .lock()
+            .expect("lock")
+            .execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+                params!["ui.onboarded", "quizá"],
+            )
+            .expect("sembrar valor inválido");
+
+        assert!(!store.get().expect("leer").onboarding.is_complete());
         std::fs::remove_file(path).expect("limpiar");
     }
 
@@ -235,6 +313,7 @@ mod tests {
                 "profile.name",
                 "ui.density",
                 "ui.language",
+                "ui.onboarded",
                 "ui.reduce_motion",
                 "ui.theme",
             ]
