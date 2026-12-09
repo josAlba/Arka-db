@@ -2692,6 +2692,48 @@ strong {
   flex: 1;
 }
 
+/* Consulta acoplada arriba: franja horizontal sobre el mapa (F-06). */
+.main-row--query-top {
+  flex-direction: column;
+}
+
+.main-row--query-top > .query-panel {
+  order: 1;
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  flex: 0 0 42%;
+  min-height: 220px;
+  border-left: 0;
+  border-bottom: 1px solid var(--line);
+}
+
+/* Con el panel arriba, el editor cede antes que el grid para no quedarse sin filas. */
+.main-row--query-top .query-panel__editor {
+  min-height: 96px;
+  max-height: 36%;
+}
+
+.main-row--query-top .query-panel__results {
+  min-height: 120px;
+}
+
+.main-row--query-top > .stage {
+  order: 2;
+  min-height: 0;
+}
+
+/* El asistente pasa a una franja inferior plegable, sin romper el layout de columna. */
+.main-row--query-top > .assistant {
+  order: 3;
+  flex: 0 0 auto;
+  width: 100%;
+  min-height: 0;
+  max-height: 34vh;
+  border-left: 0;
+  border-top: 1px solid var(--line);
+}
+
 .topbar {
   position: relative;
   display: flex;
@@ -3301,6 +3343,65 @@ kbd {
 .query-panel__db span {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* Conmutador de ubicación (F-06): derecha, arriba o ventana independiente. */
+.query-panel__placement {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-8);
+  background: var(--bg-2);
+}
+
+.query-panel__placement-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-3);
+  cursor: pointer;
+}
+
+.query-panel__placement-button:hover {
+  background: var(--bg-3);
+  color: var(--fg-1);
+}
+
+.query-panel__placement-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.query-panel__placement-button[aria-pressed="true"] {
+  background: var(--selection);
+  color: var(--accent);
+}
+
+.query-panel__placement svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.query-panel__window-error {
+  margin: var(--space-2) var(--space-4) 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-8);
+  color: var(--fg-1);
+  font-size: var(--text-12);
 }
 
 .query-panel__editor {
@@ -7895,4 +7996,51 @@ kbd {
   animation: none !important;
   transition: none !important;
   scroll-behavior: auto !important;
+}
+
+/* Ventana independiente de consulta (F-06) ------------------------------- */
+
+.detached-query {
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-0);
+}
+
+.detached-query > .query-panel {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  border-left: 0;
+}
+
+.detached-query__status {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 100vh;
+  padding: var(--space-6);
+  color: var(--fg-2);
+  text-align: center;
+}
+
+.detached-query__status h1 {
+  font-size: var(--text-20);
+  color: var(--fg-1);
+}
+
+.detached-query__status p {
+  max-width: 46ch;
+  font-size: var(--text-14);
+}
+
+.detached-query__status .button {
+  margin-top: var(--space-2);
 }

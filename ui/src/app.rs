@@ -3,7 +3,9 @@
 use arka_db_contract::PingOutput;
 use leptos::prelude::*;
 
+use crate::detached::{self, DetachedFailure, DetachedRoute, DetachedScreen};
 use crate::features::map::MapScreen;
+use crate::i18n::t;
 use crate::ipc;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -45,8 +47,20 @@ impl EngineState {
     }
 }
 
+/// Raíz: la ventana independiente de consulta (F-06) o la pantalla completa.
 #[component]
 pub fn App() -> impl IntoView {
+    match detached::current_route() {
+        DetachedRoute::Query(query) => view! { <DetachedScreen query=query /> }.into_any(),
+        DetachedRoute::Invalid(message) => {
+            view! { <DetachedFailure message=t(message).to_owned() /> }.into_any()
+        }
+        DetachedRoute::None => view! { <MainApp /> }.into_any(),
+    }
+}
+
+#[component]
+fn MainApp() -> impl IntoView {
     let engine = RwSignal::new(EngineState::Checking);
 
     Effect::new(move |_| {

@@ -26,6 +26,7 @@ hmac = { workspace = true }
 sha2 = { workspace = true }
 getrandom = { workspace = true }
 tauri = { workspace = true }
+urlencoding = "2"
 
 [dev-dependencies]
 png = "0.18"
