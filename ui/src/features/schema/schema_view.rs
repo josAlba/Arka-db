@@ -6,14 +6,16 @@
 //! vista solo se encarga de la cámara, la presentación y el estado de carga.
 
 use arka_db_contract::connection::EngineKindDto;
-use arka_db_contract::schema::{GraphNodeDto, SchemaGraphDto};
+use arka_db_contract::schema::{GraphNodeDto, MigrationPlanDto, SchemaGraphDto};
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::features::data::DataSheet;
 use crate::features::map::Workspace;
 use crate::features::redis::RedisView;
+use crate::features::schema::ddl::DdlDialog;
 use crate::features::schema::export::{default_filename, download, ErdFormat};
+use crate::features::schema::migration_view::{DiffDialog, PlanDialog};
 use crate::features::schema::relations::{cardinality_modifier, edge_focus, focus, Focus};
 use crate::features::settings::Shell;
 use crate::features::tree::model::{DbRef, TableRef};
@@ -29,6 +31,14 @@ struct Camera {
 
 const MIN_SCALE: f64 = 0.12;
 const MAX_SCALE: f64 = 2.0;
+
+/// Diálogo abierto sobre el ERD (F-09). Solo uno a la vez.
+#[derive(Debug, Clone)]
+enum SchemaDialog {
+    Ddl(TableRef),
+    Diff,
+    Plan(MigrationPlanDto),
+}
 
 /// Estado de la vista según lo que haya en el workspace para la base abierta.
 #[derive(Debug)]
@@ -471,6 +481,8 @@ fn ErdView() -> impl IntoView {
     // Panel de datos de la tabla seleccionada (F-08). Vive en esta vista para limpiar el
     // borrador al cambiar de tabla y desaparecer al volver al mapa.
     let data_open = RwSignal::new(false);
+    // DDL, diff y plan comparten un único diálogo modal (F-09).
+    let schema_dialog = RwSignal::new(None::<SchemaDialog>);
 
     // Sin tabla seleccionada el panel se cierra; así no reaparece al seleccionar otra tabla.
     Effect::new(move |_| {
@@ -480,11 +492,19 @@ fn ErdView() -> impl IntoView {
     });
 
     let escape = window_event_listener(leptos::ev::keydown, move |event| {
-        // Con un diálogo o el panel de datos abierto, Escape es suyo.
+        if event.key() != "Escape" {
+            return;
+        }
+        // El diálogo de F-09 se cierra antes que la selección o la vista.
+        if schema_dialog.with_untracked(Option::is_some) {
+            schema_dialog.set(None);
+            return;
+        }
+        // Con otro diálogo o el panel de datos abierto, Escape es suyo.
         let dialog_open = workspace.dialog.with_untracked(Option::is_some)
             || shell.dialog.with_untracked(Option::is_some)
             || data_open.with_untracked(|open| *open);
-        if event.key() != "Escape" || dialog_open {
+        if dialog_open {
             return;
         }
         if workspace.selected.get_untracked().is_some() {
@@ -587,6 +607,25 @@ fn ErdView() -> impl IntoView {
                     <span class="er-action__label">"Datos"</span>
                 </button>
             </Show>
+            <Show when=move || workspace.selected.get().is_some()>
+                <button
+                    type="button"
+                    class="button"
+                    aria-haspopup="dialog"
+                    aria-expanded=move || {
+                        matches!(schema_dialog.get(), Some(SchemaDialog::Ddl(_))).to_string()
+                    }
+                    aria-label="Ver el DDL de la tabla seleccionada"
+                    on:click=move |_| {
+                        if let Some(table) = workspace.selected.get_untracked() {
+                            schema_dialog.set(Some(SchemaDialog::Ddl(table)));
+                        }
+                    }
+                >
+                    <span class="er-action__icon" aria-hidden="true">"<>"</span>
+                    <span class="er-action__label">"DDL"</span>
+                </button>
+            </Show>
             <button
                 type="button"
                 class="button"
@@ -606,6 +645,21 @@ fn ErdView() -> impl IntoView {
                 <span class="er-action__icon" aria-hidden="true">"⟳"</span>
                 <span class="er-action__label">"Actualizar"</span>
             </button>
+            <Show when=move || workspace.open.get().is_some()>
+                <button
+                    type="button"
+                    class="button"
+                    aria-haspopup="dialog"
+                    aria-expanded=move || {
+                        matches!(schema_dialog.get(), Some(SchemaDialog::Diff)).to_string()
+                    }
+                    aria-label="Comparar dos esquemas"
+                    on:click=move |_| schema_dialog.set(Some(SchemaDialog::Diff))
+                >
+                    <span class="er-action__icon" aria-hidden="true">"⇄"</span>
+                    <span class="er-action__label">"Comparar"</span>
+                </button>
+            </Show>
             <Show when=move || {
                 workspace.open.get().is_some_and(|db| {
                     workspace.graphs.with(|graphs| graphs.contains_key(&db))
@@ -685,6 +739,31 @@ fn ErdView() -> impl IntoView {
         <Show when=move || data_open.get() && workspace.selected.get().is_some()>
             <DataSheet on_close=Callback::new(move |_| data_open.set(false)) />
         </Show>
+        {move || schema_dialog.get().map(|dialog| match dialog {
+            SchemaDialog::Ddl(table) => view! {
+                <DdlDialog
+                    table=table
+                    on_close=Callback::new(move |_| schema_dialog.set(None))
+                />
+            }
+            .into_any(),
+            SchemaDialog::Diff => view! {
+                <DiffDialog
+                    on_close=Callback::new(move |_| schema_dialog.set(None))
+                    on_plan=Callback::new(move |plan| {
+                        schema_dialog.set(Some(SchemaDialog::Plan(plan)));
+                    })
+                />
+            }
+            .into_any(),
+            SchemaDialog::Plan(plan) => view! {
+                <PlanDialog
+                    plan=plan
+                    on_close=Callback::new(move |_| schema_dialog.set(None))
+                />
+            }
+            .into_any(),
+        })}
         </div>
     }
 }
