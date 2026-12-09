@@ -6,54 +6,42 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
 > **En desarrollo.** `v0.1.0` se etiquetó pero no llegó a publicarse. El changelog registra la documentación, las
 > decisiones y el código que ya compila y pasa CI.
 
-## [Unreleased]
+## [0.3.0] - 2026-12-09
+
+Oleada **«Consultar»**: editor SQL real, resultados en streaming, seguridad de solo lectura, salud y optimizador,
+dumps, Redis e IA inline. La edición de datos/DDL y los ajustes completos quedan para 0.4/0.5.
 
 ### Added
-- El CI y la release abren la ventana de la app (`--smoke-ui`) y fallan si la interfaz no carga.
-- Ejecución SQL real con streaming de filas y cancelación en PostgreSQL, MySQL/MariaDB y SQLite
-  (`query.execute`, `query.started`, `query.rows`, `query.finished`, `query.failed`).
-- Editor SQL y grid de resultados en la UI con `Ctrl/⌘ + Intro`, botón Cancelar, barra de estado y
-  confirmación explícita de SQL destructivo.
-- Editor con resaltado por dialecto, selector de lenguaje según el motor de la conexión, autocompletado
-  desde el catálogo y ejecución de solo la selección (`Ctrl/⌘ + Intro`).
-- Guardia de solo lectura en el handler y en cada adaptador: producción bloquea escrituras incluso si la UI
-  se equivoca.
-- Refresco manual del catálogo (`catalog.refresh`) con estado «Actualizando/Actualizado hace X» e invalidación
-  automática tras ejecutar DDL.
-- Ciclo de vida de conexiones: editar, duplicar y borrar desde el árbol; grupos personalizados, favoritos y
-  detalle seguro sin secretos.
-- Desbloqueo de escritura por sesión para producción con confirmación tipada del nombre; el perfil sigue bloqueado
-  al reiniciar.
-- Specs y ADRs para dumps/restauración (F-18, ADR-0012) y catálogo de motores (F-19, ADR-0013).
+- Editor SQL con resaltado por dialecto, selector de lenguaje, autocompletado, ejecución de la selección y línea de
+  tiempo por fases.
+- Ejecución por sentencias con estado en el editor (verde/rojo/omitida), bloqueo mientras corre, `continue_on_error`
+  y error identificando la sentencia.
+- Resultados con streaming, grid virtualizado, exportación CSV/JSON/NDJSON/SQL y portapapeles.
+- Salud y consultas del motor (`health.snapshot`, `health.queries`): conexiones, tamaño, actividad, locks, caché,
+  sparklines y SQL redactado.
+- Pestaña Optimizar con reglas locales, evidencia, severidad/confianza y SQL propuesto; sin ejecutar DDL.
+- Dumps y restauración: PG/MySQL con binarios oficiales sin secretos en argv, SQLite nativo, checksum y jobs.
+- Redis real: SCAN por cursor, inspector por tipo y consola con guardias.
+- Historial, consultas guardadas y auditoría en SQLite con retención y SQL redactado.
+- Caja de IA en el editor: reescritura con diff, explicación, avisos y deshacer; nunca ejecuta.
+- Catálogo visual de 25 motores (6 disponibles/beta y 19 planificados) con capacidades.
+- Entornos `development`/`test`/`staging`/`production` + etiqueta personalizada y modo solo lectura configurable.
+- Conexiones: editar, duplicar, borrar, grupos, favoritos y desbloqueo de sesión.
 
 ### Security
-- La guardia de solo lectura ya no se puede saltar con `SELECT 1; DELETE`, CTE con escritura ni `EXPLAIN ANALYZE`:
-  las sentencias se dividen y clasifican por separado.
-- PostgreSQL y MySQL abren la sesión en solo lectura cuando la conexión está bloqueada; el motor rechaza escrituras
-  aunque el clasificador falle.
-- Confirmación destructiva con `query.preview` y token HMAC ligado a conexión+SQL (5 min); producción exige el nombre
-  exacto. Se elimina el booleano falsificable.
-- Editar target/entorno/nombre/TLS/SSH revoca el desbloqueo de sesión; `prod` nunca se restaura escribible.
-- `cargo deny` bloqueante y dependencias actualizadas (`serde_json`, SQLite 3.54).
-
-### Added
-- Exportación de resultados a CSV, JSON, NDJSON y SQL `INSERT`, y del ERD a Mermaid, DBML y SVG, con nombre de archivo por conexión/base/fecha.
-
-- Panel de salud y consultas del motor: conexiones, tamaño, actividad, bloqueos, caché, sparklines y SQL redactado, con «No disponible» honesto y refresco cada 15 s.
-
-- Pestaña Optimizar con reglas locales, evidencia, severidad/confianza y SQL propuesto; la IA se declara como hueco y nunca se ejecuta DDL.
-- Correcciones de layout real: toolbar del ERD sin solapes, `fit` con ResizeObserver, timeline plegable con grid visible y mapa sin órbitas ni trazos.
-
-- Dumps y restauración: crear copia (ámbito/contenido/formato), polling de job, checksum, historial y restauración con confirmación tipada; errores `tool-missing` honestos.
-- Catálogo de 25 motores con estado/familia/protocolo/capacidades (6 disponibles/beta; el resto planificado, no seleccionable).
-
-- Caja de IA en el editor: reescribe SQL con diff, explicación y avisos; aplicar no ejecuta y se puede deshacer.
-- Catálogo visual de motores en el wizard con búsqueda/filtros, capacidades y planned no seleccionables.
+- La guardia de solo lectura ya no se salta con multi-sentencia, CTE ni `EXPLAIN ANALYZE`.
+- PostgreSQL/MySQL abren sesión de solo lectura real; editar target/entorno/TLS/SSH revoca el desbloqueo.
+- Confirmación destructiva con token HMAC ligado a conexión+SQL y nombre tipado en producción.
+- `cargo deny` bloqueante; serde_json y SQLite actualizados.
 
 ### Performance
-- Sesiones/pool reutilizables por conexión (PG con gate para cancelación segura, MySQL Pool, SQLite local).
-  `Connect` reutilizada ~0 ms; 10k filas en 104–292 ms según motor; cancelación 157–310 ms.
-- Workflow de integración con PostgreSQL, MySQL, MariaDB y Redis reales.
+- Pool/sesión reutilizable (PG con gate, MySQL Pool, SQLite) y mapa con introspección concurrente, timeout y caché TTL.
+- 10k filas: PG 171–292 ms, MySQL 104–208 ms; cancelación 157–310 ms; SQL de 1 MB correcto.
+
+### Fixed
+- MySQL selecciona la base de la conexión (`db_name`).
+- Layout del ERD, timeline plegable con grid visible, fit con ResizeObserver y mapa sin órbitas.
+- MySQL/MariaDB sin bloqueo al cerrar el pool; columnas duplicadas y FK en PostgreSQL/MySQL.
 
 ## [0.2.2] - 2026-12-08
 
