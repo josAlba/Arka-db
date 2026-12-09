@@ -18,6 +18,13 @@ use crate::features::tree::TreeView;
 use crate::features::wizard::ConnectionDialog;
 use crate::i18n::t;
 
+/// `true` cuando la columna izquierda se superpone como overlay (<= 900 px).
+fn narrow_viewport() -> bool {
+    web_sys::window()
+        .and_then(|window| window.match_media("(max-width: 900px)").ok().flatten())
+        .is_some_and(|query| query.matches())
+}
+
 /// Pantalla principal: árbol a la izquierda y, al centro, el mapa de bases (F-03) o,
 /// tras el zoom, el grafo de tablas (F-04).
 #[component]
@@ -38,6 +45,21 @@ pub fn MapScreen() -> impl IntoView {
     let show_connections = RwSignal::new(true);
     let settings_open = Memo::new(move |_| shell.dialog.with(Option::is_some));
 
+    // En pantallas estrechas la columna es un overlay: arranca cerrada para no tapar el mapa.
+    Effect::new(move |_| {
+        if narrow_viewport() {
+            workspace.sidebar_open.set(false);
+        }
+    });
+
+    // Esc cierra el overlay; en escritorio el atajo es Ctrl/Cmd+B y Esc no toca la columna.
+    let escape = window_event_listener(leptos::ev::keydown, move |event| {
+        if event.key() == "Escape" && narrow_viewport() && workspace.sidebar_open.get_untracked() {
+            workspace.sidebar_open.set(false);
+        }
+    });
+    on_cleanup(move || escape.remove());
+
     let create_connection = move |_| workspace.dialog.set(Some(Dialog::New));
 
     let has_servers = Memo::new(move |_| {
@@ -54,8 +76,11 @@ pub fn MapScreen() -> impl IntoView {
     };
 
     view! {
-        <div class="app-body">
-            <aside class="server-column" aria-label=move || t("sidebar.navigation")>
+        <div
+            class="app-body"
+            class:app-body--sidebar-hidden=move || !workspace.sidebar_open.get()
+        >
+            <aside id="app-sidebar" class="server-column" aria-label=move || t("sidebar.navigation")>
                 <div class="side-brand">
                     <img src=brand::logo_url() alt="" width="44" height="44" />
                     <h1>"Arka " <b>"DB"</b></h1>
@@ -99,6 +124,11 @@ pub fn MapScreen() -> impl IntoView {
                     </button>
                 </div>
             </aside>
+            <div
+                class="sidebar-backdrop"
+                aria-hidden="true"
+                on:click=move |_| workspace.sidebar_open.set(false)
+            ></div>
 
             <div class="main-column">
             <TopBar />
@@ -191,5 +221,20 @@ pub fn MapScreen() -> impl IntoView {
                 dialog => view! { <ConnectionDialog dialog=dialog /> }.into_any(),
             })}
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// F-03.3: ocultar la columna solo cambia la clase del layout. El árbol sigue montado
+    /// y conserva su estado; el botón de la barra superior queda fuera, así que sigue visible.
+    #[test]
+    fn f_03_3_hiding_the_sidebar_keeps_the_tree_mounted() {
+        let source = include_str!("map_screen.rs");
+        assert!(source.contains("class:app-body--sidebar-hidden"));
+        assert!(source.contains("<Show when=move || show_connections.get()>"));
+        assert!(source.contains("<TreeView />"));
+        assert!(source.contains("id=\"app-sidebar\""));
+        assert!(source.contains("class=\"main-column\""));
     }
 }

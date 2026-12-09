@@ -49,6 +49,15 @@ impl QueryPlacement {
     }
 }
 
+/// Clave i18n del botón que oculta o muestra la columna izquierda.
+pub const fn sidebar_label_key(open: bool) -> &'static str {
+    if open {
+        "topbar.sidebar_hide"
+    } else {
+        "topbar.sidebar_show"
+    }
+}
+
 /// Diálogo abierto sobre la pantalla principal.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dialog {
@@ -77,6 +86,9 @@ pub struct Workspace {
     pub error: RwSignal<Option<String>>,
     /// Base abierta en el grafo; `None` es el mapa de inicio.
     pub open: RwSignal<Option<DbRef>>,
+    /// Columna izquierda visible. Al ocultarla no se desmonta el árbol: conserva scroll,
+    /// expansión y selección.
+    pub sidebar_open: RwSignal<bool>,
     /// Diálogo de salud y consultas del motor (F-15.1/F-15.2).
     pub health_open: RwSignal<bool>,
     /// Historial, consultas guardadas y auditoría (F-11.1/F-11.2/F-11.3).
@@ -114,6 +126,7 @@ impl Workspace {
             expanded: RwSignal::new(HashSet::new()),
             error: RwSignal::new(None),
             open: RwSignal::new(None),
+            sidebar_open: RwSignal::new(true),
             health_open: RwSignal::new(false),
             history_open: RwSignal::new(false),
             optimize_open: RwSignal::new(false),
@@ -127,6 +140,12 @@ impl Workspace {
             loading: StoredValue::new(HashSet::new()),
             graph_loading: StoredValue::new(HashSet::new()),
         }
+    }
+
+    /// Alterna la columna izquierda. El `<aside>` y el árbol siguen montados: solo cambia
+    /// su visibilidad, así que scroll, expansión y selección se conservan.
+    pub fn toggle_sidebar(self) {
+        self.sidebar_open.update(|open| *open = !*open);
     }
 
     pub fn refresh(self) {
@@ -388,6 +407,25 @@ impl Default for Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn f_03_3_sidebar_starts_open_and_toggles_both_ways() {
+        let workspace = Workspace::new();
+        assert!(workspace.sidebar_open.get_untracked());
+
+        workspace.toggle_sidebar();
+        assert!(!workspace.sidebar_open.get_untracked());
+
+        workspace.toggle_sidebar();
+        assert!(workspace.sidebar_open.get_untracked());
+    }
+
+    #[test]
+    fn f_03_3_sidebar_button_label_matches_the_next_action() {
+        assert_eq!(sidebar_label_key(true), "topbar.sidebar_hide");
+        assert_eq!(sidebar_label_key(false), "topbar.sidebar_show");
+        assert_ne!(sidebar_label_key(true), sidebar_label_key(false));
+    }
 
     #[test]
     fn f_06_1_query_placement_defaults_to_right() {

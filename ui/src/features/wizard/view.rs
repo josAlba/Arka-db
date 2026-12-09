@@ -9,6 +9,7 @@ use leptos::prelude::*;
 use super::catalog;
 use super::model::{Form, SshMethod, Step};
 use crate::features::icons::{engine, ConnectionIcon, CUSTOM};
+use crate::features::logos::{self, Logo};
 use crate::features::map::{Dialog, Workspace};
 use crate::features::tree::model::display_environment_label;
 use crate::ipc;
@@ -90,17 +91,24 @@ fn driver_status_key(status: DriverStatusDto) -> &'static str {
     }
 }
 
-/// Icono propio del motor; para los planned sin adaptador, sus iniciales.
+/// Logo oficial del motor; para los planned sin logo, sus iniciales.
 fn driver_icon(driver: &DriverDescriptorDto) -> AnyView {
-    match catalog::engine_for_driver(&driver.id) {
-        Some(kind) => view! { <ConnectionIcon engine_kind=kind size=40 /> }.into_any(),
-        None => view! {
-            <span class="wz-driver__mark" aria-hidden="true">
-                {catalog::initials(&driver.name)}
-            </span>
-        }
-        .into_any(),
+    let kind = catalog::engine_for_driver(&driver.id);
+    let logo = kind
+        .and_then(logos::engine_logo)
+        .or_else(|| logos::driver_logo(&driver.id));
+    if let Some(svg) = logo {
+        let color = kind
+            .map(|kind| format!("var(--engine-{})", engine(kind).0))
+            .unwrap_or_else(|| "var(--brand-300)".to_owned());
+        return view! { <Logo svg=Some(svg) size=40 color=color /> }.into_any();
     }
+    view! {
+        <span class="wz-driver__mark" aria-hidden="true">
+            {catalog::initials(&driver.name)}
+        </span>
+    }
+    .into_any()
 }
 
 fn driver_card(

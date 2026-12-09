@@ -110,12 +110,28 @@ pub fn TopBar() -> impl IntoView {
     };
 
     let shortcut = window_event_listener(leptos::ev::keydown, move |event| {
-        if (event.ctrl_key() || event.meta_key()) && event.key().eq_ignore_ascii_case("i") {
+        if !(event.ctrl_key() || event.meta_key()) {
+            return;
+        }
+        if event.key().eq_ignore_ascii_case("b") {
+            event.prevent_default();
+            workspace.toggle_sidebar();
+        } else if event.key().eq_ignore_ascii_case("i") {
             event.prevent_default();
             shell.assistant_open.update(|open| *open = !*open);
         }
     });
     on_cleanup(move || shortcut.remove());
+
+    let sidebar_label = move || {
+        t(crate::features::map::sidebar_label_key(
+            workspace.sidebar_open.get(),
+        ))
+    };
+    let sidebar_hint = move || {
+        let shortcut = if is_mac() { "⌘B" } else { "Ctrl+B" };
+        format!("{} ({shortcut})", sidebar_label())
+    };
 
     let display_name = move || {
         let name = shell.settings.get().display_name;
@@ -130,6 +146,21 @@ pub fn TopBar() -> impl IntoView {
         <header class="topbar">
             <Search />
             <div class="topbar__actions">
+                <button
+                    type="button"
+                    class="icon-button topbar__sidebar-toggle"
+                    aria-controls="app-sidebar"
+                    aria-expanded=move || workspace.sidebar_open.get().to_string()
+                    aria-keyshortcuts="Control+B Meta+B"
+                    title=sidebar_hint
+                    aria-label=sidebar_label
+                    on:click=move |_| workspace.toggle_sidebar()
+                >
+                    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                        <rect x="3" y="4" width="18" height="16" rx="2" />
+                        <path d="M9 4v16" />
+                    </svg>
+                </button>
                 <button
                     type="button"
                     class="icon-button"

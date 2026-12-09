@@ -128,6 +128,8 @@ fn es(key: &'static str) -> &'static str {
         "topbar.profile" => "Tu perfil",
         "topbar.edit_profile" => "Editar perfil",
         "topbar.assistant_settings" => "Asistente IA",
+        "topbar.sidebar_hide" => "Ocultar servidores",
+        "topbar.sidebar_show" => "Mostrar servidores",
 
         // Columna izquierda y mapa
         "sidebar.navigation" => "Navegación",
@@ -355,6 +357,8 @@ fn en(key: &'static str) -> Option<&'static str> {
         "topbar.profile" => "Your profile",
         "topbar.edit_profile" => "Edit profile",
         "topbar.assistant_settings" => "AI assistant",
+        "topbar.sidebar_hide" => "Hide servers",
+        "topbar.sidebar_show" => "Show servers",
 
         "sidebar.navigation" => "Navigation",
         "sidebar.home" => "Home",
@@ -544,6 +548,8 @@ mod tests {
             "action.run_query",
             "query.execute",
             "topbar.history",
+            "topbar.sidebar_hide",
+            "topbar.sidebar_show",
             "sidebar.connections",
         ] {
             assert_ne!(translate(Language::Es, key), key, "falta es:{key}");
