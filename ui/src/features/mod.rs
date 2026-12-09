@@ -7,6 +7,7 @@ mod download;
 #[cfg(test)]
 mod fixtures;
 pub mod health;
+pub mod history;
 pub mod icons;
 pub mod map;
 pub mod query;
