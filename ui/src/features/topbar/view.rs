@@ -3,6 +3,7 @@
 //! Barra superior: paleta de comandos (Ctrl/⌘ K), asistente (Ctrl/⌘ I), avisos, ajustes y perfil.
 
 use leptos::prelude::*;
+use std::collections::HashSet;
 
 use super::model::{self, Target};
 use crate::features::map::Workspace;
@@ -101,6 +102,24 @@ pub fn TopBar() -> impl IntoView {
                 .unwrap_or_default()
         })
     });
+    // Avisos leídos durante la sesión. La clave incluye el error: si cambia, vuelve a sonar.
+    let read = RwSignal::new(HashSet::<String>::new());
+    let unread_notices = Memo::new(move |_| model::unread(&notices.get(), &read.get()));
+    Effect::new(move |_| {
+        let active: HashSet<String> = notices.get().iter().map(model::notice_key).collect();
+        let current = read.get_untracked();
+        let next: HashSet<String> = current
+            .into_iter()
+            .filter(|key| active.contains(key))
+            .collect();
+        if next != read.get_untracked() {
+            read.set(next);
+        }
+    });
+    let mark_all_read = move |_| {
+        let keys: Vec<String> = notices.get().iter().map(model::notice_key).collect();
+        read.update(|read| read.extend(keys));
+    };
     let toggle = move |target: Menu| {
         menu.update(|menu| *menu = (*menu != Some(target)).then_some(target));
     };
@@ -176,8 +195,20 @@ pub fn TopBar() -> impl IntoView {
                 <button
                     type="button"
                     class="icon-button"
-                    title=move || t("topbar.health")
-                    aria-label=move || t("topbar.health")
+                    title=move || {
+                        if workspace.open.with(Option::is_none) {
+                            format!("{} · abre una base", t("topbar.health"))
+                        } else {
+                            t("topbar.health").to_owned()
+                        }
+                    }
+                    aria-label=move || {
+                        if workspace.open.with(Option::is_none) {
+                            format!("{} · abre una base para usarla", t("topbar.health"))
+                        } else {
+                            t("topbar.health").to_owned()
+                        }
+                    }
                     disabled=move || workspace.open.with(Option::is_none)
                     on:click=move |_| workspace.health_open.set(true)
                 >
@@ -188,8 +219,20 @@ pub fn TopBar() -> impl IntoView {
                 <button
                     type="button"
                     class="icon-button"
-                    title=move || t("topbar.optimize")
-                    aria-label=move || t("topbar.optimize")
+                    title=move || {
+                        if workspace.open.with(Option::is_none) {
+                            format!("{} · abre una base", t("topbar.optimize"))
+                        } else {
+                            t("topbar.optimize").to_owned()
+                        }
+                    }
+                    aria-label=move || {
+                        if workspace.open.with(Option::is_none) {
+                            format!("{} · abre una base para usarla", t("topbar.optimize"))
+                        } else {
+                            t("topbar.optimize").to_owned()
+                        }
+                    }
                     disabled=move || workspace.open.with(Option::is_none)
                     on:click=move |_| {
                         workspace.health_open.set(false);
@@ -226,7 +269,7 @@ pub fn TopBar() -> impl IntoView {
                         <path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4" />
                     </svg>
                     {move || {
-                        let count = notices.with(Vec::len);
+                        let count = unread_notices.with(Vec::len);
                         (count > 0).then(|| view! { <span class="icon-button__badge">{count}</span> })
                     }}
                 </button>
@@ -263,21 +306,41 @@ pub fn TopBar() -> impl IntoView {
             </Show>
             <Show when=move || menu.get() == Some(Menu::Notices)>
                 <div class="popover topbar__popover" aria-label=move || t("topbar.notices")>
-                    <p class="popover__title">{move || t("topbar.notices")}</p>
+                    <div class="popover__head">
+                        <p class="popover__title">{move || t("topbar.notices")}</p>
+                        <Show when=move || !unread_notices.with(Vec::is_empty)>
+                            <button
+                                type="button"
+                                class="popover__action"
+                                on:click=mark_all_read
+                            >
+                                {move || t("topbar.mark_all_read")}
+                            </button>
+                        </Show>
+                    </div>
                     {move || {
-                        let list = notices.get();
+                        let list = unread_notices.get();
                         if list.is_empty() {
-                            return view! { <p class="popover__empty">{t("topbar.no_notices")}</p> }.into_any();
+                            let text = if notices.with(Vec::is_empty) {
+                                t("topbar.no_notices")
+                            } else {
+                                t("topbar.no_unread")
+                            };
+                            return view! { <p class="popover__empty">{text}</p> }.into_any();
                         }
                         list.into_iter()
                             .map(|notice| {
                                 let id = notice.connection.clone();
+                                let key = model::notice_key(&notice);
                                 view! {
                                     <button
                                         type="button"
                                         class="popover__item popover__item--notice"
                                         on:click=move |_| {
                                             menu.set(None);
+                                            read.update(|read| {
+                                                read.insert(key.clone());
+                                            });
                                             open_hit(workspace, Target::Connection(id.clone()));
                                         }
                                     >

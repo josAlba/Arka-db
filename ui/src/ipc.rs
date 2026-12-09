@@ -771,14 +771,28 @@ where
 ///
 /// La UI nunca decide si un SQL es destructivo: pide esta vista previa al dominio y usa el
 /// token devuelto para confirmar. `requires_typed_confirmation` exige el nombre de la conexión.
-pub async fn preview_query(connection: String, sql: String) -> Result<QueryPreviewDto, IpcError> {
-    invoke("dispatch", &command(&PreviewQuery { connection, sql })?).await
+pub async fn preview_query(
+    connection: String,
+    database: Option<String>,
+    sql: String,
+) -> Result<QueryPreviewDto, IpcError> {
+    invoke(
+        "dispatch",
+        &command(&PreviewQuery {
+            connection,
+            database,
+            sql,
+        })?,
+    )
+    .await
 }
 
 /// Ejecuta `query.execute` con streaming: cada evento del motor llega a `on_event`.
+#[allow(clippy::too_many_arguments)]
 pub async fn execute_query_stream<F>(
     request_id: String,
     connection: String,
+    database: Option<String>,
     sql: String,
     max_rows: Option<u32>,
     continue_on_error: bool,
@@ -791,6 +805,7 @@ where
     let handle = channel(on_event)?;
     let request = command(&ExecuteQuery {
         connection,
+        database,
         sql,
         max_rows,
         continue_on_error,

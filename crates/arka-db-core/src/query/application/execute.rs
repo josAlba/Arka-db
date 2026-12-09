@@ -21,7 +21,7 @@ use arka_db_contract::query::{
 use arka_db_contract::{MutationId, StreamEvent};
 
 use crate::connections::application::{ConnectionReader, SecretReader, SessionUnlocks};
-use crate::connections::domain::{ConnectionId, ConnectionProfile};
+use crate::connections::domain::{ConnectionId, ConnectionProfile, EngineKind};
 use crate::query::application::{
     error_dto, statement_to_dto, summary_to_dto, ConfirmationSigner, QueryExecutor, QueryRecord,
     QueryRecordState, QueryRecorder, QueryRisk,
@@ -88,6 +88,22 @@ impl ExecuteQueryHandler {
 
         if script.is_destructive() {
             self.confirm(&profile, &message, &script)?;
+        }
+
+        // La base abierta en el workspace manda sobre la del perfil. Sin esto, una conexión
+        // guardada sin base por defecto ejecuta contra ninguna y el motor responde 1046.
+        if let Some(database) = message
+            .database
+            .as_deref()
+            .map(str::trim)
+            .filter(|database| !database.is_empty())
+        {
+            if matches!(
+                profile.engine(),
+                EngineKind::MySql | EngineKind::MariaDb | EngineKind::Postgres
+            ) {
+                profile = profile.with_database(database)?;
+            }
         }
 
         let secrets = self.secrets.resolve(&profile)?;
@@ -366,7 +382,7 @@ mod tests {
     use crate::connections::application::UnlockConnectionHandler;
     use crate::connections::application::{ConnectionWriter, SessionUnlocks};
     use crate::connections::domain::{
-        ConnectionName, ConnectionProfile, ConnectionSecrets, Environment, SqlitePath,
+        ConnectionName, ConnectionProfile, ConnectionSecrets, Environment, ServerTarget, SqlitePath,
     };
     use crate::query::domain::{ColumnMeta, PhaseStatus, PhaseTiming, QueryPhase};
     use crate::shared::{EventSink, Timestamp};
@@ -401,6 +417,7 @@ mod tests {
     fn message(sql: &str) -> ExecuteQuery {
         ExecuteQuery {
             connection: "conn-1".to_owned(),
+            database: None,
             sql: sql.to_owned(),
             max_rows: Some(50),
             continue_on_error: false,
@@ -422,6 +439,7 @@ mod tests {
         calls: AtomicU32,
         options: Mutex<Vec<QueryOptions>>,
         statements: Mutex<Vec<String>>,
+        databases: Mutex<Vec<Option<String>>>,
     }
 
     impl FakeExecutor {
@@ -431,6 +449,7 @@ mod tests {
                 calls: AtomicU32::new(0),
                 options: Mutex::new(Vec::new()),
                 statements: Mutex::new(Vec::new()),
+                databases: Mutex::new(Vec::new()),
             }
         }
 
@@ -445,13 +464,17 @@ mod tests {
         fn calls(&self) -> u32 {
             self.calls.load(Ordering::SeqCst)
         }
+
+        fn databases(&self) -> Vec<Option<String>> {
+            self.databases.lock().expect("lock").clone()
+        }
     }
 
     #[async_trait::async_trait]
     impl QueryExecutor for FakeExecutor {
         async fn execute(
             &self,
-            _profile: &ConnectionProfile,
+            profile: &ConnectionProfile,
             _secrets: &ConnectionSecrets,
             statement: &crate::query::domain::SqlStatement,
             options: QueryOptions,
@@ -459,6 +482,12 @@ mod tests {
         ) -> AppResult<QueryOutcome> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.options.lock().expect("lock").push(options);
+            self.databases.lock().expect("lock").push(
+                profile
+                    .location()
+                    .server_target()
+                    .and_then(|target| target.database().map(str::to_owned)),
+            );
             self.statements
                 .lock()
                 .expect("lock")
@@ -658,6 +687,37 @@ mod tests {
             .filter(|event| event.kind == QUERY_STATEMENT)
             .map(|event| event.payload.clone())
             .collect()
+    }
+
+    #[test]
+    fn f_07_execute_uses_the_database_open_in_the_workspace() {
+        let executor = Arc::new(FakeExecutor::returning(outcome(false)));
+        let repository = Arc::new(FakeRepository::default());
+        let postgres = ConnectionProfile::postgres(
+            ConnectionId::new("conn-1").expect("id"),
+            ConnectionName::new("Tienda").expect("nombre"),
+            ServerTarget::new("db.local", 5432, None, Some("ana".to_owned())).expect("destino"),
+            Environment::Dev,
+        )
+        .expect("perfil");
+        repository.save(&postgres).expect("perfil guardado");
+
+        let handler = ExecuteQueryHandler::new(
+            repository,
+            Arc::new(FakeSecrets::default()),
+            executor.clone(),
+            Arc::new(FakeSigner::valid()),
+            Arc::new(StepClock::starting_at(1_000)),
+            Arc::new(FixedIds("mut-1")),
+            Arc::new(FakeSessionUnlocks::default()),
+            Arc::new(FakeRecorder::default()),
+        );
+        let mut message = message("SELECT 1");
+        message.database = Some("app".to_owned());
+
+        pollster::block_on(handler.handle(message, &Ctx::new())).expect("consulta");
+
+        assert_eq!(executor.databases(), [Some("app".to_owned())]);
     }
 
     #[test]
