@@ -10,6 +10,7 @@ use crate::features::backup::BackupDialog;
 use crate::features::health::HealthDialog;
 use crate::features::history::HistoryDialog;
 use crate::features::map::{Dialog, QueryPlacement, Workspace};
+use crate::features::onboarding::Onboarding;
 use crate::features::query::QueryPanel;
 use crate::features::schema::SchemaView;
 use crate::features::settings::{SettingsDialog, Shell};
@@ -177,6 +178,9 @@ pub fn MapScreen() -> impl IntoView {
             <Show when=move || settings_open.get()>
                 <SettingsDialog />
             </Show>
+            <Show when=move || shell.onboarding_open.get()>
+                <Onboarding />
+            </Show>
             <Show when=move || workspace.health_open.get()>
                 <HealthDialog />
             </Show>
@@ -236,5 +240,14 @@ mod tests {
         assert!(source.contains("<TreeView />"));
         assert!(source.contains("id=\"app-sidebar\""));
         assert!(source.contains("class=\"main-column\""));
+    }
+
+    /// F-13.1: el asistente solo se monta cuando la marca cargada pide mostrarlo; nunca
+    /// aparece por el estado por defecto de `SettingsDto`.
+    #[test]
+    fn f_13_1_onboarding_is_mounted_only_behind_its_signal() {
+        let source = include_str!("map_screen.rs");
+        assert!(source.contains("shell.onboarding_open.get()"));
+        assert!(source.contains("<Onboarding />"));
     }
 }
