@@ -6,7 +6,7 @@ use std::sync::Arc;
 use arka_db_contract::advisor::OptimizeDatabase;
 use arka_db_contract::assistant::{
     AskAssistant, ForgetApiKey, GetSettings, ListModels, PreviewContext, RewriteSql,
-    SaveAiSettings, SaveProfile,
+    SaveAiSettings, SavePreferences, SaveProfile,
 };
 use arka_db_contract::backup::{ListBackups, ReadBackupJob, StartDump, StartRestore};
 use arka_db_contract::catalog::{ReadCatalog, RefreshCatalog};
@@ -31,7 +31,8 @@ use arka_db_core::advisor::application::OptimizeDatabaseHandler;
 use arka_db_core::assistant::application::{
     AiProvider, ApiKeyReader, ApiKeyWriter, AskAssistantHandler, ForgetApiKeyHandler,
     GetSettingsHandler, ListModelsHandler, PreviewContextHandler, RewriteSqlHandler,
-    SaveAiSettingsHandler, SaveProfileHandler, SchemaSource, SettingsReader, SettingsRepository,
+    SaveAiSettingsHandler, SavePreferencesHandler, SaveProfileHandler, SchemaSource,
+    SettingsReader, SettingsRepository,
 };
 use arka_db_core::backup::application::{
     BackupHistory, BackupJobStore, BackupRunner, ListBackupsHandler, ReadBackupJobHandler,
@@ -365,6 +366,7 @@ fn register_assistant(bus: &mut Bus, schema: SchemaSource, store: &Path) -> AppR
         Arc::clone(&keys_reader),
     ))?;
     bus.register_command::<SaveProfile, _>(SaveProfileHandler::new(Arc::clone(&settings)))?;
+    bus.register_command::<SavePreferences, _>(SavePreferencesHandler::new(Arc::clone(&settings)))?;
     bus.register_command::<SaveAiSettings, _>(SaveAiSettingsHandler::new(
         Arc::clone(&settings),
         Arc::clone(&keys_writer),

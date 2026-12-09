@@ -8,15 +8,67 @@ use crate::connection::Secret;
 use crate::{CommandMessage, Message, MessageKind, QueryMessage};
 
 /// Ajustes visibles para la UI. De la clave de API solo se sabe si existe.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct SettingsDto {
     pub display_name: String,
     pub email: String,
     pub ai_model: Option<String>,
     pub context_length: Option<u32>,
     pub has_api_key: bool,
+    /// `dark`, `light` o `system`.
+    pub theme: String,
+    pub reduce_motion: bool,
+    /// `comfortable` o `compact`.
+    pub density: String,
+    /// `es` o `en`.
+    pub language: String,
+    /// 12..=24.
+    pub editor_font_size: u32,
+    /// 100..=100000.
+    pub row_limit: u32,
+    /// `0` significa sin timeout.
+    pub statement_timeout_ms: u32,
 }
+
+impl Default for SettingsDto {
+    fn default() -> Self {
+        Self {
+            display_name: String::new(),
+            email: String::new(),
+            ai_model: None,
+            context_length: None,
+            has_api_key: false,
+            theme: "dark".to_owned(),
+            reduce_motion: false,
+            density: "comfortable".to_owned(),
+            language: "es".to_owned(),
+            editor_font_size: 13,
+            row_limit: 10_000,
+            statement_timeout_ms: 0,
+        }
+    }
+}
+
+/// Preferencias de apariencia y del editor. No contienen secretos.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavePreferences {
+    pub theme: String,
+    pub reduce_motion: bool,
+    pub density: String,
+    pub language: String,
+    pub editor_font_size: u32,
+    pub row_limit: u32,
+    pub statement_timeout_ms: u32,
+}
+
+impl Message for SavePreferences {
+    const TYPE: &'static str = "settings.save_preferences";
+    const KIND: MessageKind = MessageKind::Command;
+    type Output = ();
+}
+impl CommandMessage for SavePreferences {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GetSettings;
@@ -198,3 +250,42 @@ impl Message for RewriteSql {
     type Output = SqlRewriteSuggestionDto;
 }
 impl QueryMessage for RewriteSql {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f_13_settings_dto_fills_the_preference_defaults_when_they_are_absent() {
+        let dto: SettingsDto =
+            serde_json::from_str(r#"{"displayName":"Ada"}"#).expect("deserializa");
+        assert_eq!(dto.display_name, "Ada");
+        assert_eq!(dto.theme, "dark");
+        assert!(!dto.reduce_motion);
+        assert_eq!(dto.density, "comfortable");
+        assert_eq!(dto.language, "es");
+        assert_eq!(dto.editor_font_size, 13);
+        assert_eq!(dto.row_limit, 10_000);
+        assert_eq!(dto.statement_timeout_ms, 0);
+    }
+
+    #[test]
+    fn f_13_save_preferences_is_a_command_with_camel_case_fields() {
+        assert_eq!(SavePreferences::TYPE, "settings.save_preferences");
+        assert_eq!(SavePreferences::KIND, MessageKind::Command);
+
+        let payload = serde_json::to_value(SavePreferences {
+            theme: "light".to_owned(),
+            reduce_motion: true,
+            density: "compact".to_owned(),
+            language: "en".to_owned(),
+            editor_font_size: 18,
+            row_limit: 500,
+            statement_timeout_ms: 30_000,
+        })
+        .expect("serializa");
+        assert_eq!(payload["editorFontSize"], 18);
+        assert_eq!(payload["statementTimeoutMs"], 30_000);
+        assert_eq!(payload["reduceMotion"].as_bool(), Some(true));
+    }
+}
