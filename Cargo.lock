@@ -72,7 +72,7 @@ checksum = "03918c3dbd7701a85c6b9887732e2921175f26c350b4563841d0958c21d57e6d"
 
 [[package]]
 name = "arka-db-app"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "arka-db-contract",
  "arka-db-core",
@@ -91,7 +91,7 @@ dependencies = [
 
 [[package]]
 name = "arka-db-contract"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -99,7 +99,7 @@ dependencies = [
 
 [[package]]
 name = "arka-db-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "arka-db-contract",
  "async-trait",
@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "arka-db-engines"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "arka-db-core",
  "async-trait",
@@ -132,7 +132,7 @@ dependencies = [
 
 [[package]]
 name = "arka-db-infra"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "arka-db-core",
  "async-trait",

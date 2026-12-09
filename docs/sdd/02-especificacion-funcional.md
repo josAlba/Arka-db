@@ -123,8 +123,11 @@ datos, para saber qué está bien, qué está consultando y qué necesita atenci
 - Fondo con rejilla de puntos sutil, zoom, pan y minimapa.
 
 ### F-03.2 Columna izquierda con todos los servidores
-- **Siempre visible** (colapsable a iconos) con todos los servidores, agrupados por grupo y ordenados por favoritos,
-  estado y nombre.
+- **Visible por defecto y ocultable** con un botón siempre accesible (`Ctrl/Cmd+B`) y un control en la barra superior;
+  al ocultarla, el área central ocupa todo el ancho sin perder selección, scroll ni estado del árbol. Se recuerda
+  durante la sesión y se puede restaurar con el mismo botón. En anchos estrechos se oculta automáticamente y se abre
+  como panel superpuesto.
+- Contiene todos los servidores, agrupados por grupo y ordenados por favoritos, estado y nombre.
 - Cada fila: punto de estado, icono del motor, nombre, host, entorno, latencia y un `+` para añadir conexión.
 - Búsqueda, filtros (motor, entorno, estado, grupo, favoritos) y acción rápida «Conectar / Consultar».
 - Seleccionar un servidor en la columna lo enfoca en el mapa y abre su inspector.
@@ -324,6 +327,9 @@ y sin errores de nombres.
   que se ejecuta. El badge muestra siempre el dialecto activo.
 - Fuente monoespaciada; palabras clave en semibold, funciones en color/estilo propio (no solo color), para distinguir
   a simple vista. Contraste AA en tema oscuro y claro.
+- **Ubicación de la consulta**: botón para acoplar el panel a la **derecha** (por defecto), **arriba** o abrirlo en una
+  **ventana independiente**. La ventana conserva conexión, base, SQL y resultados, usa el mismo bus y se enfoca si ya
+  existe; al cerrarla no se pierde la sesión.
 - Pestañas por conexión; varias consultas por pestaña; selección para ejecutar solo un fragmento.
 - Restauración de borradores por pestaña; indicador de cambios sin guardar.
 - Números de línea, plegado, búsqueda y formato por dialecto (evolutivo).
@@ -647,6 +653,17 @@ datos con red de seguridad.
 ---
 
 ## F-13 · Ajustes y apariencia — P0
+
+### F-13.1 Asistente de primera ejecución
+- La **primera vez** que se abre la app se muestra un wizard de bienvenida; no vuelve a aparecer en arranques
+  posteriores.
+- Pasos: **Perfil** (nombre, correo/avatar opcional) → **Apariencia** (tema, densidad, movimiento reducido) →
+  **IA opcional** (proveedor/modelo/clave o **Saltar**) → **Primera conexión** (crear o **Saltar**) → Resumen.
+- Cada paso opcional se puede saltar; «Saltar todo» termina el onboarding y guarda la marca de completado.
+- La marca (`onboarded`) se persiste en SQLite local; «Volver a mostrar el asistente» en Ajustes la resetea.
+- Si la app se cierra a mitad, no se pierde lo ya guardado; el wizard se reanuda o se puede saltar.
+- Accesibilidad: foco atrapado, teclado, `aria-current` en pasos, resumen de lo que se guardará.
+
 
 - General: idioma (es/en), tema (oscuro/claro/sistema), movimiento reducido, densidad, tamaño de fuente.
 - Editor: fuente, tamaño, tabulación, formato al guardar, límite de filas, timeout.

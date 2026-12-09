@@ -48,6 +48,17 @@ terceros incorporados, su licencia y los cambios realizados.
   No se copia código; se usa como dependencia de `ui/Cargo.toml`.
 - **Atribución**: se conserva la licencia Apache-2.0 del crate y se enlaza desde este documento.
 
+## Logos de motores (Simple Icons)
+
+- **Proyecto**: Simple Icons
+- **Repositorio**: <https://github.com/simple-icons/simple-icons>
+- **Licencia del proyecto**: CC0 1.0 Universal (los SVG se distribuyen sin copyleft).
+- **Uso en Arka DB**: iconos de identificación de motores (PostgreSQL, MySQL, MariaDB, SQLite, Redis, InfluxDB y otros)
+  en el catálogo y el wizard. Los nombres y logos son **marcas de sus titulares**; se usan solo para identificar el
+  producto y no implican afiliación, patrocinio ni endoso.
+- **Fallback**: si un motor no tiene icono, se muestran iniciales y color de identidad.
+- **Atribución**: se enlaza este documento desde el README; no se copian logos de DBeaver ni de la competencia.
+
 ## Compatibilidad de licencias
 
 - **Apache-2.0 → GPL-3.0**: compatible. El código Apache-2.0 incorporado conserva su licencia y avisos; el conjunto
