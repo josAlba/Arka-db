@@ -25,8 +25,10 @@ Se quiere una experiencia de catálogo equivalente (buscar, ver estado, elegir m
   ADR-0002, con análisis de seguridad (JVM, ejecución de código, actualizaciones, licencias) y empaquetado.
 - **Objetivo 1.x: 20–30 motores nativos** con contract tests y documentación, no 350. La amplitud se gana por
   protocolo y por contribuciones revisadas, no por cantidad anunciada.
-- **Marca y licencias**: iconos propios o iniciales por defecto; logos de terceros solo con permiso compatible. Nunca
-  se copian logos, iconos, capturas ni textos de DBeaver.
+- **Marca y licencias**: se pueden usar los **logos oficiales de los motores** para identificarlos, con estas
+  condiciones: fuente con licencia compatible (Simple Icons, CC0), aviso en `THIRD_PARTY_NOTICES.md`, sin sugerir
+  afiliación ni endoso y con fallback a iniciales si falta el logo. Nunca se copian logos, iconos, capturas ni textos
+  de DBeaver ni de la competencia.
 
 ## Consecuencias
 - **Positivas**: experiencia de catálogo clara; una base sólida para crecer; menos código repetido por marca; el
