@@ -213,7 +213,7 @@ pub fn drivers() -> Vec<DriverDescriptorDto> {
             "SQL Server",
             F::Relational,
             "tds",
-            S::Beta,
+            S::Planned,
             Some(1433),
             "2017",
             EngineCapabilitiesDto {
@@ -226,7 +226,7 @@ pub fn drivers() -> Vec<DriverDescriptorDto> {
             "MongoDB",
             F::Document,
             "mongodb-wire",
-            S::Beta,
+            S::Planned,
             Some(27017),
             "5.0",
             EngineCapabilitiesDto {
@@ -240,7 +240,7 @@ pub fn drivers() -> Vec<DriverDescriptorDto> {
             "InfluxDB",
             F::TimeSeries,
             "http",
-            S::Planned,
+            S::Beta,
             Some(8086),
             "2.7",
             EngineCapabilitiesDto::default(),

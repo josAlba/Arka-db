@@ -6,6 +6,20 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
 > **En desarrollo.** `v0.1.0` se etiquetó pero no llegó a publicarse. El changelog registra la documentación, las
 > decisiones y el código que ya compila y pasa CI.
 
+## [0.7.1] - 2026-12-10
+
+Arreglos sobre 0.7.0 y documentación al día.
+
+### Fixed
+- Editar una conexión ya no borra la contraseña del túnel SSH: vacía conserva la del llavero.
+- Borrar una conexión desde la X del árbol no hacía nada en Tauri (`window.confirm` no se muestra en el webview);
+  ahora pide confirmación con un diálogo propio de la app.
+- El título del modal de copias mostraba el literal `t("backup.title_prefix")`; el modal se ajusta a su contenido.
+- El catálogo del modo demo marcaba MongoDB/SQL Server como Beta e InfluxDB como Previsto, al revés que el real.
+
+### Docs
+- Capturas del README regeneradas con el rediseño «Atlas estelar» y textos al día.
+
 ## [0.7.0] - 2026-12-10
 
 Rediseño total **«Atlas estelar»** e implementación de las issues #41–#77. Incluye también el contenido de 0.6.0,

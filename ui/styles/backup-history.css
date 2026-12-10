@@ -3,7 +3,8 @@
 /* Placa, cabecera, pestañas y cuerpo: gramática común de diálogo (wizard.css). */
 .backup-dialog {
   width: min(820px, 100%);
-  height: min(100%, 760px);
+  /* Altura según el contenido, con tope: una altura fija dejaba media placa vacía. */
+  max-height: min(100%, 760px);
 }
 
 .backup-header__connection {

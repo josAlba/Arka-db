@@ -186,6 +186,7 @@ const DICTIONARY: &[(&str, &str, &str)] = &[
     ("sidebar.duplicate", "Duplicar conexión", "Duplicate connection"),
     ("sidebar.backup", "Copias de seguridad", "Backups"),
     ("sidebar.delete", "Borrar conexión", "Delete connection"),
+    ("sidebar.delete_action", "Borrar", "Delete"),
     ("sidebar.delete_confirm", "¿Borrar «{name}»? Se eliminarán sus credenciales y su desbloqueo de sesión. Esta acción no se puede deshacer.", "Delete \"{name}\"? Its credentials and session unlock will be removed. This action cannot be undone."),
     ("sidebar.duplicate_name", "Copia de {name}", "Copy of {name}"),
     ("map.canvas_aria", "Mapa de servidores y bases de datos", "Map of servers and databases"),
