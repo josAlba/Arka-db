@@ -14,6 +14,7 @@ use crate::features::data::DataSheet;
 use crate::features::map::Workspace;
 use crate::features::redis::RedisView;
 use crate::features::schema::ddl::DdlDialog;
+use crate::features::schema::escape::{escape_action, EscapeAction, EscapeContext};
 use crate::features::schema::export::{default_filename, download, ErdFormat};
 use crate::features::schema::migration_view::{DiffDialog, PlanDialog};
 use crate::features::schema::relations::{cardinality_modifier, edge_focus, focus, Focus};
@@ -495,27 +496,23 @@ fn ErdView() -> impl IntoView {
         if event.key() != "Escape" {
             return;
         }
-        // El diálogo de F-09 se cierra antes que la selección o la vista.
-        if schema_dialog.with_untracked(Option::is_some) {
-            schema_dialog.set(None);
-            return;
-        }
-        // Con el ER ampliado, Esc vuelve a la vista normal sin abandonar la base.
-        if workspace.schema_expanded.get_untracked() {
-            workspace.schema_expanded.set(false);
-            return;
-        }
-        // Con otro diálogo o el panel de datos abierto, Escape es suyo.
-        let dialog_open = workspace.dialog.with_untracked(Option::is_some)
-            || shell.dialog.with_untracked(Option::is_some)
-            || data_open.with_untracked(|open| *open);
-        if dialog_open {
-            return;
-        }
-        if workspace.selected.get_untracked().is_some() {
-            workspace.selected.set(None);
-        } else {
-            workspace.leave();
+        // Salud, Historial, asesor y el resto de overlays son dueños de `Esc` (#65): el ERD solo
+        // abandona la base cuando no queda nada más que cerrar.
+        let context = EscapeContext {
+            handled: event.default_prevented(),
+            schema_dialog: schema_dialog.with_untracked(Option::is_some),
+            expanded: workspace.schema_expanded.get_untracked(),
+            overlay_open: workspace.overlay_open_untracked()
+                || shell.overlay_open_untracked()
+                || data_open.get_untracked(),
+            has_selection: workspace.selected.with_untracked(Option::is_some),
+        };
+        match escape_action(context) {
+            EscapeAction::Ignore => {}
+            EscapeAction::CloseSchemaDialog => schema_dialog.set(None),
+            EscapeAction::Collapse => workspace.schema_expanded.set(false),
+            EscapeAction::ClearSelection => workspace.selected.set(None),
+            EscapeAction::Leave => workspace.leave(),
         }
     });
     on_cleanup(move || escape.remove());
