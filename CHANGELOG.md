@@ -6,7 +6,9 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
 > **En desarrollo.** `v0.1.0` se etiquetó pero no llegó a publicarse. El changelog registra la documentación, las
 > decisiones y el código que ya compila y pasa CI.
 
-## [Unreleased]
+## [0.7.1] - 2026-12-10
+
+Arreglos sobre 0.7.0 y documentación al día.
 
 ### Fixed
 - Editar una conexión ya no borra la contraseña del túnel SSH: vacía conserva la del llavero.
