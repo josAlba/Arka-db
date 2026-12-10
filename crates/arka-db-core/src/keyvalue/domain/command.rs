@@ -15,103 +15,157 @@ pub struct RedisCommand {
     args: Vec<String>,
 }
 
-/// Comandos que mutan datos o configuración. Se bloquean en conexiones de solo lectura.
-const WRITE_COMMANDS: &[&str] = &[
-    "APPEND",
-    "BITFIELD",
-    "BITOP",
-    "COPY",
-    "DECR",
-    "DECRBY",
-    "DEL",
-    "EXPIRE",
-    "EXPIREAT",
-    "FLUSHALL",
-    "FLUSHDB",
-    "GEOADD",
-    "GETDEL",
-    "GETEX",
-    "GETSET",
-    "HDEL",
-    "HINCRBY",
-    "HINCRBYFLOAT",
-    "HMSET",
-    "HSET",
-    "HSETNX",
-    "INCR",
-    "INCRBY",
-    "INCRBYFLOAT",
-    "LINSERT",
-    "LMOVE",
-    "LPOP",
-    "LPUSH",
-    "LPUSHX",
-    "LREM",
-    "LSET",
-    "LTRIM",
-    "MIGRATE",
-    "MOVE",
-    "MSET",
-    "MSETNX",
-    "PERSIST",
-    "PEXPIRE",
-    "PEXPIREAT",
-    "PFADD",
-    "PFMERGE",
-    "PSETEX",
-    "PUBLISH",
-    "RENAME",
-    "RENAMENX",
-    "RESTORE",
-    "RPOP",
-    "RPOPLPUSH",
-    "RPUSH",
-    "RPUSHX",
-    "SADD",
-    "SDIFFSTORE",
-    "SET",
-    "SETBIT",
-    "SETEX",
-    "SETNX",
-    "SETRANGE",
-    "SHUTDOWN",
-    "SINTERSTORE",
-    "SMOVE",
-    "SPOP",
-    "SPUBLISH",
-    "SREM",
-    "SUNIONSTORE",
-    "SWAPDB",
-    "UNLINK",
-    "XACK",
-    "XADD",
-    "XAUTOCLAIM",
-    "XCLAIM",
-    "XDEL",
-    "XGROUP",
-    "XSETID",
-    "XTRIM",
-    "ZADD",
-    "ZDIFFSTORE",
-    "ZINCRBY",
-    "ZINTERSTORE",
-    "ZPOPMAX",
-    "ZPOPMIN",
-    "ZRANGESTORE",
-    "ZREM",
-    "ZREMRANGEBYLEX",
-    "ZREMRANGEBYRANK",
-    "ZREMRANGEBYSCORE",
-    "ZUNIONSTORE",
+/// Allowlist de comandos que solo leen (#60). Redis no tiene sesión de solo lectura, así que la
+/// clasificación es conservadora: cualquier comando que no esté aquí (o en
+/// [`read_only_subcommand`]) se trata como escritura y se bloquea en conexiones bloqueadas.
+const READ_COMMANDS: &[&str] = &[
+    "BITCOUNT",
+    "BITFIELD_RO",
+    "BITPOS",
+    "COMMAND",
+    "DBSIZE",
+    "DUMP",
+    "ECHO",
+    "EXISTS",
+    "EXPIRETIME",
+    "GEODIST",
+    "GEOHASH",
+    "GEOPOS",
+    "GEORADIUSBYMEMBER_RO",
+    "GEORADIUS_RO",
+    "GEOSEARCH",
+    "GET",
+    "GETBIT",
+    "GETRANGE",
+    "HEXISTS",
+    "HGET",
+    "HGETALL",
+    "HKEYS",
+    "HLEN",
+    "HMGET",
+    "HRANDFIELD",
+    "HSCAN",
+    "HSTRLEN",
+    "HVALS",
+    "INFO",
+    "KEYS",
+    "LASTSAVE",
+    "LCS",
+    "LINDEX",
+    "LLEN",
+    "LPOS",
+    "LRANGE",
+    "MGET",
+    "PEXPIRETIME",
+    "PFCOUNT",
+    "PING",
+    "PTTL",
+    "RANDOMKEY",
+    "ROLE",
+    "SCAN",
+    "SCARD",
+    "SDIFF",
+    "SINTER",
+    "SINTERCARD",
+    "SISMEMBER",
+    "SMEMBERS",
+    "SMISMEMBER",
+    "SORT_RO",
+    "SRANDMEMBER",
+    "SSCAN",
+    "STRLEN",
+    "SUBSTR",
+    "SUNION",
+    "TIME",
+    "TTL",
+    "TYPE",
+    "XINFO",
+    "XLEN",
+    "XPENDING",
+    "XRANGE",
+    "XREAD",
+    "XREVRANGE",
+    "ZCARD",
+    "ZCOUNT",
+    "ZDIFF",
+    "ZINTER",
+    "ZINTERCARD",
+    "ZLEXCOUNT",
+    "ZMSCORE",
+    "ZRANDMEMBER",
+    "ZRANGE",
+    "ZRANGEBYLEX",
+    "ZRANGEBYSCORE",
+    "ZRANK",
+    "ZREVRANGE",
+    "ZREVRANGEBYLEX",
+    "ZREVRANGEBYSCORE",
+    "ZREVRANK",
+    "ZSCAN",
+    "ZSCORE",
+    "ZUNION",
 ];
+
+/// Subcomandos de lectura de los comandos contenedores (`CONFIG GET`, `ACL WHOAMI`…). Para
+/// estos comandos, cualquier subcomando ausente se considera escritura.
+fn read_only_subcommand(name: &str, subcommand: &str) -> Option<bool> {
+    let allowed: &[&str] = match name {
+        "ACL" => &[
+            "CAT", "DRYRUN", "GENPASS", "GETUSER", "HELP", "LIST", "USERS", "WHOAMI",
+        ],
+        "CLIENT" => &[
+            "GETNAME",
+            "GETREDIR",
+            "HELP",
+            "ID",
+            "INFO",
+            "LIST",
+            "TRACKINGINFO",
+        ],
+        "CLUSTER" => &[
+            "COUNTKEYSINSLOT",
+            "GETKEYSINSLOT",
+            "HELP",
+            "INFO",
+            "KEYSLOT",
+            "LINKS",
+            "MYID",
+            "MYSHARDID",
+            "NODES",
+            "REPLICAS",
+            "SHARDS",
+            "SLAVES",
+            "SLOTS",
+        ],
+        "CONFIG" => &["GET", "HELP"],
+        "LATENCY" => &["DOCTOR", "GRAPH", "HELP", "HISTOGRAM", "HISTORY", "LATEST"],
+        "MEMORY" => &["DOCTOR", "HELP", "MALLOC-STATS", "STATS", "USAGE"],
+        "MODULE" => &["HELP", "LIST"],
+        "OBJECT" => &["ENCODING", "FREQ", "HELP", "IDLETIME", "REFCOUNT"],
+        "PUBSUB" => &[
+            "CHANNELS",
+            "HELP",
+            "NUMPAT",
+            "NUMSUB",
+            "SHARDCHANNELS",
+            "SHARDNUMSUB",
+        ],
+        "SCRIPT" => &["EXISTS", "HELP"],
+        "SLOWLOG" => &["GET", "HELP", "LEN"],
+        _ => return None,
+    };
+    Some(allowed.contains(&subcommand))
+}
 
 /// Comandos que este cliente no ejecuta en v1: scripting arbitrario, modos de conexión que
 /// romperían la multiplexación y comandos bloqueantes.
 const FORBIDDEN_COMMANDS: &[&str] = &[
     "BLMOVE",
+    "BLMPOP",
     "BLPOP",
     "BRPOP",
     "BRPOPLPUSH",
+    "BZMPOP",
     "BZPOPMAX",
     "BZPOPMIN",
     "EVAL",
@@ -161,14 +215,30 @@ impl RedisCommand {
             .unwrap_or_default()
     }
 
-    /// `true` si el comando puede modificar datos o configuración.
+    /// `true` si el comando puede modificar datos, configuración o el estado del servidor.
+    ///
+    /// Es el complemento de una allowlist (#60): todo lo que no se sabe que solo lee se trata
+    /// como escritura, incluidos los comandos desconocidos.
     pub fn is_write(&self) -> bool {
-        match self.name.as_str() {
-            "CONFIG" => matches!(self.subcommand().as_str(), "SET" | "RESETSTAT"),
-            "CLIENT" => self.subcommand() == "KILL",
-            "SCRIPT" => matches!(self.subcommand().as_str(), "FLUSH" | "LOAD"),
-            other => WRITE_COMMANDS.contains(&other),
+        !self.is_read_only()
+    }
+
+    fn is_read_only(&self) -> bool {
+        let name = self.name.as_str();
+        if let Some(read) = read_only_subcommand(name, &self.subcommand()) {
+            return read;
         }
+        match name {
+            // `SORT ... STORE` y `GEORADIUS* ... STORE|STOREDIST` escriben en otra clave.
+            "SORT" | "GEORADIUS" | "GEORADIUSBYMEMBER" => !self.has_store_option(),
+            other => READ_COMMANDS.contains(&other),
+        }
+    }
+
+    fn has_store_option(&self) -> bool {
+        self.args
+            .iter()
+            .any(|arg| arg.eq_ignore_ascii_case("STORE") || arg.eq_ignore_ascii_case("STOREDIST"))
     }
 
     /// `true` si el comando exige confirmación explícita además del desbloqueo.
@@ -394,6 +464,66 @@ mod tests {
                 !parse(input).is_write(),
                 "no debería ser escritura: {input}"
             );
+        }
+    }
+
+    #[test]
+    fn f_10_3_issue_60_known_writes_missing_from_the_old_denylist_are_writes() {
+        for input in [
+            "SORT lista STORE destino",
+            "sort lista by peso_* store destino",
+            "LMPOP 1 l LEFT",
+            "ZMPOP 1 z MIN",
+            "GEORADIUS g 0 0 10 km STORE destino",
+            "GEORADIUSBYMEMBER g m 10 km STOREDIST destino",
+            "GEOSEARCHSTORE d g FROMMEMBER m BYRADIUS 1 km",
+            "ACL SETUSER mallory on >pwd +@all",
+            "ACL DELUSER alice",
+            "REPLICAOF host 6379",
+            "SLAVEOF host 6379",
+            "SAVE",
+            "BGSAVE",
+            "BGREWRITEAOF",
+            "MODULE LOAD /tmp/x.so",
+            "SLOWLOG RESET",
+            "LATENCY RESET",
+            "MEMORY PURGE",
+            "CLIENT PAUSE 1000",
+            "CLUSTER RESET",
+            "COMANDO_DESCONOCIDO k",
+        ] {
+            assert!(parse(input).is_write(), "debería ser escritura: {input}");
+        }
+
+        for input in [
+            "SORT lista",
+            "SORT lista BY peso_* LIMIT 0 10",
+            "SORT_RO lista",
+            "GEORADIUS g 0 0 10 km",
+            "GEOSEARCH g FROMMEMBER m BYRADIUS 1 km",
+            "ACL WHOAMI",
+            "ACL LIST",
+            "SLOWLOG GET 10",
+            "MEMORY USAGE k",
+            "CLIENT LIST",
+            "INFO memory",
+            "TTL k",
+            "TYPE k",
+            "OBJECT ENCODING k",
+            "XINFO STREAM st",
+            "MODULE LIST",
+        ] {
+            assert!(
+                !parse(input).is_write(),
+                "no debería ser escritura: {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn f_10_3_issue_60_blocking_multi_pop_variants_are_forbidden() {
+        for input in ["BLMPOP 0 1 l LEFT", "BZMPOP 0 1 z MIN"] {
+            assert!(parse(input).is_forbidden(), "debería rechazarse: {input}");
         }
     }
 

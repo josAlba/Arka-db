@@ -183,6 +183,23 @@ mod tests {
     }
 
     #[test]
+    fn f_10_3_issue_60_locked_profiles_block_hidden_writes_like_sort_store() {
+        let executor = Arc::new(FakeExecutor::default());
+        let handler = handler(Arc::clone(&executor), Environment::Prod);
+
+        for command in [
+            "SORT lista STORE destino",
+            "LMPOP 1 l LEFT",
+            "ACL SETUSER mallory on",
+        ] {
+            let error = pollster::block_on(handler.handle(message(command), &Ctx::new()))
+                .expect_err("escritura oculta");
+            assert_eq!(error.code(), "redis.read-only", "{command}");
+        }
+        assert!(executor.commands().is_empty());
+    }
+
+    #[test]
     fn f_10_3_locked_profiles_still_allow_reads() {
         let executor = Arc::new(FakeExecutor::default());
         let handler = handler(Arc::clone(&executor), Environment::Prod);
