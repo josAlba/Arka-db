@@ -8,6 +8,8 @@ use arka_db_contract::redis as redis_dto;
 
 use crate::connections::application::{ConnectionReader, SecretReader, SessionUnlocks};
 use crate::connections::domain::ConnectionId;
+use crate::history::application::{AuditEvent, AuditTrail};
+use crate::history::domain::{AuditOutcome, AuditRisk};
 use crate::keyvalue::application::{reply_to_dto, RedisCommandExecutor};
 use crate::keyvalue::domain::RedisCommand;
 use crate::shared::{AppResult, Ctx, DomainError, Handler};
@@ -18,6 +20,8 @@ pub struct RunRedisCommandHandler {
     executor: Arc<dyn RedisCommandExecutor>,
     /// Desbloqueo de escritura por sesión (F-01.3, #61). Sin él, producción sigue bloqueada.
     session: Option<Arc<dyn SessionUnlocks>>,
+    /// Auditoría de los comandos que escriben (F-11.3, #68).
+    audit: Option<AuditTrail>,
 }
 
 impl RunRedisCommandHandler {
@@ -31,7 +35,14 @@ impl RunRedisCommandHandler {
             secrets,
             executor,
             session: None,
+            audit: None,
         }
+    }
+
+    /// Registra cada comando de escritura en la auditoría local.
+    pub fn with_audit(mut self, audit: AuditTrail) -> Self {
+        self.audit = Some(audit);
+        self
     }
 
     /// Habilita el desbloqueo explícito de la sesión actual para escribir en producción.
@@ -99,6 +110,11 @@ impl Handler<redis_dto::RunRedisCommand> for RunRedisCommandHandler {
         }
 
         let secrets = self.secrets.resolve(&profile)?;
+        let audit = self
+            .audit
+            .as_ref()
+            .filter(|_| command.is_write())
+            .map(|audit| (audit, audit.now()));
         let text = self
             .executor
             .run(
@@ -108,8 +124,40 @@ impl Handler<redis_dto::RunRedisCommand> for RunRedisCommandHandler {
                 message.confirm_destructive,
                 ctx,
             )
-            .await?;
-        Ok(reply_to_dto(text))
+            .await;
+        if let Some((audit, started)) = audit {
+            audit.record(
+                started,
+                AuditEvent {
+                    connection: profile.id().as_str().to_owned(),
+                    action: "redis.command",
+                    // Claves y valores pueden ser datos personales o secretos: solo el nombre.
+                    sql_redacted: Some(redacted_command(&command)),
+                    risk: if command.is_destructive() {
+                        AuditRisk::Destructive
+                    } else {
+                        AuditRisk::Write
+                    },
+                    rows: None,
+                    outcome: match &text {
+                        Ok(_) => AuditOutcome::Success,
+                        Err(_) if ctx.is_cancelled() => AuditOutcome::Cancelled,
+                        Err(_) => AuditOutcome::Error,
+                    },
+                    origin: "redis",
+                },
+            );
+        }
+        Ok(reply_to_dto(text?))
+    }
+}
+
+/// `SET (2 argumentos)`: el verbo sin claves ni valores.
+fn redacted_command(command: &RedisCommand) -> String {
+    match command.args().len() {
+        0 => command.name().to_owned(),
+        1 => format!("{} (1 argumento)", command.name()),
+        count => format!("{} ({count} argumentos)", command.name()),
     }
 }
 
@@ -125,6 +173,7 @@ mod tests {
         ConnectionName, ConnectionProfile, ConnectionSecrets, Environment, ReadOnlyPolicy,
         ServerTarget,
     };
+    use crate::history::domain::{AuditOutcome, AuditRisk};
 
     #[derive(Default)]
     struct FakeExecutor {
@@ -275,6 +324,38 @@ mod tests {
             assert_eq!(error.code(), "redis.read-only", "{command}");
         }
         assert!(executor.commands().is_empty());
+    }
+
+    #[test]
+    fn f_11_3_issue_68_redis_writes_are_audited_without_arguments() {
+        let (trail, store) = crate::history::application::audit_test_support::trail();
+        let executor = Arc::new(FakeExecutor::default());
+        let handler = handler(Arc::clone(&executor), Environment::Dev).with_audit(trail);
+
+        pollster::block_on(handler.handle(message("GET k"), &Ctx::new())).expect("GET");
+        assert!(
+            store.audit.lock().expect("lock").is_empty(),
+            "las lecturas no se auditan"
+        );
+
+        pollster::block_on(handler.handle(message("SET user:1 secreto"), &Ctx::new()))
+            .expect("SET");
+        let mut flush = message("FLUSHALL");
+        flush.confirm_destructive = true;
+        pollster::block_on(handler.handle(flush, &Ctx::new())).expect("FLUSHALL");
+
+        let entries = store.audit.lock().expect("lock").clone();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].action(), "redis.command");
+        assert_eq!(entries[0].risk(), AuditRisk::Write);
+        assert_eq!(entries[0].outcome(), AuditOutcome::Success);
+        let text = entries[0].sql_redacted().expect("texto");
+        assert!(text.starts_with("SET"), "{text}");
+        assert!(
+            !text.contains("secreto") && !text.contains("user:1"),
+            "ni claves ni valores en la auditoría: {text}"
+        );
+        assert_eq!(entries[1].risk(), AuditRisk::Destructive);
     }
 
     #[test]

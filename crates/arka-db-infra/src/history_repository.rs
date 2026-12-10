@@ -9,11 +9,13 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use arka_db_core::history::application::{
-    AuditReader, AuditWriter, HistoryReader, HistoryWriter, SavedQueryReader, SavedQueryWriter,
+    AuditReader, AuditWriter, ConnectionHistoryPurger, HistoryReader, HistoryWriter,
+    SavedQueryReader, SavedQueryWriter,
 };
 use arka_db_core::history::domain::{
-    AuditEntry, AuditFilter, AuditOutcome, AuditPage, AuditRisk, HistoryFilter, HistoryPage,
-    HistoryRetention, QueryHistoryEntry, QueryHistoryState, QueryKind, SavedQuery, SavedQueryId,
+    AuditEntry, AuditFilter, AuditOutcome, AuditPage, AuditRetention, AuditRisk, HistoryFilter,
+    HistoryPage, HistoryRetention, QueryHistoryEntry, QueryHistoryState, QueryKind, SavedQuery,
+    SavedQueryId,
 };
 use arka_db_core::query::application::{QueryRecord, QueryRecordState, QueryRecorder, QueryRisk};
 use arka_db_core::query::domain::StatementKind;
@@ -66,6 +68,7 @@ const SCHEMA: &str = "
 pub struct SqliteHistoryRepository {
     connection: Mutex<Connection>,
     retention: HistoryRetention,
+    audit_retention: AuditRetention,
 }
 
 impl SqliteHistoryRepository {
@@ -97,7 +100,14 @@ impl SqliteHistoryRepository {
         Ok(Self {
             connection: Mutex::new(connection),
             retention,
+            audit_retention: AuditRetention::default(),
         })
+    }
+
+    /// Cambia la retención de la auditoría (90 días y 50 000 entradas por defecto).
+    pub fn with_audit_retention(mut self, retention: AuditRetention) -> Self {
+        self.audit_retention = retention;
+        self
     }
 
     fn lock(&self) -> AppResult<MutexGuard<'_, Connection>> {
@@ -565,9 +575,62 @@ where
 
 impl AuditWriter for SqliteHistoryRepository {
     fn record(&self, entry: &AuditEntry) -> AppResult<()> {
-        let connection = self.lock()?;
-        insert_audit(&connection, entry)
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction()
+            .map_err(|error| storage("record-audit", error))?;
+        insert_audit(&transaction, entry)?;
+        apply_audit_retention(&transaction, entry.started_at(), self.audit_retention)?;
+        transaction
+            .commit()
+            .map_err(|error| storage("record-audit", error))
     }
+}
+
+impl ConnectionHistoryPurger for SqliteHistoryRepository {
+    fn purge_connection(&self, connection_id: &str) -> AppResult<()> {
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction()
+            .map_err(|error| storage("purge", error))?;
+        for sql in [
+            "DELETE FROM query_history WHERE connection = ?1",
+            "DELETE FROM audit_entries WHERE connection = ?1",
+        ] {
+            transaction
+                .execute(sql, [connection_id])
+                .map_err(|error| storage("purge", error))?;
+        }
+        transaction
+            .commit()
+            .map_err(|error| storage("purge", error))
+    }
+}
+
+/// Poda por antigüedad (relativa a la entrada recién registrada) y por número total (#68).
+fn apply_audit_retention(
+    connection: &Connection,
+    now: Timestamp,
+    retention: AuditRetention,
+) -> AppResult<()> {
+    connection
+        .execute(
+            "DELETE FROM audit_entries WHERE started_at < ?1",
+            [retention.cutoff(now).as_unix_millis()],
+        )
+        .map_err(|error| storage("audit-retention", error))?;
+    connection
+        .execute(
+            "DELETE FROM audit_entries
+             WHERE id NOT IN (
+                 SELECT id FROM audit_entries
+                 ORDER BY started_at DESC, id DESC
+                 LIMIT ?1
+             )",
+            [i64::from(retention.max_entries())],
+        )
+        .map_err(|error| storage("audit-retention", error))?;
+    Ok(())
 }
 
 impl QueryRecorder for SqliteHistoryRepository {
@@ -603,6 +666,7 @@ impl QueryRecorder for SqliteHistoryRepository {
         insert_history(&transaction, &history)?;
         apply_retention(&transaction, history.connection(), self.retention)?;
         insert_audit(&transaction, &audit)?;
+        apply_audit_retention(&transaction, audit.started_at(), self.audit_retention)?;
         transaction
             .commit()
             .map_err(|error| storage("record", error))
@@ -816,6 +880,65 @@ mod tests {
             page.items()[0].sql_redacted(),
             Some("DELETE FROM customers WHERE id = ?")
         );
+    }
+
+    fn audit_ids(repository: &SqliteHistoryRepository) -> Vec<String> {
+        AuditReader::page(repository, &AuditFilter::new(None, 100, 0))
+            .expect("página")
+            .items()
+            .iter()
+            .map(|entry| entry.id().to_owned())
+            .collect()
+    }
+
+    const DAY: i64 = 86_400_000;
+
+    #[test]
+    fn f_11_3_issue_68_audit_is_pruned_by_age_and_by_count() {
+        let repository = SqliteHistoryRepository::in_memory()
+            .expect("almacén")
+            .with_audit_retention(AuditRetention::new(90, 3).expect("retención"));
+        AuditWriter::record(&repository, &audit_entry("old", Some("conn-1"), DAY))
+            .expect("registro");
+        AuditWriter::record(&repository, &audit_entry("a-1", Some("conn-1"), 95 * DAY))
+            .expect("registro");
+        assert_eq!(audit_ids(&repository), ["a-1"], "más de 90 días se poda");
+
+        for (id, day) in [("a-2", 96), ("a-3", 97), ("a-4", 98)] {
+            AuditWriter::record(&repository, &audit_entry(id, Some("conn-2"), day * DAY))
+                .expect("registro");
+        }
+        assert_eq!(
+            audit_ids(&repository),
+            ["a-4", "a-3", "a-2"],
+            "solo se conservan las más recientes"
+        );
+    }
+
+    #[test]
+    fn f_11_3_issue_68_purging_a_connection_removes_its_history_and_audit() {
+        let repository = SqliteHistoryRepository::in_memory().expect("almacén");
+        HistoryWriter::record(&repository, &history_entry("h-1", "conn-1", 1_000))
+            .expect("registro");
+        HistoryWriter::record(&repository, &history_entry("h-2", "conn-2", 2_000))
+            .expect("registro");
+        AuditWriter::record(&repository, &audit_entry("a-1", Some("conn-1"), 1_000))
+            .expect("registro");
+        AuditWriter::record(&repository, &audit_entry("a-2", Some("conn-2"), 2_000))
+            .expect("registro");
+
+        ConnectionHistoryPurger::purge_connection(&repository, "conn-1").expect("purga");
+
+        let history = HistoryReader::page(&repository, &filter(None)).expect("historial");
+        assert_eq!(
+            history
+                .items()
+                .iter()
+                .map(QueryHistoryEntry::id)
+                .collect::<Vec<_>>(),
+            ["h-2"]
+        );
+        assert_eq!(audit_ids(&repository), ["a-2"]);
     }
 
     #[test]

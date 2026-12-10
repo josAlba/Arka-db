@@ -18,6 +18,7 @@ use crate::connections::application::{
 use crate::connections::domain::{
     ConnectionGroup, ConnectionId, ConnectionName, ConnectionProfile, SecretKind, SshAuth,
 };
+use crate::history::application::ConnectionHistoryPurger;
 use crate::shared::{AppResult, Ctx, DomainError, Handler, IdGenerator};
 
 fn not_found(id: &ConnectionId) -> DomainError {
@@ -267,6 +268,7 @@ pub struct DeleteConnectionHandler {
     repository: Arc<dyn ConnectionRepository>,
     secrets: Arc<dyn SecretStore>,
     session: Arc<dyn crate::connections::application::SessionUnlocks>,
+    history: Option<Arc<dyn ConnectionHistoryPurger>>,
 }
 
 impl DeleteConnectionHandler {
@@ -279,7 +281,14 @@ impl DeleteConnectionHandler {
             repository,
             secrets,
             session,
+            history: None,
         }
+    }
+
+    /// Al borrar el perfil se eliminan también su historial y su auditoría (#68).
+    pub fn with_history_purge(mut self, history: Arc<dyn ConnectionHistoryPurger>) -> Self {
+        self.history = Some(history);
+        self
     }
 }
 
@@ -300,6 +309,11 @@ impl Handler<DeleteConnection> for DeleteConnectionHandler {
         }
 
         self.repository.delete(&id)?;
+        if let Some(history) = &self.history {
+            // Best-effort: el perfil ya no existe y un almacén local caído no debe
+            // impedir terminar el borrado; las filas huérfanas no son visibles sin perfil.
+            let _ = history.purge_connection(id.as_str());
+        }
         self.session.clear(&id)
     }
 }
@@ -885,6 +899,44 @@ mod tests {
             None
         );
         assert!(!session.is_unlocked(existing.id()));
+    }
+
+    #[derive(Default)]
+    struct RecordingPurger(std::sync::Mutex<Vec<String>>);
+
+    impl crate::history::application::ConnectionHistoryPurger for RecordingPurger {
+        fn purge_connection(&self, connection: &str) -> AppResult<()> {
+            self.0.lock().expect("lock").push(connection.to_owned());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn f_11_3_issue_68_deleting_a_connection_purges_its_history_and_audit() {
+        let repository = Arc::new(FakeRepository::default());
+        let existing = postgres(Environment::Dev);
+        repository.save(&existing).expect("semilla");
+        let purger = Arc::new(RecordingPurger::default());
+
+        let handler = DeleteConnectionHandler::new(
+            repository.clone(),
+            Arc::new(FakeSecrets::default()),
+            Arc::new(FakeSessionUnlocks::default()),
+        )
+        .with_history_purge(purger.clone());
+        pollster::block_on(handler.handle(
+            DeleteConnection {
+                connection: "conn-1".to_owned(),
+            },
+            &Ctx::new(),
+        ))
+        .expect("delete");
+
+        assert!(repository.find(existing.id()).expect("find").is_none());
+        assert_eq!(
+            purger.0.lock().expect("lock").clone(),
+            vec!["conn-1".to_owned()]
+        );
     }
 
     #[test]

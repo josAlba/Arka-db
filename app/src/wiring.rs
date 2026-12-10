@@ -55,9 +55,9 @@ use arka_db_core::health::application::{
     HealthReader, QueryStatsReader, ReadHealthHandler, ReadQueryStatsHandler,
 };
 use arka_db_core::history::application::{
-    AuditReader, AuditWriter, ClearHistoryHandler, DeleteSavedQueryHandler, HistoryReader,
-    HistoryWriter, ListAuditHandler, ListHistoryHandler, ListSavedQueriesHandler, SaveQueryHandler,
-    SavedQueryReader, SavedQueryWriter,
+    AuditReader, AuditTrail, AuditWriter, ClearHistoryHandler, ConnectionHistoryPurger,
+    DeleteSavedQueryHandler, HistoryReader, HistoryWriter, ListAuditHandler, ListHistoryHandler,
+    ListSavedQueriesHandler, SaveQueryHandler, SavedQueryReader, SavedQueryWriter,
 };
 use arka_db_core::keyvalue::application::{
     KeyValueReader, ReadRedisKeyHandler, RedisCommandExecutor, RunRedisCommandHandler,
@@ -106,7 +106,13 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
     let saved_writer: Arc<dyn SavedQueryWriter> = history_store.clone();
     let audit_reader: Arc<dyn AuditReader> = history_store.clone();
     let audit_writer: Arc<dyn AuditWriter> = history_store.clone();
+    let history_purger: Arc<dyn ConnectionHistoryPurger> = history_store.clone();
     let query_recorder: Arc<dyn QueryRecorder> = history_store;
+    let audit_trail = AuditTrail::new(
+        Arc::clone(&audit_writer),
+        Arc::clone(&clock),
+        Arc::clone(&ids),
+    );
     let repository: Arc<dyn ConnectionRepository> = profile_store.clone();
     let connections_reader: Arc<dyn ConnectionsReader> = profile_store.clone();
     let connections_writer: Arc<dyn ConnectionWriter> = profile_store.clone();
@@ -171,11 +177,14 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
         Arc::clone(&secrets),
         Arc::clone(&session),
     ))?;
-    bus.register_command::<DeleteConnection, _>(DeleteConnectionHandler::new(
-        Arc::clone(&repository),
-        Arc::clone(&secrets),
-        Arc::clone(&session),
-    ))?;
+    bus.register_command::<DeleteConnection, _>(
+        DeleteConnectionHandler::new(
+            Arc::clone(&repository),
+            Arc::clone(&secrets),
+            Arc::clone(&session),
+        )
+        .with_history_purge(history_purger),
+    )?;
     bus.register_command::<DuplicateConnection, _>(DuplicateConnectionHandler::new(
         Arc::clone(&repository),
         Arc::clone(&secrets),
@@ -248,7 +257,8 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
             Arc::clone(&secrets_reader),
             redis_commands,
         )
-        .with_session_unlocks(Arc::clone(&session)),
+        .with_session_unlocks(Arc::clone(&session))
+        .with_audit(audit_trail.clone()),
     )?;
     bus.register_query::<OptimizeDatabase, _>(OptimizeDatabaseHandler::new(
         Arc::clone(&connections_reader),
@@ -294,7 +304,8 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
             Arc::clone(&secrets_reader),
             data_writer,
         )
-        .with_session_unlocks(Arc::clone(&session)),
+        .with_session_unlocks(Arc::clone(&session))
+        .with_audit(audit_trail.clone()),
     )?;
     bus.register_query::<ListHistory, _>(ListHistoryHandler::new(history_reader))?;
     bus.register_command::<ClearHistory, _>(ClearHistoryHandler::new(history_writer))?;
