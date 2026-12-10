@@ -439,6 +439,14 @@ impl LabelGrid {
         }
     }
 
+    /// Cuántos rectángulos reservados pisa `rect` (para elegir el punto menos malo).
+    pub fn overlap_count(&self, rect: Rect) -> usize {
+        self.rects
+            .iter()
+            .filter(|other| overlaps(**other, rect))
+            .count()
+    }
+
     /// `true` si hay aristas registradas (hay una selección con vecindario dibujado).
     pub fn has_segments(&self) -> bool {
         !self.segments.is_empty()
@@ -584,10 +592,11 @@ impl LabelGrid {
 }
 
 /// Coloca la etiqueta de cardinalidad (`half_w`×`half_h` de semitamaño) de la arista `edge`
-/// sobre su tramo `start → end`. Las demás aristas son obstáculos: prueba el punto `t` y se
-/// desliza a lo largo de la línea; si todo el tramo choca, se aparta en perpendicular a un
-/// lado y al otro; y solo al final acepta cruzar otra arista. Nunca sale del lienzo ni pisa
-/// otro rótulo. `None` si no cabe en ningún punto (se omite).
+/// **centrada sobre su propio tramo** `start → end`: solo se desliza a lo largo de la línea
+/// (`t` en [0,15, 0,85]), nunca en perpendicular. Prefiere un punto que no pise otro rótulo ni
+/// cruce otra arista; luego uno que no pise rótulos; y si el tramo está lleno, el punto del
+/// tramo con menos choques (mejor tocar otro rótulo que separarse de su arista). `None` solo
+/// si ningún punto del tramo cae dentro del lienzo.
 pub fn place_on_segment(
     grid: &mut LabelGrid,
     start: (f64, f64),
@@ -597,42 +606,49 @@ pub fn place_on_segment(
     half_h: f64,
     edge: Option<usize>,
 ) -> Option<Rect> {
-    const SLIDES: [f64; 13] = [
-        0.0, -0.08, 0.08, -0.16, 0.16, -0.24, 0.24, -0.3, 0.3, -0.34, 0.34, -0.38, 0.38,
+    const SLIDES: [f64; 15] = [
+        0.0, -0.05, 0.05, -0.1, 0.1, -0.15, 0.15, -0.2, 0.2, -0.25, 0.25, -0.3, 0.3, -0.35, 0.35,
     ];
-    let length = (end.0 - start.0).hypot(end.1 - start.1).max(1e-9);
-    let normal = (-(end.1 - start.1) / length, (end.0 - start.0) / length);
-    let shift = half_h + half_w.min(half_h * 2.0) * 0.5 + 4.0;
-    let candidate = |slide: f64, offset: f64| {
-        let at = (t + slide).clamp(0.12, 0.88);
-        Rect::around(
-            start.0 + (end.0 - start.0) * at + normal.0 * offset,
-            start.1 + (end.1 - start.1) * at + normal.1 * offset,
-            half_w,
-            half_h,
-        )
-    };
-    let fits =
-        |grid: &LabelGrid, rect: Rect| grid.inside(rect) && grid.is_free(rect.expand(4.0, 4.0));
-    let clear = |grid: &LabelGrid, rect: Rect| {
-        fits(grid, rect) && !grid.crosses_segment(rect.expand(1.0, 1.0), edge)
-    };
-    let chosen = [0.0, shift, -shift, 2.0 * shift, -2.0 * shift]
+    let candidates: Vec<Rect> = SLIDES
         .iter()
-        .find_map(|offset| {
-            SLIDES
-                .iter()
-                .map(|slide| candidate(*slide, *offset))
-                .find(|rect| clear(grid, *rect))
+        .map(|slide| {
+            let at = (t + slide).clamp(0.15, 0.85);
+            Rect::around(
+                start.0 + (end.0 - start.0) * at,
+                start.1 + (end.1 - start.1) * at,
+                half_w,
+                half_h,
+            )
         })
+        .filter(|rect| grid.inside(*rect))
+        .collect();
+    let fits = |rect: &Rect| grid.is_free(rect.expand(4.0, 4.0));
+    let clear = |rect: &Rect| fits(rect) && !grid.crosses_segment(rect.expand(1.0, 1.0), edge);
+    let chosen = candidates
+        .iter()
+        .copied()
+        .find(clear)
+        .or_else(|| candidates.iter().copied().find(fits))
         .or_else(|| {
-            SLIDES
+            candidates
                 .iter()
-                .map(|slide| candidate(*slide, 0.0))
-                .find(|rect| fits(grid, *rect))
+                .copied()
+                .min_by_key(|rect| grid.overlap_count(rect.expand(2.0, 2.0)))
         })?;
     grid.reserve(chosen);
     Some(chosen)
+}
+
+/// Distancia de un punto a un segmento.
+pub fn point_segment_distance(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 <= f64::EPSILON {
+        0.0
+    } else {
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0)
+    };
+    (p.0 - (a.0 + dx * t)).hypot(p.1 - (a.1 + dy * t))
 }
 
 /// `true` si el segmento `a → b` toca el rectángulo (recorte de Liang–Barsky).
@@ -774,17 +790,16 @@ mod tests {
             (rect.center().1 - 100.0).abs() < 1e-9,
             "sigue sobre la línea"
         );
-        // Tramo y sus dos bandas laterales totalmente ocupados: se omite.
+        // Tramo totalmente ocupado: igualmente sobre su línea (mejor tocar que separarse).
         grid.reserve(Rect {
             x0: 0.0,
             y0: 40.0,
             x1: 400.0,
             y1: 160.0,
         });
-        assert_eq!(
-            place_on_segment(&mut grid, start, end, 0.5, 17.0, 9.0, None),
-            None
-        );
+        let rect = place_on_segment(&mut grid, start, end, 0.5, 17.0, 9.0, None)
+            .expect("siempre sobre su arista");
+        assert!(point_segment_distance(rect.center(), start, end) < 1.0);
     }
 
     #[test]
@@ -817,12 +832,12 @@ mod tests {
             "sigue sobre su línea"
         );
 
-        // Tramo cruzado a lo largo por una arista casi paralela: se aparta en perpendicular.
+        // Tramo cruzado a lo largo por una arista casi paralela: no se separa de su línea.
         let mut grid = LabelGrid::new(400.0, 300.0);
         grid.add_segment((40.0, 152.0), (360.0, 152.0), 8);
-        let rect =
-            place_on_segment(&mut grid, start, end, 0.5, 17.0, 9.0, Some(1)).expect("se aparta");
-        assert!(!grid.crosses_segment(rect, Some(1)), "{rect:?}");
+        let rect = place_on_segment(&mut grid, start, end, 0.5, 17.0, 9.0, Some(1))
+            .expect("se queda en su arista");
+        assert!((rect.center().1 - 150.0).abs() < 1e-9, "{rect:?}");
 
         // Dos chips del mismo punto nunca se pisan.
         let mut grid = LabelGrid::new(400.0, 300.0);
@@ -843,6 +858,32 @@ mod tests {
             .expect("hay sitio");
         assert!(!grid.crosses_segment(rect, None), "{rect:?}");
         assert_eq!(rect, label_rect(star, 6.0, 80.0, 14.0, Side::Left));
+    }
+
+    /// Regla 4: el centro de un chip de cardinalidad siempre está sobre su propia arista,
+    /// con cualquier obstáculo (otras aristas, rótulos, chips) y en cualquier dirección.
+    #[test]
+    fn cardinality_chip_center_always_lies_on_its_own_edge() {
+        let mut grid = LabelGrid::new(800.0, 600.0);
+        let hub = (400.0, 300.0);
+        // Abanico denso de aristas desde el mismo astro, con nombres reservados cerca.
+        let ends: Vec<(f64, f64)> = (0..14)
+            .map(|step| {
+                let angle = f64::from(step) * 0.21 - 1.2;
+                (hub.0 + 260.0 * angle.cos(), hub.1 + 260.0 * angle.sin())
+            })
+            .collect();
+        for (index, end) in ends.iter().enumerate() {
+            grid.add_segment(hub, *end, index);
+            grid.reserve(Rect::around(end.0 + 40.0, end.1, 36.0, 8.0));
+        }
+        for (index, end) in ends.iter().enumerate() {
+            let rect = place_on_segment(&mut grid, hub, *end, 0.5, 17.0, 9.0, Some(index))
+                .expect("dentro del lienzo");
+            let distance = point_segment_distance(rect.center(), hub, *end);
+            assert!(distance < 1.0, "chip {index} a {distance} px de su arista");
+        }
+        assert!((point_segment_distance((5.0, 5.0), (0.0, 0.0), (10.0, 0.0)) - 5.0).abs() < 1e-9);
     }
 
     /// Regla del ERD con selección: un nombre que no sea el de la seleccionada nunca se pinta
