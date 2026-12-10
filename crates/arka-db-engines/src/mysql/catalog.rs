@@ -6,9 +6,11 @@ use arka_db_core::catalog::{
 };
 use arka_db_core::connections::{ConnectionProfile, EngineKind, ServerTarget};
 use arka_db_core::connections::{ConnectionSecrets, TlsMode};
-use arka_db_core::shared::{AppResult, Clock, DomainError};
+use arka_db_core::shared::{AppResult, Clock, Ctx, DomainError};
 use mysql_async::{prelude::Queryable, Conn, OptsBuilder, Pool, SslOpts};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+use crate::connect_guard::{bounded_connect, CONNECT_TIMEOUT};
 
 pub struct MysqlCatalogReader {
     clock: Arc<dyn Clock>,
@@ -195,7 +197,46 @@ fn group_foreign_keys(rows: Vec<KeyRow>) -> AppResult<BTreeMap<String, Vec<Forei
 
 const SYSTEM_SCHEMAS: [&str; 4] = ["information_schema", "mysql", "performance_schema", "sys"];
 
+/// Abre una conexión con el plazo por defecto (#63): un host negro falla en segundos con
+/// `mysql.connect-timeout` en lugar de esperar el timeout TCP del sistema.
 pub(crate) async fn connect(
+    target: &ServerTarget,
+    tls: TlsMode,
+    secrets: &ConnectionSecrets,
+    read_only: bool,
+) -> AppResult<(Pool, Conn)> {
+    connect_cancellable(target, tls, secrets, read_only, &Ctx::new()).await
+}
+
+/// Igual que [`connect`], pero la espera se aborta en cuanto `ctx` se cancela.
+pub(crate) async fn connect_cancellable(
+    target: &ServerTarget,
+    tls: TlsMode,
+    secrets: &ConnectionSecrets,
+    read_only: bool,
+    ctx: &Ctx,
+) -> AppResult<(Pool, Conn)> {
+    connect_within(target, tls, secrets, read_only, ctx, CONNECT_TIMEOUT).await
+}
+
+async fn connect_within(
+    target: &ServerTarget,
+    tls: TlsMode,
+    secrets: &ConnectionSecrets,
+    read_only: bool,
+    ctx: &Ctx,
+    limit: Duration,
+) -> AppResult<(Pool, Conn)> {
+    bounded_connect(
+        "mysql",
+        open_connection(target, tls, secrets, read_only),
+        ctx,
+        limit,
+    )
+    .await
+}
+
+async fn open_connection(
     target: &ServerTarget,
     tls: TlsMode,
     secrets: &ConnectionSecrets,
@@ -249,6 +290,65 @@ pub(crate) fn mysql_error(error: mysql_async::Error) -> DomainError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::time::Instant;
+
+    use arka_db_core::shared::CancelToken;
+
+    /// Servidor «agujero negro» en loopback: acepta la conexión TCP y nunca envía el saludo.
+    fn silent_server() -> (std::net::TcpListener, ServerTarget) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let port = listener.local_addr().expect("puerto").port();
+        let target =
+            ServerTarget::new("127.0.0.1", port, None, Some("arka".to_owned())).expect("destino");
+        (listener, target)
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+    }
+
+    #[test]
+    fn f_06_issue_63_connect_to_a_silent_host_fails_with_a_stable_error() {
+        let (_listener, target) = silent_server();
+        let started = Instant::now();
+
+        let error = runtime()
+            .block_on(connect_within(
+                &target,
+                TlsMode::Disable,
+                &ConnectionSecrets::default(),
+                false,
+                &Ctx::new(),
+                Duration::from_millis(300),
+            ))
+            .expect_err("plazo vencido");
+
+        assert_eq!(error.code(), "mysql.connect-timeout");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn f_06_issue_63_connect_is_cancellable_before_the_server_answers() {
+        let (_listener, target) = silent_server();
+        let cancel = CancelToken::new();
+        cancel.cancel();
+
+        let error = runtime()
+            .block_on(connect_cancellable(
+                &target,
+                TlsMode::Disable,
+                &ConnectionSecrets::default(),
+                false,
+                &Ctx::with_cancel(cancel),
+            ))
+            .expect_err("cancelado");
+
+        assert_eq!(error.code(), "mysql.cancelled");
+    }
 
     #[test]
     fn f_02_1_composite_foreign_keys_are_grouped_by_constraint() {

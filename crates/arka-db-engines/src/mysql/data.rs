@@ -21,7 +21,7 @@ use arka_db_core::shared::{AppResult, Ctx, DomainError};
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Pool, Row, TxOpts, Value};
 
-use super::catalog::{connect, mysql_error};
+use super::catalog::{connect_cancellable, mysql_error};
 use crate::data_sql::{guard_write, preview, qualified_name, DataDialect};
 
 const CANCEL_POLL: Duration = Duration::from_millis(50);
@@ -53,11 +53,12 @@ impl DataReader for MySqlData {
         ctx: &Ctx,
     ) -> AppResult<DataPage> {
         let target = network_target(profile)?;
-        let (pool, mut connection) = connect(
+        let (pool, mut connection) = connect_cancellable(
             target,
             profile.tls(),
             secrets,
             profile.read_only().is_locked(),
+            ctx,
         )
         .await?;
         let schema = schema_for(request.schema(), request.database(), target)?;
@@ -90,7 +91,8 @@ impl DataWriter for MySqlData {
     ) -> AppResult<DataApplyResult> {
         guard_write(profile, request)?;
         let target = network_target(profile)?;
-        let (pool, mut connection) = connect(target, profile.tls(), secrets, false).await?;
+        let (pool, mut connection) =
+            connect_cancellable(target, profile.tls(), secrets, false, ctx).await?;
         let schema = schema_for(request.schema(), request.database(), target)?;
 
         let stop = Arc::new(AtomicBool::new(false));
