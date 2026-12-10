@@ -22,7 +22,7 @@ use super::export::{download, export_rows, results_filename, ExportFormat};
 use super::model::{
     cell_class, cell_text, confirmation_for, consolidate_statements, execution_sql,
     fail_current_statement, settle_cancelled_statements, statement_kind_label, statement_marks,
-    statement_status, unlock_confirmation, upsert_statement, visible_range, RowBuffer,
+    statement_status, unlock_confirmation, upsert_statement, visible_range, ActiveRun, RowBuffer,
     StatementMark, OVERSCAN_ROWS, ROW_HEIGHT,
 };
 use super::timeline::{apply_phase, fail_running, finalize, PhaseView, QueryTimeline};
@@ -65,7 +65,8 @@ struct QueryState {
     flush_handle: StoredValue<Option<AnimationFrameRequestHandle>>,
     summary: RwSignal<Option<QuerySummaryDto>>,
     error: RwSignal<Option<String>>,
-    request_id: RwSignal<Option<String>>,
+    /// Ejecución activa; los eventos de otra petición se descartan (#50).
+    run: RwSignal<ActiveRun>,
     /// Panel de confirmación firmada abierto (F-07.8).
     confirm_pending: RwSignal<bool>,
     /// Estado de cada sentencia del script, actualizado por `query.statement`.
@@ -129,7 +130,7 @@ impl QueryState {
             flush_handle: StoredValue::new(None),
             summary: RwSignal::new(None),
             error: RwSignal::new(None),
-            request_id: RwSignal::new(None),
+            run: RwSignal::new(ActiveRun::default()),
             confirm_pending: RwSignal::new(false),
             statements: RwSignal::new(Vec::new()),
             run_sql: RwSignal::new(None),
@@ -348,12 +349,14 @@ impl QueryState {
         self.cancelling.set(false);
         self.timeline_open.set(true);
 
-        let request_id = format!("q-{}", js_sys::Date::now() as u64);
-        self.request_id.set(Some(request_id.clone()));
+        let mut request_id = String::new();
+        self.run
+            .update(|run| request_id = run.begin(js_sys::Date::now() as u64));
         let continue_on_error = self.continue_on_error.get_untracked();
 
         let state = self;
         let event_connection = connection.clone();
+        let event_request = request_id.clone();
         spawn_local(async move {
             let result = ipc::execute_query_stream(
                 request_id.clone(),
@@ -363,15 +366,15 @@ impl QueryState {
                 None,
                 continue_on_error,
                 confirmation,
-                move |event| state.on_event(event_connection.clone(), event),
+                move |event| state.on_event(&event_request, event_connection.clone(), event),
             )
             .await;
 
             // Si el motor no cerró con un evento, el comando sí terminó: libera el panel.
-            if state.request_id.get_untracked().as_deref() == Some(request_id.as_str()) {
+            // Solo si sigue siendo la ejecución activa y el panel no se ha desmontado.
+            if state.finish_run(&request_id) {
                 state.running.set(false);
                 state.cancelling.set(false);
-                state.request_id.set(None);
                 if let Err(error) = result {
                     let message = error.message().to_owned();
                     state.phases.update(|phases| {
@@ -383,7 +386,25 @@ impl QueryState {
         });
     }
 
-    fn on_event(self, connection: String, event: StreamEvent) {
+    /// `true` si la petición es la activa (y el panel sigue vivo).
+    fn is_active_run(self, request_id: &str) -> bool {
+        self.run
+            .try_with_untracked(|run| run.accepts(request_id))
+            .unwrap_or(false)
+    }
+
+    /// Cierra la ejecución si es la activa; devuelve si la cerró.
+    fn finish_run(self, request_id: &str) -> bool {
+        self.run
+            .try_update(|run| run.finish(request_id))
+            .unwrap_or(false)
+    }
+
+    fn on_event(self, request_id: &str, connection: String, event: StreamEvent) {
+        // Un evento de otra ejecución (vieja o ya cerrada) nunca toca el estado actual (#50).
+        if !self.is_active_run(request_id) {
+            return;
+        }
         match event.kind.as_str() {
             QUERY_STARTED => {
                 if let Ok(started) = serde_json::from_value::<QueryStartedDto>(event.payload) {
@@ -436,9 +457,9 @@ impl QueryState {
                     }
                     self.summary.set(Some(summary));
                 }
+                self.finish_run(request_id);
                 self.running.set(false);
                 self.cancelling.set(false);
-                self.request_id.set(None);
             }
             QUERY_FAILED => {
                 // Las filas anteriores al error son válidas y deben quedar visibles.
@@ -468,9 +489,9 @@ impl QueryState {
                         *phases = fail_running(phases, Some(message));
                     });
                 }
+                self.finish_run(request_id);
                 self.running.set(false);
                 self.cancelling.set(false);
-                self.request_id.set(None);
             }
             _ => {}
         }
@@ -480,7 +501,10 @@ impl QueryState {
         if !self.running.get_untracked() || self.cancelling.get_untracked() {
             return;
         }
-        let Some(request_id) = self.request_id.get_untracked() else {
+        let Some(request_id) = self
+            .run
+            .with_untracked(|run| run.current().map(str::to_owned))
+        else {
             return;
         };
 
@@ -645,7 +669,7 @@ impl QueryState {
         }
         self.reset_results();
         self.scope.set(None);
-        self.request_id.set(None);
+        self.run.update(ActiveRun::clear);
         self.pending_sql.set(None);
         self.pending_scope.set(None);
         self.pending_offset_utf16.set(0);
@@ -955,7 +979,11 @@ pub fn QueryPanel() -> impl IntoView {
     // Al cerrar la base, no se deja una consulta huérfana consumiendo la conexión.
     on_cleanup(move || {
         state.discard_pending_rows();
-        if let Some(request_id) = state.request_id.get_untracked() {
+        if let Some(request_id) = state
+            .run
+            .try_with_untracked(|run| run.current().map(str::to_owned))
+            .flatten()
+        {
             spawn_local(async move {
                 let _ = ipc::cancel_query(request_id).await;
             });

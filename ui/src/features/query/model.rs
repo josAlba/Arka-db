@@ -17,6 +17,51 @@ pub const ROW_HEIGHT: f64 = 28.0;
 /// rápido nunca muestre huecos antes de que llegue el siguiente frame.
 pub const OVERSCAN_ROWS: usize = 10;
 
+/// Ejecución activa del panel: correlaciona cada evento de streaming con su petición (#50).
+///
+/// Cada ejecución recibe un id único aunque arranquen en el mismo milisegundo; los eventos y el
+/// cierre de una petición que ya no es la activa se descartan, así una ejecución vieja nunca
+/// inyecta filas ni apaga el estado de la nueva.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ActiveRun {
+    current: Option<String>,
+    sequence: u64,
+}
+
+impl ActiveRun {
+    /// Arranca una ejecución nueva y devuelve su id; la anterior deja de ser la activa.
+    pub fn begin(&mut self, now_ms: u64) -> String {
+        self.sequence = self.sequence.wrapping_add(1);
+        let id = format!("q-{now_ms}-{}", self.sequence);
+        self.current = Some(id.clone());
+        id
+    }
+
+    /// `true` si el evento pertenece a la ejecución activa.
+    pub fn accepts(&self, request_id: &str) -> bool {
+        self.current.as_deref() == Some(request_id)
+    }
+
+    /// Cierra la ejecución solo si es la activa; devuelve si la cerró.
+    pub fn finish(&mut self, request_id: &str) -> bool {
+        if self.accepts(request_id) {
+            self.current = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Olvida la ejecución activa (limpiar resultados o pedir otra confirmación).
+    pub fn clear(&mut self) {
+        self.current = None;
+    }
+
+    pub fn current(&self) -> Option<&str> {
+        self.current.as_deref()
+    }
+}
+
 /// Rango de filas `[start, end)` que hay que montar para un scroll dado (F-07.1/F-07.4).
 ///
 /// `scroll_top` y `viewport` llegan en píxeles, tal como los da el DOM; `row_height` debe ser el
@@ -954,5 +999,40 @@ mod tests {
         assert!(!buffer.scheduled());
         assert!(buffer.push(vec![row(5)]));
         assert_eq!(buffer.drain(), vec![row(5)]);
+    }
+
+    /// #50: dos ejecuciones solapadas no mezclan filas ni estados.
+    #[test]
+    fn f_07_2_overlapping_runs_never_mix_rows_or_states() {
+        let mut run = ActiveRun::default();
+        let first = run.begin(1_000);
+        // La segunda arranca en el mismo milisegundo mientras llegan eventos de la primera.
+        let second = run.begin(1_000);
+        assert_ne!(first, second);
+
+        let mut rows = Vec::new();
+        for (request, row) in [(&first, 1), (&second, 2), (&first, 3), (&second, 4)] {
+            if run.accepts(request) {
+                rows.push(row);
+            }
+        }
+        assert_eq!(rows, [2, 4], "solo entran las filas de la ejecución activa");
+
+        // El resumen tardío de la primera no apaga la segunda.
+        assert!(!run.finish(&first));
+        assert_eq!(run.current(), Some(second.as_str()));
+
+        assert!(run.finish(&second));
+        assert_eq!(run.current(), None);
+        assert!(!run.accepts(&second), "tras cerrar, nada más entra");
+    }
+
+    #[test]
+    fn f_07_2_clearing_the_active_run_drops_late_events() {
+        let mut run = ActiveRun::default();
+        let id = run.begin(5);
+        run.clear();
+        assert!(!run.accepts(&id));
+        assert!(!run.finish(&id));
     }
 }

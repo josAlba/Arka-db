@@ -160,6 +160,18 @@ pub fn run() {
             }
             Ok(())
         })
+        // Al cerrar una ventana se cancelan sus consultas (sus tokens salen del registro al
+        // terminar) y se descarta el SQL que no llegó a retirar (#49/#50).
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                if let Some(state) = window.try_state::<state::AppState>() {
+                    state.cancellations.cancel_scope(window.label());
+                }
+                if let Some(pending) = window.try_state::<PendingQuerySql>() {
+                    let _ = pending.take(window.label());
+                }
+            }
+        })
         .invoke_handler(move |invoke| {
             if ui_smoke {
                 println!("Arka DB UI smoke OK");

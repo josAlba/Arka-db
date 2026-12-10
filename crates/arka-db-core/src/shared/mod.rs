@@ -16,7 +16,7 @@ mod timestamp;
 mod value_object;
 
 pub use bus::{Bus, Handler};
-pub use cancel::{CancelToken, CancellationRegistry};
+pub use cancel::{CancelRegistration, CancelToken, CancellationRegistry, MAX_ACTIVE_REQUESTS};
 pub use clock::Clock;
 pub use ctx::{Ctx, EventSink};
 pub use error::{AppResult, DomainError};
