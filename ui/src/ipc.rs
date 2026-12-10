@@ -164,7 +164,8 @@ pub async fn ping() -> Result<PingOutput, IpcError> {
 
 /// Abre o enfoca la ventana independiente de consulta (F-06).
 ///
-/// Solo viajan el id de conexión, la base y el SQL visible: nunca credenciales. En un
+/// Solo viajan el id de conexión, la base y el SQL visible: nunca credenciales. La app guarda el
+/// SQL fuera de la URL y la ventana lo retira con [`take_query_window_sql`]. En un
 /// navegador sin Tauri se devuelve un error claro en vez de fallar en silencio.
 pub async fn open_query_window(
     connection: String,
@@ -194,6 +195,16 @@ pub async fn open_query_window(
     invoke_args::<Value>("open_query_window", &args)
         .await
         .map(|_| ())
+}
+
+/// Retira, una sola vez, el SQL que la app dejó para esta ventana de consulta (F-06, #49).
+///
+/// El SQL nunca viaja en la URL; fuera de Tauri no hay nada que retirar.
+pub async fn take_query_window_sql() -> Result<Option<String>, IpcError> {
+    if !is_tauri() {
+        return Ok(None);
+    }
+    invoke_args("take_query_window_sql", &js_sys::Object::new()).await
 }
 
 /// Cierra la ventana que invoca el comando (modo consulta). En navegador cierra la pestaña.

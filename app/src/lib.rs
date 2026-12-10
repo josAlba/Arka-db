@@ -8,6 +8,7 @@ pub mod backup_store;
 pub mod confirmation;
 mod events;
 mod ipc;
+pub mod query_window;
 pub mod session_unlocks;
 mod state;
 mod store;
@@ -17,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use arka_db_core::shared::AppResult;
+use query_window::PendingQuerySql;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 fn start(data_dir: &Path) -> AppResult<state::AppState> {
@@ -57,69 +59,55 @@ fn watch_ui_smoke() {
     });
 }
 
-/// Prefijo y longitud máxima de la etiqueta de una ventana de consulta.
-const QUERY_WINDOW_PREFIX: &str = "query-";
-const QUERY_WINDOW_LABEL_MAX: usize = 64;
-
-fn sanitize_label_char(ch: char) -> char {
-    if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-        ch
-    } else {
-        '_'
-    }
-}
-
-/// Etiqueta estable y segura de la ventana de consulta: `query-<connection>-<database>`.
-///
-/// Solo usa `[A-Za-z0-9_-]` y nunca supera 64 caracteres, el límite de Tauri. Es determinista:
-/// abrir dos veces la misma conexión y base reutiliza la ventana en vez de duplicarla.
-fn query_window_label(connection: &str, database: &str) -> String {
-    let mut label = String::from(QUERY_WINDOW_PREFIX);
-    label.push_str(connection);
-    label.push('-');
-    label.push_str(database);
-    label
-        .chars()
-        .map(sanitize_label_char)
-        .take(QUERY_WINDOW_LABEL_MAX)
-        .collect()
-}
-
 /// Abre la consulta en una ventana independiente o enfoca la que ya existe (F-06).
 ///
-/// La URL solo lleva el id de conexión, la base y el SQL visible: nunca secretos.
+/// La URL solo lleva el id de conexión y la base. El SQL se deja en [`PendingQuerySql`] y la
+/// ventana lo retira por IPC: nunca aparece en la URL. Si la ventana ya existe, se le avisa
+/// para que aplique el SQL nuevo en vez de ignorarlo.
 #[tauri::command]
 async fn open_query_window(
     app: tauri::AppHandle,
+    pending: tauri::State<'_, PendingQuerySql>,
     connection: String,
     database: String,
     sql: Option<String>,
 ) -> Result<(), String> {
-    let label = query_window_label(&connection, &database);
+    let label = query_window::query_window_label(&connection, &database);
 
     if let Some(window) = app.get_webview_window(&label) {
+        if sql.as_deref().is_some_and(|sql| !sql.trim().is_empty()) {
+            pending.put(&label, sql);
+            window
+                .eval(query_window::notify_script())
+                .map_err(|error| error.to_string())?;
+        }
         window.set_focus().map_err(|error| error.to_string())?;
         return Ok(());
     }
 
-    let mut path = format!(
-        "index.html?detached=query&connection={}&database={}",
-        urlencoding::encode(&connection),
-        urlencoding::encode(&database),
-    );
-    if let Some(sql) = sql.filter(|sql| !sql.trim().is_empty()) {
-        path.push_str("&sql=");
-        path.push_str(&urlencoding::encode(&sql));
-    }
-
-    WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(path.into()))
+    pending.put(&label, sql);
+    let path = query_window::query_window_path(&connection, &database);
+    let built = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(path.into()))
         .title("Arka DB · Consulta")
         .inner_size(1000.0, 760.0)
         .min_inner_size(760.0, 560.0)
-        .build()
-        .map_err(|error| error.to_string())?;
+        .build();
+    if let Err(error) = built {
+        // Sin ventana no hay quien lo retire: el SQL no se queda en memoria.
+        let _ = pending.take(&label);
+        return Err(error.to_string());
+    }
 
     Ok(())
+}
+
+/// Entrega una sola vez el SQL pendiente de la ventana que lo pide (F-06).
+#[tauri::command]
+fn take_query_window_sql(
+    window: tauri::WebviewWindow,
+    pending: tauri::State<'_, PendingQuerySql>,
+) -> Option<String> {
+    pending.take(window.label())
 }
 
 /// Cierra la ventana que invoca el comando (botón «Cerrar» del modo consulta).
@@ -147,10 +135,12 @@ pub fn run() {
             ipc::dispatch_stream,
             ipc::cancel,
             open_query_window,
+            take_query_window_sql,
             close_query_window
         ]);
 
     let result = tauri::Builder::default()
+        .manage(PendingQuerySql::default())
         .setup(move |app| {
             let data_dir = if ui_smoke {
                 smoke_dir()
@@ -182,39 +172,5 @@ pub fn run() {
     if let Err(error) = result {
         eprintln!("Arka DB terminó con error: {error}");
         std::process::exit(1);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn f_06_1_query_window_label_is_stable_and_readable() {
-        assert_eq!(
-            query_window_label("prod-1", "shop"),
-            "query-prod-1-shop".to_owned()
-        );
-        assert_eq!(
-            query_window_label("prod-1", "shop"),
-            query_window_label("prod-1", "shop"),
-        );
-    }
-
-    #[test]
-    fn f_06_1_query_window_label_sanitizes_unsafe_characters() {
-        let label = query_window_label("prod 1/ñ", "shop:dev");
-        assert_eq!(label, "query-prod_1__-shop_dev".to_owned());
-        assert!(label
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_'));
-    }
-
-    #[test]
-    fn f_06_1_query_window_label_never_exceeds_tauri_limit() {
-        let long = "x".repeat(120);
-        let label = query_window_label(&long, &long);
-        assert_eq!(label.chars().count(), QUERY_WINDOW_LABEL_MAX);
-        assert!(label.starts_with(QUERY_WINDOW_PREFIX));
     }
 }
