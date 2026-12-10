@@ -17,6 +17,21 @@ pub const ROW_HEIGHT: f64 = 28.0;
 /// rápido nunca muestre huecos antes de que llegue el siguiente frame.
 pub const OVERSCAN_ROWS: usize = 10;
 
+/// Alto del viewport del grid tras medir su contenedor (#54).
+///
+/// Cambiar la consulta de derecha a arriba o plegar la columna izquierda cambia el alto del grid
+/// sin evento `resize` de ventana. Devuelve el alto nuevo si hay que recalcular el rango, o
+/// `None` si la medida no es útil (grid oculto, alto 0, valor no finito) o no ha cambiado.
+pub fn measured_viewport(current: f64, measured: f64) -> Option<f64> {
+    if !measured.is_finite() || measured <= 0.0 {
+        return None;
+    }
+    if current.is_finite() && (measured - current).abs() < 0.5 {
+        return None;
+    }
+    Some(measured)
+}
+
 /// Ejecución activa del panel: correlaciona cada evento de streaming con su petición (#50).
 ///
 /// Cada ejecución recibe un id único aunque arranquen en el mismo milisegundo; los eventos y el
@@ -1034,5 +1049,42 @@ mod tests {
         run.clear();
         assert!(!run.accepts(&id));
         assert!(!run.finish(&id));
+    }
+
+    /// #54: cambiar placement o la columna recalcula el rango sin huecos ni filas de más.
+    #[test]
+    fn f_07_1_layout_change_recomputes_the_visible_range() {
+        let total = 10_000;
+        let scroll = 28.0 * 100.0;
+
+        // Panel a la derecha, alto: 20 filas visibles.
+        let mut viewport = 560.0;
+        assert_eq!(
+            visible_range(total, scroll, viewport, ROW_HEIGHT, 0),
+            (100, 120)
+        );
+
+        // Arriba, más bajo: el rango encoge sin esperar a un `resize` de ventana.
+        viewport = measured_viewport(viewport, 280.0).expect("el alto cambió");
+        assert_eq!(
+            visible_range(total, scroll, viewport, ROW_HEIGHT, 0),
+            (100, 110)
+        );
+
+        // Plegar la columna lo hace crecer: ninguna fila visible queda sin montar.
+        viewport = measured_viewport(viewport, 840.0).expect("el alto cambió");
+        assert_eq!(
+            visible_range(total, scroll, viewport, ROW_HEIGHT, 0),
+            (100, 130)
+        );
+    }
+
+    #[test]
+    fn f_07_1_useless_measurements_keep_the_viewport() {
+        assert_eq!(measured_viewport(400.0, 400.0), None);
+        assert_eq!(measured_viewport(400.0, 400.2), None);
+        assert_eq!(measured_viewport(400.0, 0.0), None, "grid oculto");
+        assert_eq!(measured_viewport(400.0, f64::NAN), None);
+        assert_eq!(measured_viewport(f64::NAN, 300.0), Some(300.0));
     }
 }

@@ -21,9 +21,9 @@ use super::editor::{EditorState, SqlDialect, SqlEditor};
 use super::export::{download, export_rows, results_filename, ExportFormat};
 use super::model::{
     cell_class, cell_text, confirmation_for, consolidate_statements, execution_sql,
-    fail_current_statement, settle_cancelled_statements, statement_kind_label, statement_marks,
-    statement_status, unlock_confirmation, upsert_statement, visible_range, ActiveRun, RowBuffer,
-    StatementMark, OVERSCAN_ROWS, ROW_HEIGHT,
+    fail_current_statement, measured_viewport, settle_cancelled_statements, statement_kind_label,
+    statement_marks, statement_status, unlock_confirmation, upsert_statement, visible_range,
+    ActiveRun, RowBuffer, StatementMark, OVERSCAN_ROWS, ROW_HEIGHT,
 };
 use super::timeline::{apply_phase, fail_running, finalize, PhaseView, QueryTimeline};
 use crate::features::map::{QueryPlacement, Workspace};
@@ -782,6 +782,32 @@ fn spacer_row(rows: usize, columns: usize) -> AnyView {
     .into_any()
 }
 
+/// `ResizeObserver` del contenedor del grid con su callback, que vive mientras observa.
+struct GridObserver {
+    observer: web_sys::ResizeObserver,
+    _callback: wasm_bindgen::closure::Closure<dyn FnMut(js_sys::Array)>,
+}
+
+impl GridObserver {
+    fn observe(element: &web_sys::HtmlDivElement, on_resize: impl Fn() + 'static) -> Option<Self> {
+        use wasm_bindgen::JsCast as _;
+
+        let callback = wasm_bindgen::closure::Closure::<dyn FnMut(js_sys::Array)>::new(
+            move |_entries: js_sys::Array| on_resize(),
+        );
+        let observer = web_sys::ResizeObserver::new(callback.as_ref().unchecked_ref()).ok()?;
+        observer.observe(element);
+        Some(Self {
+            observer,
+            _callback: callback,
+        })
+    }
+
+    fn disconnect(self) {
+        self.observer.disconnect();
+    }
+}
+
 /// Icono del conmutador de ubicación: la barra naranja marca dónde queda el panel.
 fn placement_icon(placement: QueryPlacement) -> AnyView {
     match placement {
@@ -853,8 +879,9 @@ pub fn QueryPanel() -> impl IntoView {
         };
         // Se lee el DOM en el propio evento de scroll: un solo signal por frame, sin bucles.
         scroll_top.set(grid.scroll_top() as f64);
-        let height = grid.client_height() as f64;
-        if height > 0.0 {
+        if let Some(height) =
+            measured_viewport(viewport.get_untracked(), grid.client_height() as f64)
+        {
             viewport.set(height);
         }
     };
@@ -943,6 +970,26 @@ pub fn QueryPanel() -> impl IntoView {
     // El alto disponible cambia con la ventana y con el tamaño del panel.
     let resized = window_event_listener(leptos::ev::resize, move |_| measure_grid());
     on_cleanup(move || resized.remove());
+
+    // También cambia sin `resize` de ventana: mover la consulta arriba, plegar la columna o
+    // redimensionar el panel. Un `ResizeObserver` sobre el grid recalcula el viewport (#54).
+    let grid_observer = StoredValue::new_local(None::<GridObserver>);
+    Effect::new(move |_| {
+        let grid = grid_ref.get();
+        grid_observer.update_value(|slot| {
+            if let Some(previous) = slot.take() {
+                previous.disconnect();
+            }
+            *slot = grid.and_then(|grid| GridObserver::observe(&grid, measure_grid));
+        });
+    });
+    on_cleanup(move || {
+        grid_observer.update_value(|slot| {
+            if let Some(observer) = slot.take() {
+                observer.disconnect();
+            }
+        });
+    });
 
     // Al empezar una ejecución nueva el grid vuelve arriba; durante el streaming no se toca,
     // así los lotes que llegan no mueven el scroll ni la selección.
