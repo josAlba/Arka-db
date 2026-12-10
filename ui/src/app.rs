@@ -5,6 +5,7 @@ use leptos::prelude::*;
 
 use crate::detached::{self, DetachedFailure, DetachedRoute, DetachedScreen};
 use crate::features::map::MapScreen;
+use crate::features::query::QuerySessions;
 use crate::i18n::t;
 use crate::ipc;
 
@@ -61,6 +62,8 @@ pub fn App() -> impl IntoView {
 
 #[component]
 fn MainApp() -> impl IntoView {
+    // Las sesiones de consulta cuelgan de la raíz: sobreviven a volver al mapa (#55).
+    provide_context(QuerySessions::new());
     let engine = RwSignal::new(EngineState::Checking);
 
     Effect::new(move |_| {

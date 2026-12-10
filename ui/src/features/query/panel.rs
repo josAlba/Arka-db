@@ -2,8 +2,8 @@
 
 //! Dock derecho de consulta (F-06 y F-07): editor, ejecución con streaming, cancelación y grid.
 //!
-//! Todo el estado del panel vive aquí; la ejecución real la hace el motor por `dispatch_stream`
-//! y los `RowBatch` se pintan sin esperar al resumen final.
+//! El estado de cada base vive en una sesión que sobrevive al panel (#55); la ejecución real la
+//! hace el motor por `dispatch_stream` y los `RowBatch` se pintan sin esperar al resumen final.
 
 use arka_db_contract::assistant::SqlRewriteSuggestionDto;
 use arka_db_contract::catalog::DatabaseDto;
@@ -25,10 +25,12 @@ use super::model::{
     statement_marks, statement_status, unlock_confirmation, upsert_statement, visible_range,
     ActiveRun, RowBuffer, StatementMark, OVERSCAN_ROWS, ROW_HEIGHT,
 };
+use super::session::{SessionStore, MAX_QUERY_SESSIONS};
 use super::timeline::{apply_phase, fail_running, finalize, PhaseView, QueryTimeline};
 use crate::features::map::{QueryPlacement, Workspace};
 use crate::features::resize::{Edge, PanelLimits, PanelResizer};
 use crate::features::settings::{Shell, Tab};
+use crate::features::tree::model::DbRef;
 use crate::i18n::{t, tf};
 use crate::ipc;
 
@@ -663,6 +665,23 @@ impl QueryState {
         self.selection_start.set(0);
     }
 
+    /// Libera el estado: descarta lo pendiente y cancela la ejecución viva, si la hay.
+    fn release(self) {
+        let _ = self
+            .flush_handle
+            .try_update_value(|handle| handle.take().map(|handle| handle.cancel()));
+        let _ = self.pending_rows.try_update_value(RowBuffer::clear);
+        if let Some(request_id) = self
+            .run
+            .try_with_untracked(|run| run.current().map(str::to_owned))
+            .flatten()
+        {
+            spawn_local(async move {
+                let _ = ipc::cancel_query(request_id).await;
+            });
+        }
+    }
+
     fn clear(self) {
         if self.running.get_untracked() {
             return;
@@ -828,10 +847,84 @@ fn placement_icon(placement: QueryPlacement) -> AnyView {
     }
 }
 
+/// Estado de consulta de cada base, vivo aunque el panel se desmonte (#55).
+///
+/// Las signals de cada sesión cuelgan de un `Owner` hijo del que crea el almacén (la raíz de la
+/// app), no del panel: volver al mapa o a otra base no las destruye. Al expulsar una sesión por
+/// capacidad se cancela su consulta y se liberan sus signals.
+#[derive(Clone, Copy)]
+pub struct QuerySessions {
+    owner: StoredValue<Option<Owner>>,
+    store: StoredValue<SessionStore<DbRef, (Owner, QueryState)>>,
+}
+
+impl QuerySessions {
+    pub fn new() -> Self {
+        Self {
+            owner: StoredValue::new(Owner::current()),
+            store: StoredValue::new(SessionStore::new(MAX_QUERY_SESSIONS)),
+        }
+    }
+
+    /// Sesión de la base: la conservada o una nueva colgada de la raíz.
+    fn state_for(self, db: DbRef) -> QueryState {
+        if let Some((_, state)) = self
+            .store
+            .try_update_value(|store| store.get(&db))
+            .flatten()
+        {
+            return state;
+        }
+
+        let owner = self
+            .owner
+            .get_value()
+            .map(|owner| owner.child())
+            .unwrap_or_default();
+        let state = owner.with(QueryState::new);
+        let evicted = self
+            .store
+            .try_update_value(|store| store.insert(db, (owner, state)))
+            .flatten();
+        // La base menos usada sale del almacén: su consulta se cancela y sus signals se liberan.
+        if let Some((_, (owner, state))) = evicted {
+            state.release();
+            owner.cleanup();
+        }
+        state
+    }
+}
+
+impl Default for QuerySessions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Panel de consulta de la base abierta.
+///
+/// Con [`QuerySessions`] en contexto (ventana principal) cada base conserva su SQL, resultados
+/// y ejecución al volver al mapa o cambiar de base (#55). Sin él (ventana independiente) el
+/// estado vive con el panel, como antes.
 #[component]
 pub fn QueryPanel() -> impl IntoView {
     let workspace = expect_context::<Workspace>();
-    let state = QueryState::new();
+    let sessions = use_context::<QuerySessions>();
+    let open = Memo::new(move |_| workspace.open.get());
+
+    move || {
+        let db = open.get()?;
+        let (state, persistent) = match sessions {
+            Some(sessions) => (sessions.state_for(db), true),
+            None => (QueryState::new(), false),
+        };
+        Some(view! { <QueryPanelBody state=state persistent=persistent /> })
+    }
+}
+
+#[component]
+fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
+    let workspace = expect_context::<Workspace>();
 
     // «Abrir en el editor» (salud y consultas) deja el SQL pendiente: se copia una vez, no se
     // ejecuta y el panel lo retira para que un remontaje no lo vuelva a aplicar.
@@ -946,10 +1039,11 @@ pub fn QueryPanel() -> impl IntoView {
     };
 
     // F-07.8: al editar desaparecen los estados de la ejecución anterior. Se conservan al
-    // terminar y hasta que la persona toque el texto o pulse «Limpiar».
-    Effect::new(move |_| {
+    // terminar y hasta que la persona toque el texto o pulse «Limpiar». La primera pasada solo
+    // suscribe: remontar el panel con una sesión conservada no es una edición (#55).
+    Effect::new(move |previous: Option<()>| {
         let _ = state.sql.get();
-        if state.running.get_untracked() {
+        if previous.is_none() || state.running.get_untracked() {
             return;
         }
         // Un preview abierto deja de valer si el texto cambia: se ejecutaría otro SQL.
@@ -1023,17 +1117,11 @@ pub fn QueryPanel() -> impl IntoView {
         }
     });
 
-    // Al cerrar la base, no se deja una consulta huérfana consumiendo la conexión.
+    // Con sesión conservada, volver al mapa no pierde nada: la consulta sigue y sus filas se
+    // verán al volver (#55). Sin sesión, no se deja una consulta huérfana en la conexión.
     on_cleanup(move || {
-        state.discard_pending_rows();
-        if let Some(request_id) = state
-            .run
-            .try_with_untracked(|run| run.current().map(str::to_owned))
-            .flatten()
-        {
-            spawn_local(async move {
-                let _ = ipc::cancel_query(request_id).await;
-            });
+        if !persistent {
+            state.release();
         }
     });
 
@@ -2056,5 +2144,62 @@ pub fn QueryPanel() -> impl IntoView {
                 </div>
             </div>
         </aside>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db(database: &str) -> DbRef {
+        DbRef {
+            connection: "c1".to_owned(),
+            database: database.to_owned(),
+        }
+    }
+
+    /// #55: volver a la misma base conserva SQL y resultados aunque el panel se desmonte.
+    #[test]
+    fn f_06_returning_to_the_same_database_keeps_sql_and_results() {
+        let root = Owner::new();
+        root.set();
+        let sessions = QuerySessions::new();
+
+        // El panel monta la sesión de «shop» dentro de su propio owner y luego se desmonta.
+        let panel = root.child();
+        let shop = panel.with(|| sessions.state_for(db("shop")));
+        shop.sql.set("select 1".to_owned());
+        shop.columns.set(vec![ColumnMetaDto {
+            name: "n".to_owned(),
+            data_type: "int".to_owned(),
+            nullable: false,
+        }]);
+        shop.rows.set(vec![vec![CellValueDto::Int(1)]]);
+        panel.cleanup();
+
+        // Otra base tiene su propia sesión vacía.
+        let billing = root.child().with(|| sessions.state_for(db("billing")));
+        assert!(billing.sql.get_untracked().is_empty());
+
+        let again = root.child().with(|| sessions.state_for(db("shop")));
+        assert_eq!(again.sql.get_untracked(), "select 1");
+        assert_eq!(again.rows.with_untracked(Vec::len), 1);
+        assert_eq!(again.columns.with_untracked(Vec::len), 1);
+    }
+
+    #[test]
+    fn f_06_evicted_sessions_start_empty_again() {
+        let root = Owner::new();
+        root.set();
+        let sessions = QuerySessions::new();
+
+        let first = sessions.state_for(db("db-0"));
+        first.sql.set("select 0".to_owned());
+        for index in 1..=MAX_QUERY_SESSIONS {
+            sessions.state_for(db(&format!("db-{index}")));
+        }
+
+        let reopened = sessions.state_for(db("db-0"));
+        assert!(reopened.sql.get_untracked().is_empty());
     }
 }
