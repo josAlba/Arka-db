@@ -362,3 +362,33 @@ fn f_00_xi_ui_is_rust_only_and_depends_only_on_contract() {
         );
     }
 }
+
+/// #45 · Una sola implementación de la redacción de secretos (`shared::redact_secrets`): un
+/// arreglo de seguridad no puede llegar a historial/auditoría y no a salud, o al revés.
+#[test]
+fn f_00_vii_secret_redaction_has_a_single_implementation() {
+    let mut files = Vec::new();
+    for krate in [CORE, ENGINES, INFRA] {
+        collect_rust_files(
+            &workspace_root().join("crates").join(krate).join("src"),
+            &mut files,
+        );
+    }
+    collect_rust_files(&workspace_root().join("app").join("src"), &mut files);
+
+    let implementations: Vec<_> = files
+        .iter()
+        .filter(|file| {
+            let text = fs::read_to_string(file).unwrap_or_default();
+            text.contains("fn redact_connection_strings(") || text.contains("fn redact_key_values(")
+        })
+        .map(|file| file.display().to_string())
+        .collect();
+
+    assert_eq!(
+        implementations.len(),
+        1,
+        "la redacción de secretos vive solo en shared/redaction.rs: {implementations:?}"
+    );
+    assert!(implementations[0].ends_with("shared/redaction.rs"));
+}
