@@ -1,5 +1,5 @@
 /* Árbol de la columna izquierda ---------------------------------------------
-   Filas densas; nombres de servidor en serif itálica; códigos y cifras en mono.
+   Filas densas; nombres de servidor en la sans de UI semibold; códigos y cifras en mono.
    Patrón ARIA tree con roving tabindex (issue #76): la fila es el foco. */
 
 .column-scroll.tree {
@@ -94,7 +94,7 @@
   display: none;
 }
 
-/* Servidores: nombre de objeto en serif itálica. */
+/* Servidores: nombre de objeto en la sans de UI semibold. */
 .tree-row--connection {
   height: 28px;
 }
@@ -230,22 +230,26 @@
   border-radius: 50%;
 }
 
-/* Un favorito en reposo solo enseña su estrella, y la fila le deja sitio para que no tape
-   el nombre ni el código. Al pasar el ratón o enfocar aparecen todas las acciones.
+/* Un favorito en reposo solo enseña su estrella (icono pequeño), y la fila le deja sitio
+   para que no tape el nombre ni el código. Al pasar el ratón, enfocar o activar la fila
+   aparecen todas las acciones. Solo con puntero que hace hover: en táctil están siempre.
    (Más específico que controls.css, que se carga después.) */
-.tree .tree-row:has(.tree-row__actions.is-active) .tree-row__main {
-  padding-right: 26px;
-}
+@media (hover: hover) {
+  .tree .tree-row:has(.tree-row__actions.is-active) .tree-row__main {
+    padding-right: 22px;
+  }
 
-.tree .tree-row:not(:hover, :focus-within) .tree-row__actions.is-active {
-  background: transparent;
-}
+  .tree .tree-row:not(:hover, :focus-within, .tree-row--selected) .tree-row__actions.is-active {
+    padding-left: 2px;
+    background: transparent;
+  }
 
-.tree
-  .tree-row:not(:hover, :focus-within)
-  .tree-row__actions.is-active
-  .tree-row__action:not(.tree-row__star) {
-  display: none;
+  .tree
+    .tree-row:not(:hover, :focus-within, .tree-row--selected)
+    .tree-row__actions.is-active
+    .tree-row__action:not(.tree-row__star) {
+    display: none;
+  }
 }
 
 .tree-row .glyph {

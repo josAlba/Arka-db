@@ -171,7 +171,10 @@ fn driver_card(
             <span class="wz-driver__main">
                 <span class="wz-driver__title">
                     <strong>{name}</strong>
-                    <span class=format!("wz-driver__status wz-driver__status--{status_key}")>
+                    <span
+                        class=format!("wz-driver__status wz-driver__status--{status_key}")
+                        title=status
+                    >
                         {status}
                     </span>
                 </span>

@@ -18,6 +18,7 @@ use crate::features::schema::starfield::{
     LabelGrid, Lod, Rect, StarIndex,
 };
 use crate::features::starmap::chart::draw_reticle_grid;
+use crate::features::starmap::geometry::place_on_segment;
 pub use crate::features::starmap::palette::Palette;
 
 const TAU: f64 = std::f64::consts::TAU;
@@ -70,9 +71,27 @@ pub struct EdgeHit {
 pub struct Scratch {
     visible: Vec<usize>,
     buckets: Vec<Vec<usize>>,
-    /// Rótulos del foco ya pintados: la cardinalidad no se dibuja encima de un nombre.
-    focus_names: Vec<Rect>,
+    /// Tramos del vecindario que piden etiqueta de cardinalidad: se colocan después de los
+    /// nombres del foco, en la misma rejilla de rótulos, para no pisarse nunca.
+    edge_slots: Vec<EdgeSlot>,
     pub edge_hits: Vec<EdgeHit>,
+}
+
+/// Tramo visible de una arista del vecindario y punto preferido para su cardinalidad.
+#[derive(Debug, Clone, Copy)]
+struct EdgeSlot {
+    edge: usize,
+    start: (f64, f64),
+    end: (f64, f64),
+    t: f64,
+}
+
+/// Qué nombres pinta cada pasada: primero el foco (seleccionada y relacionadas), luego el
+/// resto en los huecos que queden.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NamePass {
+    Focus,
+    Rest,
 }
 
 fn dawn_alpha(dawn: f64, magnitude: u8) -> f64 {
@@ -146,10 +165,15 @@ pub fn draw(
     visible.retain(|table| frame.mask.get(*table).copied().unwrap_or(false));
 
     scratch.edge_hits.clear();
+    scratch.edge_slots.clear();
     draw_edges(ctx, frame, palette, level, view, scratch);
+    // Una sola rejilla para todos los rótulos del fotograma: nombres del foco, cardinalidades
+    // y el resto de nombres compiten por el mismo espacio y nunca se solapan ni se recortan.
+    let mut grid = LabelGrid::new(width, height);
 
     if level == Lod::Cards {
         draw_cards(ctx, frame, palette, &visible);
+        place_edge_labels(&mut grid, scratch);
     } else {
         if frame.fade < 1.0 {
             draw_stars(
@@ -171,17 +195,62 @@ pub fn draw(
             frame.fade,
             scratch,
         );
-        scratch.focus_names.clear();
-        draw_names(ctx, frame, palette, level, view, &mut scratch.focus_names);
-        let names = &scratch.focus_names;
-        scratch
-            .edge_hits
-            .retain(|hit| !names.iter().any(|name| name.intersects(hit.rect)));
+        reserve_focus_stars(&mut grid, frame, palette);
+        draw_names(ctx, frame, palette, level, view, &mut grid, NamePass::Focus);
+        reserve_reticle(&mut grid, frame, palette);
+        place_edge_labels(&mut grid, scratch);
+        draw_names(ctx, frame, palette, level, view, &mut grid, NamePass::Rest);
     }
     draw_labels_on_edges(ctx, frame, palette, scratch);
     draw_markers(ctx, frame, palette, level);
     scratch.visible = visible;
     ctx.set_global_alpha(1.0);
+}
+
+/// Los astros del foco son obstáculos: ningún rótulo se pinta encima de ellos.
+fn reserve_focus_stars(grid: &mut LabelGrid, frame: &Frame, palette: &Palette) {
+    let focus = frame.focus;
+    for table in focus
+        .selected
+        .into_iter()
+        .chain(focus.related.iter().copied())
+    {
+        if !frame.mask.get(table).copied().unwrap_or(false) {
+            continue;
+        }
+        let star = frame.index.stars[table];
+        let (sx, sy) = frame.camera.to_screen(star.x, star.y);
+        let radius = screen_radius(frame, palette, table) + 2.0;
+        grid.reserve(Rect::around(sx, sy, radius, radius));
+    }
+}
+
+/// La retícula de la seleccionada (tras colocar su nombre) también es un obstáculo.
+fn reserve_reticle(grid: &mut LabelGrid, frame: &Frame, palette: &Palette) {
+    let Some(table) = frame
+        .focus
+        .selected
+        .filter(|table| frame.mask.get(*table).copied().unwrap_or(false))
+    else {
+        return;
+    };
+    let star = frame.index.stars[table];
+    let (sx, sy) = frame.camera.to_screen(star.x, star.y);
+    let ring = screen_radius(frame, palette, table) + 8.0 + 14.0;
+    grid.reserve(Rect::around(sx, sy, ring, ring));
+}
+
+/// Cardinalidades en la rejilla común: cada una se desliza por su línea hasta un hueco libre
+/// dentro del lienzo; si no hay ninguno se omite (sigue en la columna y en el resumen).
+fn place_edge_labels(grid: &mut LabelGrid, scratch: &mut Scratch) {
+    for slot in &scratch.edge_slots {
+        if let Some(rect) = place_on_segment(grid, slot.start, slot.end, slot.t, 17.0, 9.0) {
+            scratch.edge_hits.push(EdgeHit {
+                rect,
+                edge: slot.edge,
+            });
+        }
+    }
 }
 
 fn screen_radius(frame: &Frame, palette: &Palette, table: usize) -> f64 {
@@ -287,8 +356,8 @@ fn draw_edges(
         ctx.stroke();
 
         // Rótulo de cardinalidad: en el centro del tramo, desplazado si hay varias claves
-        // entre el mismo par; se omite si el tramo es tan corto que taparía los astros o si
-        // pisa otro rótulo (la cardinalidad sigue en la columna y en el resumen).
+        // entre el mismo par; se omite si el tramo es tan corto que taparía los astros. Se
+        // coloca más tarde, en la rejilla común de rótulos (`place_edge_labels`).
         let length = (end.0 - start.0).hypot(end.1 - start.1);
         if length < 64.0 {
             continue;
@@ -297,21 +366,11 @@ fn draw_edges(
         let repeat = placed_pairs.iter().filter(|other| **other == pair).count();
         placed_pairs.push(pair);
         let t = 0.5 + if repeat % 2 == 1 { -0.16 } else { 0.16 } * repeat.div_ceil(2) as f64;
-        let point = (
-            start.0 + (end.0 - start.0) * t,
-            start.1 + (end.1 - start.1) * t,
-        );
-        let rect = Rect::around(point.0, point.1, 17.0, 9.0);
-        if scratch
-            .edge_hits
-            .iter()
-            .any(|hit| hit.rect.expand(2.0, 2.0).intersects(rect))
-        {
-            continue;
-        }
-        scratch.edge_hits.push(EdgeHit {
-            rect,
+        scratch.edge_slots.push(EdgeSlot {
             edge: *edge_index,
+            start,
+            end,
+            t,
         });
     }
     let _ = ctx.set_line_dash(&dashes(&[]));
@@ -437,31 +496,38 @@ fn draw_stars(
     ctx.set_global_alpha(1.0);
 }
 
-/// Nombres en la sans de UI (peso 600): foco primero, luego por magnitud, sin solaparse.
+/// Nombres en la sans de UI (peso 600) en dos pasadas: el foco (seleccionada y relacionadas)
+/// y después el resto por magnitud. Cada nombre prueba derecha, izquierda, arriba y abajo de
+/// su astro dentro del lienzo antes de ocultarse; los del foco nunca se ocultan.
 fn draw_names(
     ctx: &CanvasRenderingContext2d,
     frame: &Frame,
     palette: &Palette,
     level: Lod,
     view: Rect,
-    focus_names: &mut Vec<Rect>,
+    grid: &mut LabelGrid,
+    pass: NamePass,
 ) {
     let camera = frame.camera;
-    let mut grid = LabelGrid::new(frame.width, frame.height);
     let focus = frame.focus;
     let mut drawn = 0usize;
-    let order = focus
-        .selected
-        .into_iter()
-        .chain(focus.related.iter().copied())
-        .chain(
+    let in_focus = |table: usize| matches!(focus.of(table), Focus::Selected | Focus::Related);
+    let order: Box<dyn Iterator<Item = usize>> = match pass {
+        NamePass::Focus => Box::new(
+            focus
+                .selected
+                .into_iter()
+                .chain(focus.related.iter().copied()),
+        ),
+        NamePass::Rest => Box::new(
             frame
                 .index
                 .priority
                 .iter()
                 .copied()
-                .filter(|table| !matches!(focus.of(*table), Focus::Selected | Focus::Related)),
-        );
+                .filter(move |table| !in_focus(*table)),
+        ),
+    };
     ctx.set_text_baseline("middle");
     ctx.set_text_align("left");
     for table in order {
@@ -487,26 +553,18 @@ fn draw_names(
             _ => 12.0,
         };
         let radius = screen_radius(frame, palette, table);
-        let (sx, sy) = camera.to_screen(star.x, star.y);
-        let offset = if state == Focus::Selected {
+        let anchor = camera.to_screen(star.x, star.y);
+        let gap = if state == Focus::Selected {
             radius + 18.0
         } else {
             radius + 5.0
         };
-        let x = sx + offset;
-        let rect = Rect {
-            x0: x,
-            y0: sy - size * 0.6,
-            x1: x + label_width(name, size),
-            y1: sy + size * 0.6,
-        };
-        let forced = matches!(state, Focus::Selected | Focus::Related);
-        if !grid.place(rect, forced) {
+        let forced = pass == NamePass::Focus;
+        let Some(rect) = grid.place_label(anchor, gap, label_width(name, size), size * 1.2, forced)
+        else {
             continue;
-        }
-        if forced {
-            focus_names.push(rect);
-        }
+        };
+        let (x, y) = (rect.x0, rect.center().1);
         let alpha = match state {
             Focus::Unrelated => 0.55,
             _ => 1.0,
@@ -524,8 +582,8 @@ fn draw_names(
         ctx.set_stroke_style_str(&palette.bg);
         ctx.set_line_width(3.0);
         ctx.set_line_join("round");
-        let _ = ctx.stroke_text(name, x, sy);
-        let _ = ctx.fill_text(name, x, sy);
+        let _ = ctx.stroke_text(name, x, y);
+        let _ = ctx.fill_text(name, x, y);
         drawn += 1;
     }
     ctx.set_global_alpha(1.0);

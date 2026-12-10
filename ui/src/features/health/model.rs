@@ -156,6 +156,27 @@ pub fn format_count(value: u64) -> String {
     grouped
 }
 
+/// Cifra compacta para tarjetas estrechas: hasta `99.999` exacta; después `150 k`, `1,8 M`,
+/// `9,4 G` (con una cifra decimal solo por debajo de 100). La cifra exacta va en el `title`.
+pub fn format_compact(value: u64) -> String {
+    if value < 100_000 {
+        return format_count(value);
+    }
+    const UNITS: [&str; 6] = ["k", "M", "G", "T", "P", "E"];
+    let mut scaled = value as f64 / 1_000.0;
+    let mut unit = 0;
+    // Redondeo primero: 999.950 es «1 M», no «1000 k».
+    while unit < UNITS.len() - 1 && scaled.round() >= 1_000.0 {
+        scaled /= 1_000.0;
+        unit += 1;
+    }
+    if scaled >= 100.0 {
+        format!("{scaled:.0} {}", UNITS[unit])
+    } else {
+        format!("{} {}", decimal(scaled), UNITS[unit])
+    }
+}
+
 /// Texto de «última vez» relativo a `now_ms`; `—` si no hay dato.
 pub fn last_seen_text(last_seen: Option<i64>, now_ms: i64) -> String {
     let Some(last_seen) = last_seen else {
@@ -448,6 +469,24 @@ mod tests {
             first_seen: Some(0),
             last_seen: Some(1_000),
             source: QueryStatSourceDto::Statements,
+        }
+    }
+
+    #[test]
+    fn f_15_1_big_counts_are_compact_and_never_truncated() {
+        assert_eq!(format_compact(0), "0");
+        assert_eq!(format_compact(48_220), "48.220");
+        assert_eq!(format_compact(99_999), "99.999");
+        assert_eq!(format_compact(150_000), "150 k");
+        assert_eq!(format_compact(1_804_221), "1,8 M");
+        assert_eq!(format_compact(48_220_337), "48,2 M");
+        assert_eq!(format_compact(412_004_118), "412 M");
+        assert_eq!(format_compact(9_412_004_118), "9,4 G");
+        // Nunca más de cinco caracteres de cifra: cabe en la tarjeta sin «…».
+        for value in [123_456_789_012u64, 999_999, 999_949_999, u64::MAX] {
+            let text = format_compact(value);
+            let digits = text.split(' ').next().unwrap_or_default();
+            assert!(digits.chars().count() <= 5, "{value} → {text}");
         }
     }
 

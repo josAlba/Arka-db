@@ -353,9 +353,11 @@ select.field option {
 
 /* Wizard de conexión ------------------------------------------------------ */
 
+/* El diálogo mide lo que su contenido (con tope): sin banda vacía sobre el pie. */
 .wz {
   width: min(760px, 100%);
-  height: min(100%, 760px);
+  height: auto;
+  max-height: min(100%, 760px);
 }
 
 .wz.settings-dialog {
@@ -696,7 +698,10 @@ select.field option {
   letter-spacing: 0.08em;
   line-height: 16px;
   text-transform: uppercase;
-  white-space: nowrap;
+  /* Una insignia larga («Beta · solo catálogo») envuelve dentro de la tarjeta. */
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .wz-driver__status--available {

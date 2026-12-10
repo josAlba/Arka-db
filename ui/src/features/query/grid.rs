@@ -240,6 +240,28 @@ pub fn fit_column_width<'a>(name: &str, samples: impl IntoIterator<Item = &'a st
     head.max(body).clamp(COLUMN_MIN, COLUMN_AUTO_MAX).round()
 }
 
+/// Ancho de la tabla del grid: la suma de columnas, pero nunca menos que su contenedor.
+pub fn grid_table_width(widths: &[f64]) -> String {
+    format!("max(100%, {}px)", widths.iter().sum::<f64>().max(0.0))
+}
+
+/// Estilo de cada `<col>`: las columnas se ajustan a su contenido y la última, sin ancho fijo
+/// (`table-layout: fixed`), absorbe el sobrante cuando el grid es más ancho que la suma.
+pub fn grid_column_widths(widths: &[f64]) -> Vec<String> {
+    let last = widths.len().saturating_sub(1);
+    widths
+        .iter()
+        .enumerate()
+        .map(|(index, width)| {
+            if index == last {
+                format!("min-width: {width}px")
+            } else {
+                format!("width: {width}px")
+            }
+        })
+        .collect()
+}
+
 /// Ancho tras arrastrar el borde de la cabecera.
 pub fn drag_column_width(start: f64, delta: f64) -> f64 {
     let width = start + delta;
@@ -410,6 +432,25 @@ mod tests {
         assert!(fit_column_width("customer_id", ["7"]) > fit_column_width("id", ["7"]));
         // Sin filas, el nombre basta.
         assert!(fit_column_width("status", std::iter::empty()) >= COLUMN_MIN);
+    }
+
+    #[test]
+    fn f_07_4_grid_fills_the_width_and_the_last_column_absorbs_the_rest() {
+        let widths = [60.0, 120.0, 96.0];
+        // La tabla nunca es más estrecha que su contenedor ni que la suma de columnas.
+        assert_eq!(grid_table_width(&widths), "max(100%, 276px)");
+        // Las columnas fijas conservan su ancho; la última queda en `auto` y se queda con
+        // el sobrante, así las cabeceras siguen alineadas con su contenido.
+        assert_eq!(
+            grid_column_widths(&widths),
+            vec![
+                "width: 60px".to_owned(),
+                "width: 120px".to_owned(),
+                "min-width: 96px".to_owned()
+            ]
+        );
+        assert!(grid_column_widths(&[]).is_empty());
+        assert_eq!(grid_table_width(&[]), "max(100%, 0px)");
     }
 
     #[test]

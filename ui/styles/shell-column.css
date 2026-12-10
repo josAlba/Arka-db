@@ -204,11 +204,12 @@
   font-size: var(--text-12);
 }
 
-/* Reabrir la consulta cuando el panel está oculto (F-06). */
+/* Reabrir la consulta cuando el panel está oculto (F-06). El ERD lo lleva en su cabecera;
+   este solo aparece en vistas sin ella (Redis), anclado abajo a la derecha del escenario. */
 .query-reopen {
   position: absolute;
-  top: var(--space-3);
   right: var(--space-3);
+  bottom: var(--space-3);
   z-index: 5;
   display: inline-flex;
   align-items: center;

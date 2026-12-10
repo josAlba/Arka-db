@@ -247,7 +247,8 @@ impl Sky {
                 radius: *radius,
                 first,
                 count: server.databases.len(),
-                label_room: (2.0 * radius).max(label_extent(&server.name)) + GAP_X * 0.8,
+                // Toda la celda: los rótulos vecinos están centrados en las suyas.
+                label_room: (2.0 * radius).max(label_extent(&server.name)) + GAP_X,
                 objects: server
                     .databases
                     .iter()
@@ -438,21 +439,28 @@ fn plural(count: u64, one: &'static str, many: &'static str) -> String {
 /// Rótulo secundario de un cúmulo: entorno (y solo lectura), estado si no está en línea y
 /// latencia.
 pub fn cluster_meta(cluster: &Cluster) -> String {
-    let mut parts = vec![if cluster.read_only {
-        tf(
-            "map.meta.read_only",
-            &[("environment", &cluster.environment)],
-        )
-    } else {
-        cluster.environment.clone()
-    }];
+    cluster_meta_parts(cluster)
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// Piezas del rótulo secundario en orden de lectura, con su peso: con poco sitio cede
+/// primero la de menor peso (latencia, luego «solo lectura», que ya dice el candado, luego
+/// el estado). El entorno no cede nunca.
+pub fn cluster_meta_parts(cluster: &Cluster) -> Vec<(String, u8)> {
+    let mut parts = vec![(cluster.environment.clone(), 3)];
+    if cluster.read_only {
+        parts.push((t("map.meta.read_only").to_owned(), 1));
+    }
     if !cluster.online() || cluster.pending {
-        parts.push(cluster.status_label().to_owned());
+        parts.push((cluster.status_label().to_owned(), 2));
     }
     if let Some(latency) = cluster.latency_ms.filter(|_| cluster.online()) {
-        parts.push(format!("{latency} ms"));
+        parts.push((format!("{latency} ms"), 0));
     }
-    parts.join(" · ")
+    parts
 }
 
 pub fn describe_cluster(sky: &Sky, cluster: usize) -> String {

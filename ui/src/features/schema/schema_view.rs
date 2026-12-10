@@ -266,6 +266,7 @@ fn ErdView() -> impl IntoView {
                 type="button"
                 class="button"
                 aria-pressed=move || workspace.schema_expanded.get().to_string()
+                aria-label=move || if workspace.schema_expanded.get() { t("schema.collapse") } else { t("schema.expand") }
                 title=move || if workspace.schema_expanded.get() { t("schema.collapse_title") } else { t("schema.expand_title") }
                 on:click=move |_| workspace.schema_expanded.update(|open| *open = !*open)
             >
@@ -279,6 +280,20 @@ fn ErdView() -> impl IntoView {
                 </span>
             </button>
             <span class="er-status" role="status">{status}</span>
+            // Reabrir la consulta oculta: vive en la cabecera, junto a las acciones, para no
+            // tapar nada del lienzo ni de la barra.
+            <Show when=move || !workspace.query_visible.get() && workspace.queries_supported()>
+                <button
+                    type="button"
+                    class="button er-query-reopen"
+                    aria-label=move || t("query.show")
+                    title=move || t("query.show")
+                    on:click=move |_| workspace.query_visible.set(true)
+                >
+                    <svg class="er-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2.5 2.5h11v11h-11zM9 2.5v11" /></svg>
+                    <span class="er-action__label">{move || t("query.show")}</span>
+                </button>
+            </Show>
             </div>
         </header>
         <div class="er-main">

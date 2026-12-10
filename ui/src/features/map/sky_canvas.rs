@@ -11,7 +11,7 @@
 //! aristas», ADR-0004). Los círculos se abren con `move_to` al borde del propio círculo para
 //! que el subtrazado no una astros.
 
-use crate::features::map::sky::{cluster_meta, Sky, LABEL_H};
+use crate::features::map::sky::{cluster_meta_parts, Sky, LABEL_H};
 use crate::features::starmap::geometry::{label_width, star_radius, Camera, LabelGrid, Rect};
 use crate::features::starmap::palette::Palette;
 
@@ -45,6 +45,10 @@ pub trait Pen {
     fn outline_text(&mut self, text: &str, x: f64, y: f64);
     /// Logo del motor (imagen cacheada por el lienzo); `false` si aún no ha cargado.
     fn logo(&mut self, engine: &str, color: &str, x: f64, y: f64, size: f64) -> bool;
+    /// Ancho real de `text` con `font`; `None` si la superficie no sabe medir (tests).
+    fn measure(&mut self, _text: &str, _font: &str) -> Option<f64> {
+        None
+    }
 }
 
 /// Estado de un fotograma del cielo.
@@ -87,17 +91,101 @@ pub fn identity<'p>(palette: &'p Palette, custom: Option<&'p str>, engine: &str)
         .unwrap_or_else(|| palette.engine(engine))
 }
 
-/// Recorta un rótulo con «…» para que quepa en `max_width` px (ancho estimado).
-pub fn fit_text(text: &str, font_px: f64, max_width: f64) -> String {
-    if label_width(text, font_px) <= max_width {
+/// Cabecera de un cúmulo ya ajustada a su sitio.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeaderText {
+    pub name: String,
+    /// El código va junto al nombre; si no, cierra la segunda línea.
+    pub code_inline: bool,
+    pub meta: String,
+}
+
+/// Recorta `text` con «…» hasta que `measure` diga que cabe en `max_width` px.
+fn ellipsize(text: &str, max_width: f64, measure: &mut dyn FnMut(&str) -> f64) -> String {
+    if measure(text) <= max_width {
         return text.to_owned();
     }
-    let fits = (max_width / (font_px * 0.56)).floor() as usize;
-    let keep = fits.saturating_sub(1).max(1);
-    let mut out: String = text.chars().take(keep).collect();
-    out = out.trim_end().to_owned();
+    let chars: Vec<char> = text.chars().collect();
+    for keep in (1..chars.len()).rev() {
+        let mut out: String = chars[..keep].iter().collect();
+        out = out.trim_end().to_owned();
+        out.push('…');
+        if measure(&out) <= max_width {
+            return out;
+        }
+    }
+    let mut out: String = chars.iter().take(1).collect();
     out.push('…');
     out
+}
+
+/// Ajusta la cabecera de un cúmulo a `room` px. El nombre es lo último que cede: primero el
+/// código baja a la segunda línea, después esa línea suelta sus piezas de menor peso
+/// (latencia, «solo lectura», estado; nunca el entorno) y solo al final se recorta el
+/// nombre con «…». `lead` es lo que ocupan el punto de estado y el candado delante de la
+/// segunda línea; `measure(texto, mono)` mide en px (nombre en la sans a 14 px, el resto
+/// en mono a 11 px).
+pub fn fit_header(
+    name: &str,
+    code: &str,
+    parts: &[(String, u8)],
+    room: f64,
+    lead: f64,
+    measure: &mut dyn FnMut(&str, bool) -> f64,
+) -> HeaderText {
+    const LOGO: f64 = 22.0;
+    let line1 = room - LOGO;
+    let name_width = measure(name, false);
+    let code_inline = name_width + 8.0 + measure(code, true) <= line1;
+    let name = ellipsize(name, line1, &mut |text| measure(text, false));
+
+    let budget = room - lead;
+    // El código, si no cabe junto al nombre, cierra la segunda línea con peso 1: cede después
+    // de la latencia y de «solo lectura», pero antes que el estado y el entorno.
+    let mut pieces: Vec<(&str, u8)> = parts
+        .iter()
+        .map(|(text, weight)| (text.as_str(), *weight))
+        .collect();
+    if !code_inline {
+        pieces.push((code, 1));
+    }
+    let mut kept: Vec<bool> = vec![true; pieces.len()];
+    let compose = |kept: &[bool]| {
+        pieces
+            .iter()
+            .zip(kept)
+            .filter(|(_, keep)| **keep)
+            .map(|((text, _), _)| *text)
+            .collect::<Vec<_>>()
+            .join(" · ")
+    };
+    while kept.iter().filter(|keep| **keep).count() > 1 && measure(&compose(&kept), true) > budget {
+        // Cede la pieza viva de menor peso (en empate, la primera: «solo lectura» antes que
+        // el código).
+        if let Some((index, _)) = pieces
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| kept[*index])
+            .min_by_key(|(_, (_, weight))| *weight)
+        {
+            kept[index] = false;
+        }
+    }
+    let meta = ellipsize(&compose(&kept), budget, &mut |text| measure(text, true));
+    HeaderText {
+        name,
+        code_inline,
+        meta,
+    }
+}
+
+/// Medida estimada sin lienzo (tests y respaldo): sans a 14 px, mono a 11 px.
+pub fn estimate(text: &str, mono: bool) -> f64 {
+    if mono {
+        text.chars().count() as f64 * 11.0 * 0.6
+    } else {
+        label_width(text, 14.0)
+    }
 }
 
 /// Pinta el cielo (sin el fondo ni la retícula, que pinta `starmap::chart`).
@@ -121,6 +209,7 @@ pub fn draw_sky(pen: &mut impl Pen, frame: &SkyFrame, palette: &Palette, scratch
     draw_stars(pen, frame, palette, &visible, scratch);
     let mut grid = LabelGrid::new(frame.width, frame.height);
     draw_cluster_labels(pen, frame, palette, &clusters, &mut grid);
+    reserve_stars(frame, palette, &visible, &mut grid);
     draw_star_names(pen, frame, palette, view, &mut grid);
     draw_markers(pen, frame, palette);
     pen.alpha(1.0);
@@ -321,22 +410,38 @@ fn draw_cluster_labels(
             continue;
         }
 
-        // Cada cúmulo tiene su celda: el rótulo se recorta a ella y siempre se dibuja.
-        let room = (cluster.label_room * camera.scale).max(90.0);
-        let code_width = label_width(&cluster.code, 11.0);
-        let name = fit_text(&cluster.name, 14.0, room - 28.0 - code_width);
-        let name_width = label_width(&name, 14.0);
-        let total = 20.0 + name_width + 8.0 + code_width;
+        // Cada cúmulo tiene su celda: el rótulo se ajusta a ella y siempre se dibuja. Cede
+        // antes la segunda línea (latencia, estado) y el código que el nombre.
+        let room = (cluster.label_room * camera.scale - 10.0).max(90.0);
+        let guarded = cluster.production || cluster.read_only;
+        let lead = if guarded { 26.0 } else { 14.0 };
+        let name_font = format!("600 14px {}", palette.font_ui);
+        let mono_font = format!("500 11px {}", palette.font_mono);
+        let mut measure = |text: &str, mono: bool| {
+            pen.measure(text, if mono { &mono_font } else { &name_font })
+                .unwrap_or_else(|| estimate(text, mono))
+        };
+        let header = fit_header(
+            &cluster.name,
+            &cluster.code,
+            &cluster_meta_parts(cluster),
+            room,
+            lead,
+            &mut measure,
+        );
+        let name = header.name;
+        let code_width = if header.code_inline {
+            8.0 + measure(&cluster.code, true)
+        } else {
+            0.0
+        };
+        let name_width = measure(&name, false);
+        let total = 22.0 + name_width + code_width;
         let x0 = sx - total / 2.0;
         let line1 = top - LABEL_H * 0.62 * camera.scale.clamp(0.5, 1.0) - 8.0;
         let line2 = line1 + 17.0;
-        let guarded = cluster.production || cluster.read_only;
-        let meta = fit_text(
-            &cluster_meta(cluster),
-            11.0,
-            room - if guarded { 26.0 } else { 14.0 },
-        );
-        let meta_width = label_width(&meta, 11.0) + if guarded { 26.0 } else { 14.0 };
+        let meta = header.meta;
+        let meta_width = measure(&meta, true) + lead;
         let rect = Rect {
             x0: x0.min(sx - meta_width / 2.0),
             y0: line1 - 9.0,
@@ -372,9 +477,11 @@ fn draw_cluster_labels(
         });
         pen.outline_text(&name, x0 + 22.0, line1);
         pen.text(&name, x0 + 22.0, line1);
-        pen.font(&format!("500 11px {}", palette.font_mono));
-        pen.fill_color(&palette.fg3);
-        pen.text(&cluster.code, x0 + 22.0 + name_width + 8.0, line1);
+        if header.code_inline {
+            pen.font(&format!("500 11px {}", palette.font_mono));
+            pen.fill_color(&palette.fg3);
+            pen.text(&cluster.code, x0 + 22.0 + name_width + 8.0, line1);
+        }
 
         // Segunda línea: punto de estado (forma, no solo color), candado y meta.
         let mut x = sx - meta_width / 2.0;
@@ -418,7 +525,23 @@ fn draw_cluster_labels(
     pen.baseline("alphabetic");
 }
 
-/// Nombres de base en la sans de UI: brillantes primero, sin solaparse con nada.
+/// Los astros visibles son obstáculos: ningún nombre de base se pinta encima de otro astro.
+fn reserve_stars(frame: &SkyFrame, palette: &Palette, visible: &[usize], grid: &mut LabelGrid) {
+    let camera = frame.camera;
+    for star in visible {
+        let item = &frame.sky.stars[*star];
+        let radius = star_radius(
+            palette.magnitudes[usize::from(item.magnitude.min(5))],
+            camera.scale,
+        ) + 1.0;
+        let (sx, sy) = camera.to_screen(item.x, item.y);
+        grid.reserve(Rect::around(sx, sy, radius, radius));
+    }
+}
+
+/// Nombres de base en la sans de UI: brillantes primero, sin solaparse con nada. Cada uno
+/// prueba derecha, izquierda, arriba y abajo de su astro antes de ocultarse; el activo y el
+/// del hover se pintan siempre.
 fn draw_star_names(
     pen: &mut impl Pen,
     frame: &SkyFrame,
@@ -454,16 +577,16 @@ fn draw_star_names(
         } else {
             12.0
         };
-        let x = sx + radius + 5.0;
-        let rect = Rect {
-            x0: x,
-            y0: sy - size * 0.6,
-            x1: x + label_width(&item.name, size),
-            y1: sy + size * 0.6,
-        };
-        if !grid.place(rect, force) {
+        let Some(rect) = grid.place_label(
+            (sx, sy),
+            radius + 5.0,
+            label_width(&item.name, size),
+            size * 1.2,
+            force,
+        ) else {
             continue;
-        }
+        };
+        let (x, sy) = (rect.x0, rect.center().1);
         let down = !sky.clusters[item.cluster].online();
         pen.alpha(dawn_alpha(frame.dawn, item.magnitude) * if down { 0.6 } else { 1.0 });
         pen.font(&format!("600 {size}px {}", palette.font_ui));
@@ -532,6 +655,13 @@ pub struct CanvasPen<'a> {
 }
 
 impl Pen for CanvasPen<'_> {
+    fn measure(&mut self, text: &str, font: &str) -> Option<f64> {
+        self.ctx.set_font(font);
+        self.ctx
+            .measure_text(text)
+            .ok()
+            .map(|metrics| metrics.width())
+    }
     fn fill_color(&mut self, color: &str) {
         self.ctx.set_fill_style_str(color);
     }
@@ -798,11 +928,12 @@ mod tests {
 
     #[test]
     fn f_03_1_cluster_labels_are_clipped_to_their_cell() {
-        assert_eq!(fit_text("shop", 14.0, 200.0), "shop");
-        let clipped = fit_text("Facturación · producción", 14.0, 80.0);
+        let mut sans = |text: &str| estimate(text, false);
+        assert_eq!(ellipsize("shop", 200.0, &mut sans), "shop");
+        let clipped = ellipsize("Facturación · producción", 80.0, &mut sans);
         assert!(clipped.ends_with('…'));
-        assert!(label_width(&clipped, 14.0) <= 80.0 + 14.0 * 0.56);
-        assert_eq!(fit_text("abc", 14.0, 1.0), "a…");
+        assert!(estimate(&clipped, false) <= 80.0);
+        assert_eq!(ellipsize("abc", 1.0, &mut sans), "a…");
     }
 
     /// Todos los cúmulos visibles llevan rótulo aunque los nombres sean largos.
@@ -819,6 +950,104 @@ mod tests {
         for cluster in sky.clusters.iter().take(3) {
             assert!(texts.contains(&cluster.code), "falta {}", cluster.code);
         }
+    }
+
+    /// Con poco sitio, el nombre del servidor es lo último que cede: primero la latencia y
+    /// el estado de la segunda línea, y el código pasa a esa línea antes de recortar el nombre.
+    #[test]
+    fn f_03_1_cluster_headers_yield_meta_and_code_before_the_name() {
+        let parts = |items: &[(&str, u8)]| {
+            items
+                .iter()
+                .map(|(text, weight)| ((*text).to_owned(), *weight))
+                .collect::<Vec<_>>()
+        };
+        let mut measure = estimate;
+        // Sitio de sobra: todo en su sitio.
+        let roomy = fit_header(
+            "Tienda · local",
+            "S-01",
+            &parts(&[("DEVELOPMENT", 3), ("2 ms", 0)]),
+            400.0,
+            14.0,
+            &mut measure,
+        );
+        assert_eq!(roomy.name, "Tienda · local");
+        assert!(roomy.code_inline);
+        assert_eq!(roomy.meta, "DEVELOPMENT · 2 ms");
+
+        // El nombre cabe, pero no con el código: el código baja y ceden la latencia y
+        // «solo lectura» (el candado ya lo dice) antes que el entorno; nada con «…».
+        let name = "Facturación · producción";
+        let room = 22.0 + estimate(name, false) + 4.0;
+        let tight = fit_header(
+            name,
+            "S-03",
+            &parts(&[("PRODUCTION", 3), ("solo lectura", 1), ("41 ms", 0)]),
+            room,
+            26.0,
+            &mut measure,
+        );
+        assert_eq!(tight.name, name, "el nombre no se recorta");
+        assert!(!tight.code_inline);
+        assert!(tight.meta.starts_with("PRODUCTION"), "{}", tight.meta);
+        assert!(!tight.meta.contains("41 ms"), "{}", tight.meta);
+        assert!(!tight.meta.contains('…'), "{}", tight.meta);
+        assert!(estimate(&tight.meta, true) + 26.0 <= room);
+
+        // El estado (peso 2) aguanta más que «solo lectura» (peso 1).
+        let down = fit_header(
+            "ERP",
+            "S-05",
+            &parts(&[("STAGING", 3), ("solo lectura", 1), ("Sin conexión", 2)]),
+            14.0 + estimate("STAGING · Sin conexión", true),
+            14.0,
+            &mut measure,
+        );
+        assert!(down.code_inline);
+        assert_eq!(down.meta, "STAGING · Sin conexión");
+
+        // Y el estado aguanta más que el código cuando este baja a la segunda línea.
+        let name = "ERP heredado de contabilidad";
+        let room = 22.0 + estimate(name, false) + 2.0;
+        let offline = fit_header(
+            name,
+            "S-05",
+            &parts(&[("STAGING", 3), ("Sin conexión", 2)]),
+            room.min(14.0 + estimate("STAGING · Sin conexión · S", true)),
+            14.0,
+            &mut measure,
+        );
+        assert!(!offline.code_inline);
+        assert_eq!(offline.meta, "STAGING · Sin conexión");
+
+        // Con un entorno corto, el código cierra la segunda línea.
+        let name = "Inventario de almacén";
+        let room = 22.0 + estimate(name, false) + 4.0;
+        let moved = fit_header(
+            name,
+            "S-06",
+            &parts(&[("DEVELOPMENT", 3), ("1 ms", 0)]),
+            room,
+            14.0,
+            &mut measure,
+        );
+        assert_eq!(moved.name, name);
+        assert!(!moved.code_inline);
+        assert!(moved.meta.ends_with("S-06"), "{}", moved.meta);
+
+        // Solo si el nombre solo no cabe, se recorta con «…».
+        let narrow = fit_header(
+            name,
+            "S-03",
+            &parts(&[("PRODUCTION", 3)]),
+            120.0,
+            14.0,
+            &mut measure,
+        );
+        assert!(narrow.name.ends_with('…'));
+        assert!(!narrow.code_inline);
+        assert!(estimate(&narrow.name, false) <= 120.0 - 22.0);
     }
 
     #[test]

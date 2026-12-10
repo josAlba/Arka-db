@@ -158,10 +158,20 @@
   font-size: var(--text-12);
 }
 
+/* Las columnas nunca son más estrechas que su etiqueta: «INACTIVAS EN TX» no se parte. */
 .health-metrics {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(max-content, 1fr));
   gap: var(--space-2) var(--space-3);
+}
+
+/* Valor secundario de la tarjeta (p. ej. «2 lentas» bajo «7 activas»). */
+.health-card__meta--slow {
+  margin-top: calc(var(--space-1) * -1);
+  color: var(--fg-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-14);
+  font-variant-numeric: tabular-nums;
 }
 
 .health-metric {
@@ -172,6 +182,7 @@
 
 .health-metric__label {
   color: var(--fg-3);
+  white-space: nowrap;
   font-size: var(--text-11);
   font-weight: 600;
   letter-spacing: var(--tracking-label);
@@ -221,13 +232,24 @@
   color: var(--fg-1);
 }
 
+/* Bloqueos: pid y relación arriba, modo y espera debajo; el texto envuelve, no se corta. */
 .health-list--locks li {
-  display: block;
-  padding: 3px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px 0;
   border-bottom: 1px solid var(--line);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.health-lock__head {
+  color: var(--fg-1);
+  overflow-wrap: anywhere;
+}
+
+.health-lock__detail {
+  color: var(--fg-3);
+  font-size: var(--text-11);
+  overflow-wrap: anywhere;
 }
 
 .health-sparks {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use arka_db_contract::connection::EngineKindDto;
 use leptos::prelude::*;
 
 use super::constellation::Constellation;
@@ -232,8 +233,17 @@ pub fn MapScreen() -> impl IntoView {
                 {move || workspace.error.get().map(|message| view! {
                     <p class="stage__error" role="alert">{message}</p>
                 })}
+                // El ERD lleva su propio «Mostrar consulta» en la cabecera; este, anclado abajo a
+                // la derecha del escenario, solo cubre las vistas sin esa cabecera (Redis).
                 <Show when=move || {
-                    is_open.get() && !workspace.query_visible.get() && workspace.queries_supported()
+                    is_open.get()
+                        && !workspace.query_visible.get()
+                        && workspace.queries_supported()
+                        && workspace
+                            .open
+                            .get()
+                            .and_then(|db| workspace.engine_of(&db.connection))
+                            == Some(EngineKindDto::Redis)
                 }>
                     <button
                         type="button"

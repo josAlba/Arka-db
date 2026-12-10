@@ -514,12 +514,13 @@ impl Workspace {
         }
     }
 
-    /// Transición de estado de [`Workspace::enter`], sin E/S: muestra la consulta y cambia la
-    /// base abierta si es otra.
+    /// Transición de estado de [`Workspace::enter`], sin E/S: si la base es otra, la abre y
+    /// muestra la consulta. Con la misma base (p. ej. al seleccionar una de sus tablas) no
+    /// toca nada: una consulta oculta sigue oculta.
     fn open_database(self, db: DbRef) {
-        // Entrar en una base vuelve a mostrar la consulta aunque se hubiera ocultado.
-        self.query_visible.set(true);
         if self.open.get_untracked().as_ref() != Some(&db) {
+            // Entrar en otra base vuelve a mostrar la consulta aunque se hubiera ocultado.
+            self.query_visible.set(true);
             // Una petición de ejecución era para la base anterior, nunca para esta.
             self.run_requested.set(false);
             self.selected.set(None);
@@ -739,5 +740,33 @@ mod tests {
         workspace.request_run();
         workspace.open_database(db("shop"));
         assert!(workspace.take_run_request());
+    }
+
+    /// Ocultar la consulta sobrevive a seleccionar tablas de la misma base; solo entrar en una
+    /// base distinta (o volver a entrar tras salir al mapa) la muestra de nuevo.
+    #[test]
+    fn f_06_1_hidden_query_stays_hidden_while_selecting_tables_of_the_same_base() {
+        let workspace = Workspace::new();
+        workspace.open_database(db("shop"));
+        assert!(workspace.query_visible.get_untracked());
+
+        workspace.query_visible.set(false);
+        // `select` pasa por `open_database` con la misma base.
+        workspace.open_database(db("shop"));
+        assert!(
+            !workspace.query_visible.get_untracked(),
+            "seleccionar una tabla no reabre la consulta"
+        );
+
+        workspace.open_database(db("billing"));
+        assert!(
+            workspace.query_visible.get_untracked(),
+            "entrar en otra base sí"
+        );
+
+        workspace.query_visible.set(false);
+        workspace.leave();
+        workspace.open_database(db("billing"));
+        assert!(workspace.query_visible.get_untracked());
     }
 }

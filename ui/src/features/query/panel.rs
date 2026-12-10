@@ -22,8 +22,9 @@ use super::ai::{apply_rewrite, diff_lines, summarize, AiIssue, AppliedChange, Ap
 use super::editor::{EditorState, SqlDialect, SqlEditor};
 use super::export::{download, export_rows, results_filename, ExportFormat};
 use super::grid::{
-    aria_sort, drag_column_width, fit_column_width, grid_statement, is_numeric_type, move_cell,
-    next_sort, result_tabs, run_outcome, sort_order, statement_failure, GridSort, SortDir,
+    aria_sort, drag_column_width, fit_column_width, grid_column_widths, grid_statement,
+    grid_table_width, is_numeric_type, move_cell, next_sort, result_tabs, run_outcome, sort_order,
+    statement_failure, GridSort, SortDir,
 };
 use super::model::{
     cell_class, cell_text, confirmation_for, consolidate_statements, execution_sql,
@@ -2659,9 +2660,7 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                         <table
                             class="query-grid"
                             role="grid"
-                            style:width=move || {
-                                format!("{}px", col_widths.with(|widths| widths.iter().sum::<f64>()))
-                            }
+                            style:width=move || col_widths.with(|widths| grid_table_width(widths))
                             aria-rowcount=move || state.rows.with(Vec::len).saturating_add(1)
                             aria-colcount=move || state.columns.with(Vec::len)
                             aria-activedescendant=move || {
@@ -2671,8 +2670,8 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                             }
                         >
                             <colgroup>
-                                {move || col_widths.get().into_iter().map(|width| {
-                                    view! { <col style=format!("width: {width}px") /> }
+                                {move || col_widths.with(|widths| grid_column_widths(widths)).into_iter().map(|style| {
+                                    view! { <col style=style /> }
                                 }).collect_view()}
                             </colgroup>
                             <thead>

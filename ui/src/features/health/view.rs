@@ -15,11 +15,11 @@ use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
 use super::model::{
-    database_size, format_bytes, format_count, format_millis, format_percent, format_uptime,
-    gap_for, last_seen_text, metric_or_gap, metric_title, order_label, query_meta, query_title,
-    source_label, sparkline_path, status_class, status_label, status_symbol, top_tables,
-    truncate_chars, History, Window, GAP, METRIC_ACTIVITY, METRIC_CACHE, METRIC_CONNECTIONS,
-    METRIC_LOCKS, METRIC_SIZES, METRIC_UPTIME, ORDERS,
+    database_size, format_bytes, format_compact, format_count, format_millis, format_percent,
+    format_uptime, gap_for, last_seen_text, metric_or_gap, metric_title, order_label, query_meta,
+    query_title, source_label, sparkline_path, status_class, status_label, status_symbol,
+    top_tables, truncate_chars, History, Window, GAP, METRIC_ACTIVITY, METRIC_CACHE,
+    METRIC_CONNECTIONS, METRIC_LOCKS, METRIC_SIZES, METRIC_UPTIME, ORDERS,
 };
 use crate::features::map::Workspace;
 use crate::i18n::{t, tf};
@@ -407,14 +407,19 @@ pub fn HealthDialog() -> impl IntoView {
         let activity = snapshot.activity;
         let (running, running_title) = pair(activity.active.to_string(), activity_gap);
         let (slow, slow_title) = pair(activity.slow.to_string(), activity_gap);
-        let (transactions, transactions_title) =
-            pair(activity.transactions.to_string(), activity_gap);
-        let (commits, commits_title) = pair(activity.commits.to_string(), activity_gap);
-        let (rollbacks, rollbacks_title) = pair(activity.rollbacks.to_string(), activity_gap);
         let (deadlocks, deadlocks_title) = pair(activity.deadlocks.to_string(), activity_gap);
-        let (rows_read, rows_read_title) = pair(format_count(activity.rows_read), activity_gap);
-        let (rows_written, rows_written_title) =
-            pair(format_count(activity.rows_written), activity_gap);
+        // Cifras grandes compactas (9,4 G) con la exacta en el `title`: nunca «9.412.0…».
+        let compact = |value: u64| {
+            (
+                metric_or_gap(Some(format_compact(value)), activity_gap),
+                metric_title(&format_count(value), activity_gap),
+            )
+        };
+        let (transactions, transactions_title) = compact(activity.transactions);
+        let (commits, commits_title) = compact(activity.commits);
+        let (rollbacks, rollbacks_title) = compact(activity.rollbacks);
+        let (rows_read, rows_read_title) = compact(activity.rows_read);
+        let (rows_written, rows_written_title) = compact(activity.rows_written);
 
         let database = database_size(&snapshot.sizes);
         let size_value = database
@@ -442,9 +447,10 @@ pub fn HealthDialog() -> impl IntoView {
                     .wait_ms
                     .map(|ms| format!(" · {}", format_millis(ms as f64)))
                     .unwrap_or_default();
-                format!(
-                    "pid {} · {relation} · {} · {blocking}{wait}",
-                    lock.pid, lock.mode
+                // Cabecera (pid y relación) y detalle en líneas propias: la fila no se corta.
+                (
+                    format!("pid {} · {relation}", lock.pid),
+                    format!("{} · {blocking}{wait}", lock.mode),
                 )
             })
             .collect();
@@ -508,11 +514,12 @@ pub fn HealthDialog() -> impl IntoView {
 
                 <section class="health-card" aria-labelledby="health-activity">
                     <h3 class="health-card__title" id="health-activity">{move || t("health.source.activity")}</h3>
-                    <p
-                        class="health-card__value arka-mono"
-                        title=format!("{running_title} · {slow_title}")
-                    >
-                        {tf("health.activity.value", &[("running", &running), ("slow", &slow)])}
+                    // Valor principal y secundario en líneas propias: nunca se parte el principal.
+                    <p class="health-card__value arka-mono" title=running_title>
+                        {tf("health.activity.running", &[("running", &running)])}
+                    </p>
+                    <p class="health-card__meta health-card__meta--slow" title=slow_title>
+                        {tf("health.activity.slow", &[("slow", &slow)])}
                     </p>
                     <div class="health-metrics">
                         {metric(t("wizard.cap.transactions"), transactions, transactions_title)}
@@ -565,8 +572,11 @@ pub fn HealthDialog() -> impl IntoView {
                     } else {
                         view! {
                             <ul class="health-list health-list--locks">
-                                {locks.into_iter().map(|lock| view! {
-                                    <li><span class="health-list__name arka-mono">{lock}</span></li>
+                                {locks.into_iter().map(|(head, detail)| view! {
+                                    <li>
+                                        <span class="health-lock__head arka-mono">{head}</span>
+                                        <span class="health-lock__detail arka-mono">{detail}</span>
+                                    </li>
                                 }).collect_view()}
                             </ul>
                         }.into_any()

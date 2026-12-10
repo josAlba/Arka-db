@@ -257,12 +257,65 @@ pub struct LabelGrid {
     cell_h: f64,
     columns: usize,
     rows: usize,
-    used: Vec<bool>,
+    width: f64,
+    height: f64,
+    /// Índices de `rects` que tocan cada celda: la colisión es exacta, la rejilla solo acota.
+    cells: Vec<Vec<u32>>,
+    rects: Vec<Rect>,
 }
+
+/// Lado del astro en el que se coloca un rótulo, por orden de preferencia.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Right,
+    Left,
+    Above,
+    Below,
+}
+
+impl Side {
+    pub const ALL: [Self; 4] = [Self::Right, Self::Left, Self::Above, Self::Below];
+}
+
+/// Rectángulo de un rótulo de `w`×`h` al lado `side` de un astro en `(x, y)` a distancia `gap`
+/// de su centro (a la derecha/izquierda, centrado en vertical; arriba/abajo, centrado en
+/// horizontal).
+pub fn label_rect(anchor: (f64, f64), gap: f64, w: f64, h: f64, side: Side) -> Rect {
+    let (x, y) = anchor;
+    match side {
+        Side::Right => Rect {
+            x0: x + gap,
+            y0: y - h / 2.0,
+            x1: x + gap + w,
+            y1: y + h / 2.0,
+        },
+        Side::Left => Rect {
+            x0: x - gap - w,
+            y0: y - h / 2.0,
+            x1: x - gap,
+            y1: y + h / 2.0,
+        },
+        Side::Above => Rect {
+            x0: x - w / 2.0,
+            y0: y - gap - h,
+            x1: x + w / 2.0,
+            y1: y - gap,
+        },
+        Side::Below => Rect {
+            x0: x - w / 2.0,
+            y0: y + gap,
+            x1: x + w / 2.0,
+            y1: y + gap + h,
+        },
+    }
+}
+
+/// Margen que un rótulo deja con el borde del lienzo.
+const EDGE: f64 = 4.0;
 
 impl LabelGrid {
     pub fn new(width: f64, height: f64) -> Self {
-        let (cell_w, cell_h) = (24.0, 14.0);
+        let (cell_w, cell_h) = (48.0, 24.0);
         let columns = (width / cell_w).ceil().max(1.0) as usize;
         let rows = (height / cell_h).ceil().max(1.0) as usize;
         Self {
@@ -270,12 +323,15 @@ impl LabelGrid {
             cell_h,
             columns,
             rows,
-            used: vec![false; columns * rows],
+            width,
+            height,
+            cells: vec![Vec::new(); columns * rows],
+            rects: Vec::new(),
         }
     }
 
     fn span(&self, rect: Rect) -> Option<(usize, usize, usize, usize)> {
-        if rect.x1 < 0.0 || rect.y1 < 0.0 {
+        if rect.x1 < 0.0 || rect.y1 < 0.0 || rect.x0 > self.width || rect.y0 > self.height {
             return None;
         }
         let c0 = (rect.x0.max(0.0) / self.cell_w) as usize;
@@ -283,35 +339,273 @@ impl LabelGrid {
         if c0 >= self.columns || r0 >= self.rows {
             return None;
         }
-        let c1 = ((rect.x1 / self.cell_w) as usize).min(self.columns - 1);
-        let r1 = ((rect.y1 / self.cell_h) as usize).min(self.rows - 1);
+        let c1 = ((rect.x1.max(0.0) / self.cell_w) as usize).min(self.columns - 1);
+        let r1 = ((rect.y1.max(0.0) / self.cell_h) as usize).min(self.rows - 1);
         Some((c0, r0, c1, r1))
     }
 
-    /// Reserva el rectángulo si está libre. `force` lo reserva siempre (foco).
-    pub fn place(&mut self, rect: Rect, force: bool) -> bool {
+    /// `true` si `rect` no pisa ningún rectángulo reservado (bordes que se tocan no cuentan).
+    pub fn is_free(&self, rect: Rect) -> bool {
         let Some((c0, r0, c1, r1)) = self.span(rect) else {
-            return force;
+            return true;
         };
-        if !force {
-            for row in r0..=r1 {
-                for column in c0..=c1 {
-                    if self.used[row * self.columns + column] {
+        for row in r0..=r1 {
+            for column in c0..=c1 {
+                for index in &self.cells[row * self.columns + column] {
+                    if overlaps(self.rects[*index as usize], rect) {
                         return false;
                     }
                 }
             }
         }
-        for row in r0..=r1 {
-            for column in c0..=c1 {
-                self.used[row * self.columns + column] = true;
-            }
-        }
         true
     }
+
+    /// `true` si `rect` cabe entero dentro del lienzo, con un pequeño margen.
+    pub fn inside(&self, rect: Rect) -> bool {
+        rect.x0 >= EDGE
+            && rect.y0 >= EDGE
+            && rect.x1 <= self.width - EDGE
+            && rect.y1 <= self.height - EDGE
+    }
+
+    /// Desplaza `rect` lo justo para que quede dentro del lienzo (nunca se recorta en el borde).
+    pub fn clamp(&self, rect: Rect) -> Rect {
+        let dx = if rect.x0 < EDGE {
+            EDGE - rect.x0
+        } else if rect.x1 > self.width - EDGE {
+            (self.width - EDGE - rect.x1).max(EDGE - rect.x0)
+        } else {
+            0.0
+        };
+        let dy = if rect.y0 < EDGE {
+            EDGE - rect.y0
+        } else if rect.y1 > self.height - EDGE {
+            (self.height - EDGE - rect.y1).max(EDGE - rect.y0)
+        } else {
+            0.0
+        };
+        Rect {
+            x0: rect.x0 + dx,
+            y0: rect.y0 + dy,
+            x1: rect.x1 + dx,
+            y1: rect.y1 + dy,
+        }
+    }
+
+    /// Reserva `rect` sin comprobar nada (obstáculos: retícula, astros del foco).
+    pub fn reserve(&mut self, rect: Rect) {
+        let Some((c0, r0, c1, r1)) = self.span(rect) else {
+            return;
+        };
+        let index = self.rects.len() as u32;
+        self.rects.push(rect);
+        for row in r0..=r1 {
+            for column in c0..=c1 {
+                self.cells[row * self.columns + column].push(index);
+            }
+        }
+    }
+
+    /// Reserva el rectángulo si está libre. `force` lo reserva siempre.
+    pub fn place(&mut self, rect: Rect, force: bool) -> bool {
+        if self.span(rect).is_none() {
+            // Fuera del lienzo: no se pinta salvo que sea forzado (y entonces no reserva nada).
+            return force;
+        }
+        if force || self.is_free(rect) {
+            self.reserve(rect);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Coloca un rótulo de `w`×`h` junto a un astro: prueba derecha, izquierda, arriba y
+    /// abajo enteros dentro del lienzo; luego esas mismas posiciones metidas en el lienzo; y
+    /// solo si nada cabe y `force`, la primera metida en el lienzo aunque pise otra. Devuelve
+    /// el rectángulo reservado o `None` si el rótulo debe ocultarse.
+    pub fn place_label(
+        &mut self,
+        anchor: (f64, f64),
+        gap: f64,
+        w: f64,
+        h: f64,
+        force: bool,
+    ) -> Option<Rect> {
+        let candidates = Side::ALL.map(|side| label_rect(anchor, gap, w, h, side));
+        let chosen = candidates
+            .iter()
+            .copied()
+            .find(|rect| self.inside(*rect) && self.is_free(*rect))
+            .or_else(|| {
+                candidates
+                    .iter()
+                    .map(|rect| self.clamp(*rect))
+                    .find(|rect| self.is_free(*rect))
+            })
+            .or_else(|| force.then(|| self.clamp(candidates[0])))?;
+        self.reserve(chosen);
+        Some(chosen)
+    }
+}
+
+/// Coloca la etiqueta de cardinalidad (`half_w`×`half_h` de semitamaño) sobre el tramo
+/// `start → end`: prueba el punto `t` y luego se desliza a lo largo de la línea; nunca sale
+/// del lienzo ni pisa otro rótulo. `None` si no cabe en ningún punto (se omite).
+pub fn place_on_segment(
+    grid: &mut LabelGrid,
+    start: (f64, f64),
+    end: (f64, f64),
+    t: f64,
+    half_w: f64,
+    half_h: f64,
+) -> Option<Rect> {
+    const SLIDES: [f64; 7] = [0.0, -0.12, 0.12, -0.24, 0.24, -0.34, 0.34];
+    SLIDES.iter().find_map(|slide| {
+        let at = (t + slide).clamp(0.15, 0.85);
+        let point = (
+            start.0 + (end.0 - start.0) * at,
+            start.1 + (end.1 - start.1) * at,
+        );
+        let rect = Rect::around(point.0, point.1, half_w, half_h);
+        (grid.inside(rect) && grid.is_free(rect.expand(2.0, 2.0))).then(|| {
+            grid.reserve(rect);
+            rect
+        })
+    })
+}
+
+/// Solape estricto: dos rótulos que solo se tocan no chocan.
+fn overlaps(a: Rect, b: Rect) -> bool {
+    a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
 }
 
 /// Ancho estimado de un rótulo en la sans de UI a peso 600 (sin medir en el DOM).
 pub fn label_width(name: &str, font_px: f64) -> f64 {
     name.chars().count() as f64 * font_px * 0.56
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_collide_exactly_not_by_coarse_cells() {
+        let mut grid = LabelGrid::new(400.0, 200.0);
+        assert!(grid.place(
+            Rect {
+                x0: 10.0,
+                y0: 10.0,
+                x1: 60.0,
+                y1: 22.0
+            },
+            false
+        ));
+        // Mismo renglón, justo a continuación: antes la celda gruesa lo ocultaba.
+        assert!(grid.place(
+            Rect {
+                x0: 61.0,
+                y0: 10.0,
+                x1: 90.0,
+                y1: 22.0
+            },
+            false
+        ));
+        assert!(!grid.place(
+            Rect {
+                x0: 50.0,
+                y0: 15.0,
+                x1: 70.0,
+                y1: 27.0
+            },
+            false
+        ));
+        assert!(grid.is_free(Rect {
+            x0: 10.0,
+            y0: 23.0,
+            x1: 60.0,
+            y1: 35.0
+        }));
+    }
+
+    #[test]
+    fn a_label_tries_right_left_above_and_below_before_hiding() {
+        let mut grid = LabelGrid::new(400.0, 300.0);
+        let star = (200.0, 150.0);
+        let right = grid
+            .place_label(star, 10.0, 80.0, 14.0, false)
+            .expect("derecha");
+        assert_eq!(right, label_rect(star, 10.0, 80.0, 14.0, Side::Right));
+        let left = grid
+            .place_label(star, 10.0, 80.0, 14.0, false)
+            .expect("izquierda");
+        assert_eq!(left, label_rect(star, 10.0, 80.0, 14.0, Side::Left));
+        let above = grid
+            .place_label(star, 10.0, 80.0, 14.0, false)
+            .expect("arriba");
+        assert_eq!(above, label_rect(star, 10.0, 80.0, 14.0, Side::Above));
+        let below = grid
+            .place_label(star, 10.0, 80.0, 14.0, false)
+            .expect("abajo");
+        assert_eq!(below, label_rect(star, 10.0, 80.0, 14.0, Side::Below));
+        // Sin sitio: se oculta salvo que sea del foco, que se pinta igualmente.
+        assert_eq!(grid.place_label(star, 10.0, 80.0, 14.0, false), None);
+        assert!(grid.place_label(star, 10.0, 80.0, 14.0, true).is_some());
+    }
+
+    #[test]
+    fn labels_at_the_edge_move_inside_the_viewport_instead_of_clipping() {
+        let mut grid = LabelGrid::new(400.0, 300.0);
+        // Astro pegado al borde derecho: el rótulo pasa a la izquierda, entero.
+        let rect = grid
+            .place_label((390.0, 100.0), 6.0, 120.0, 14.0, false)
+            .expect("cabe a la izquierda");
+        assert!(grid.inside(rect), "{rect:?}");
+        assert!(rect.x1 <= 390.0);
+        // Rótulo más ancho que cualquier lado: se desplaza dentro, nunca se corta.
+        let mut grid = LabelGrid::new(200.0, 100.0);
+        let rect = grid
+            .place_label((100.0, 50.0), 6.0, 150.0, 14.0, true)
+            .expect("forzado");
+        assert!(rect.x0 >= 0.0 && rect.x1 <= 200.0, "{rect:?}");
+        assert!(rect.y0 >= 0.0 && rect.y1 <= 100.0, "{rect:?}");
+    }
+
+    #[test]
+    fn cardinality_slides_along_its_line_instead_of_covering_a_name() {
+        let mut grid = LabelGrid::new(400.0, 300.0);
+        let (start, end) = ((40.0, 100.0), (360.0, 100.0));
+        // Un nombre ocupa el centro del tramo: la etiqueta se desliza, no se pone encima.
+        let name = Rect::around(200.0, 100.0, 40.0, 8.0);
+        grid.reserve(name);
+        let rect = place_on_segment(&mut grid, start, end, 0.5, 17.0, 9.0).expect("se desliza");
+        assert!(!rect.intersects(name), "{rect:?}");
+        assert!(
+            (rect.center().1 - 100.0).abs() < 1e-9,
+            "sigue sobre la línea"
+        );
+        // Tramo totalmente ocupado: se omite.
+        grid.reserve(Rect {
+            x0: 0.0,
+            y0: 80.0,
+            x1: 400.0,
+            y1: 120.0,
+        });
+        assert_eq!(
+            place_on_segment(&mut grid, start, end, 0.5, 17.0, 9.0),
+            None
+        );
+    }
+
+    #[test]
+    fn obstacles_push_labels_to_another_side() {
+        let mut grid = LabelGrid::new(400.0, 300.0);
+        let star = (200.0, 150.0);
+        grid.reserve(label_rect(star, 6.0, 80.0, 14.0, Side::Right));
+        let rect = grid
+            .place_label(star, 6.0, 80.0, 14.0, false)
+            .expect("otro lado");
+        assert_eq!(rect, label_rect(star, 6.0, 80.0, 14.0, Side::Left));
+    }
 }

@@ -51,8 +51,19 @@
   min-width: 0;
 }
 
+/* Las acciones nunca se recortan: primero cede el estado, luego los textos pasan a solo
+   icono (con aria-label) en las consultas de contenedor de abajo. */
 .er-header__group--end {
+  flex-wrap: nowrap;
   margin-left: auto;
+}
+
+.er-header__group--end > .button {
+  flex: none;
+}
+
+.er-query-reopen {
+  border-color: var(--brand-400);
 }
 
 .er-back {
@@ -752,6 +763,25 @@
 @media (prefers-reduced-motion: reduce) {
   .er-loader::before {
     animation-duration: 2400ms;
+  }
+}
+
+/* Cabecera: el estado («Actualizado hace…») cede antes que ninguna acción. */
+@container (max-width: 1180px) {
+  .er-status {
+    display: none;
+  }
+}
+
+/* Después, las acciones pasan a solo icono antes de que nada se recorte. */
+@container (max-width: 1040px) {
+  .er-header__group--end .er-action__label {
+    display: none;
+  }
+
+  .er-header__group--end > .button {
+    min-width: 32px;
+    padding-inline: 8px;
   }
 }
 

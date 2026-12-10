@@ -108,7 +108,8 @@
   opacity: 1;
 }
 
-/* Acciones de una fila de conexión: visibles al pasar el ratón o al enfocar. */
+/* Acciones de una fila de conexión: solo al pasar el ratón, al enfocar o en la fila activa.
+   Van superpuestas (no reservan ancho), con un fundido a la izquierda sobre el nombre. */
 .tree-row__actions {
   position: absolute;
   top: 1px;
@@ -117,9 +118,9 @@
   display: flex;
   align-items: center;
   gap: 1px;
-  padding: 0 2px;
+  padding: 0 2px 0 14px;
   border-radius: var(--radius-8);
-  background: var(--bg-3);
+  background: linear-gradient(to right, transparent, var(--bg-3) 12px);
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--motion-quick);
@@ -127,6 +128,7 @@
 
 .tree-row:hover .tree-row__actions,
 .tree-row:focus-within .tree-row__actions,
+.tree-row--selected .tree-row__actions,
 .tree-row__actions.is-active {
   opacity: 1;
   pointer-events: auto;
@@ -169,9 +171,14 @@
   color: var(--danger);
 }
 
-/* Sin hover (táctil), las acciones quedan siempre disponibles. */
+/* Sin hover (táctil), las acciones quedan siempre disponibles y ocupan su sitio en la fila:
+   el nombre se acorta con «…» en lugar de quedar tapado. */
 @media (hover: none) {
   .tree-row__actions {
+    position: static;
+    flex: none;
+    padding-left: 2px;
+    background: transparent;
     opacity: 1;
     pointer-events: auto;
   }
