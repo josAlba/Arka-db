@@ -16,6 +16,8 @@
 //!   el mapa lo reutilice dentro del TTL; un refresco explícito sigue yendo al motor.
 //! - El TTL es corto (15 s) y acota cualquier otro cambio que no se pueda invalidar de forma
 //!   fiable. No se cachean errores.
+//! - Las entradas caducadas se purgan al recorrer (`snapshots`) y al insertar (#52): una conexión
+//!   borrada o con destino editado no retiene su catálogo en memoria.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -70,8 +72,32 @@ impl MapCatalogCache {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    #[cfg(test)]
+    fn cached_entries(&self) -> usize {
+        self.lock().len()
+    }
+
     fn is_fresh(&self, entry: &CacheEntry, now: Instant) -> bool {
         now.duration_since(entry.stored_at) < self.ttl
+    }
+
+    /// Quita las entradas caducadas (#52): conexiones borradas o con destino editado no deben
+    /// retener su `CatalogSnapshot` hasta reiniciar.
+    fn purge_expired(&self, entries: &mut HashMap<String, CacheEntry>, now: Instant) {
+        entries.retain(|_, entry| self.is_fresh(entry, now));
+    }
+
+    /// Guarda un snapshot correcto y aprovecha para purgar lo caducado.
+    fn store(&self, profile: &ConnectionProfile, snapshot: &CatalogSnapshot, stored_at: Instant) {
+        let mut entries = self.lock();
+        self.purge_expired(&mut entries, stored_at);
+        entries.insert(
+            cache_key(profile),
+            CacheEntry {
+                snapshot: snapshot.clone(),
+                stored_at,
+            },
+        );
     }
 }
 
@@ -86,13 +112,7 @@ impl CatalogReader for MapCatalogCache {
         // lugar de descartarse, para que el mapa no vuelva a introspeccionar y agote el timeout.
         let result = self.inner.snapshot(profile, secrets).await;
         if let Ok(snapshot) = &result {
-            self.lock().insert(
-                cache_key(profile),
-                CacheEntry {
-                    snapshot: snapshot.clone(),
-                    stored_at: Instant::now(),
-                },
-            );
+            self.store(profile, snapshot, Instant::now());
         }
         result
     }
@@ -107,7 +127,8 @@ impl CatalogReader for MapCatalogCache {
         let mut misses: Vec<(usize, ConnectionProfile, ConnectionSecrets)> = Vec::new();
 
         {
-            let entries = self.lock();
+            let mut entries = self.lock();
+            self.purge_expired(&mut entries, now);
             for (index, (profile, secrets)) in requests.iter().enumerate() {
                 let key = cache_key(profile);
                 match entries.get(&key) {
@@ -132,13 +153,7 @@ impl CatalogReader for MapCatalogCache {
 
         for ((index, profile, _), outcome) in misses.into_iter().zip(outcomes) {
             if let Ok(snapshot) = &outcome {
-                self.lock().insert(
-                    cache_key(&profile),
-                    CacheEntry {
-                        snapshot: snapshot.clone(),
-                        stored_at,
-                    },
-                );
+                self.store(&profile, snapshot, stored_at);
             }
             results[index] = Some(outcome);
         }
@@ -331,5 +346,32 @@ mod tests {
         pollster::block_on(cache.snapshots(&request));
 
         assert_eq!(reader.calls(), 2, "pasado el TTL se reintrospecta");
+    }
+
+    /// #52 · Una conexión borrada o con destino editado no deja su catálogo en memoria: al
+    /// recorrer o insertar, las entradas caducadas se purgan.
+    #[test]
+    fn f_03_7_map_cache_purges_expired_entries_of_other_connections() {
+        let reader = Arc::new(CountingReader::new());
+        let cache = MapCatalogCache::with_ttl(reader.clone(), Duration::from_millis(5));
+        let deleted = profile("Borrada", "/tmp/old.db");
+        let alive = profile("Tienda", "/tmp/shop.db");
+
+        pollster::block_on(cache.snapshots(&requests(&[deleted, alive.clone()])));
+        assert_eq!(cache.cached_entries(), 2);
+        std::thread::sleep(Duration::from_millis(20));
+
+        pollster::block_on(cache.snapshots(&requests(std::slice::from_ref(&alive))));
+        assert_eq!(cache.cached_entries(), 1, "la conexión borrada se purga");
+
+        std::thread::sleep(Duration::from_millis(20));
+        let moved = profile("Tienda", "/tmp/moved.db");
+        pollster::block_on(cache.snapshot(&moved, &ConnectionSecrets::default()))
+            .expect("leer catálogo");
+        assert_eq!(
+            cache.cached_entries(),
+            1,
+            "el destino antiguo caducado se purga al insertar"
+        );
     }
 }
