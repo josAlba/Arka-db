@@ -20,33 +20,42 @@ Una app de escritorio local, escrita en Rust.
 
 <br />
 
-<img src="docs/screenshots/server-map.png" alt="Pantalla de inicio con una tarjeta animada por servidor y sus bases de datos" />
+<img src="docs/screenshots/server-map.png" alt="Pantalla de inicio como carta celeste: cada servidor es una constelación con sus bases de datos" />
 
 </div>
 
 > [!NOTE]
-> Arka DB está **en desarrollo**. La versión 0.7.0 incluye mapa, ERD, editor SQL con streaming, edición de datos,
-> DDL/diff/migraciones, salud/optimizador, dumps, Redis, historial, IA inline, ajustes con tema claro, paleta de
-> comandos, onboarding de primera ejecución, logos oficiales, columna izquierda ocultable y consulta acoplable a la
-> derecha/arriba o en ventana. La i18n cubre el chrome principal; algunos formularios profundos siguen en español.
-> Los instaladores de la [página de releases](https://github.com/josAlba/Arka-db/releases) no están firmados.
+> Arka DB está **en desarrollo**. La versión 0.7.0 estrena el rediseño **«Atlas estelar»**: inicio como carta
+> celeste, ERD en canvas, panel SQL acoplable al lado, maximizado al centro o en ventana, tema oscuro «carta nocturna»
+> y claro «carta diurna». Incluye además editor SQL con streaming, edición de datos, DDL/diff/migraciones,
+> salud/optimizador, dumps, Redis, historial, IA inline, paleta de comandos, onboarding de primera ejecución e i18n
+> ES/EN; algunos formularios profundos siguen en español. Los instaladores de la
+> [página de releases](https://github.com/josAlba/Arka-db/releases) no están firmados.
 >
-> Las capturas son de la interfaz real con datos de ejemplo.
+> Las capturas son de la interfaz real en modo demo (`trunk serve --features demo`), con datos de ejemplo.
 
 ## Características
 
 ### Todo de un vistazo
 
-La pantalla de inicio muestra cada servidor con su estado, latencia, logo oficial del motor y bases de datos, sin
-líneas entre ellos. A partir de cinco conexiones las tarjetas se compactan para que sigan cabiendo. La **columna
-izquierda** se oculta y muestra con un botón o `Ctrl/⌘ B` sin perder selección, scroll ni nodos expandidos.
+La pantalla de inicio es una **carta celeste**: cada servidor es una constelación con su estado, latencia, entorno,
+logo oficial del motor y sus bases de datos como astros, sin líneas entre servidores. El tamaño de cada astro indica
+cuántos objetos tiene; las conexiones caídas quedan en niebla con un botón para reintentar. Pulsa una base para abrir
+su ERD; con el teclado, las flechas mueven entre astros, `Tab` salta de servidor e `Intro` entra.
 
-<img src="docs/screenshots/server-map-many.png" alt="Pantalla de inicio con diez conexiones en tarjetas compactas" />
+La **columna izquierda** agrupa las conexiones por entorno, con favoritos y acciones por fila (editar, duplicar,
+copias, borrar con confirmación). Se oculta y muestra con un botón o `Ctrl/⌘ B` sin perder selección, scroll ni
+nodos expandidos. El tema claro «carta diurna» se elige en Configuración:
+
+<img src="docs/screenshots/server-map-light.png" alt="Pantalla de inicio con el tema claro «carta diurna»" />
 
 ### Esquema como grafo
 
-Pulsa una base y entra en ella: tablas y relaciones con cardinalidad `1:1`, `1:N` y `N:M`. La tabla elegida se pinta
-en naranja intenso, sus relacionadas en naranja suave y el resto en gris. La columna izquierda la despliega a la vez.
+Pulsa una base y entra en ella: tablas y relaciones con cardinalidad `1:1`, `1:N` y `N:M` siempre sobre su arista. La
+tabla elegida se marca con una retícula naranja intensa, sus relacionadas en naranja suave y el resto en gris. La
+columna de tablas indica la cardinalidad de cada relacionada y el árbol de la izquierda se despliega a la vez. El
+grafo se dibuja en canvas para miles de tablas, con disposición en carta, rejilla o radial, modo «aislar» y
+exportación.
 
 <img src="docs/screenshots/schema-graph.png" alt="Grafo de tablas con la tabla orders seleccionada y sus relaciones resaltadas" />
 
@@ -57,7 +66,7 @@ puedes cancelar una consulta larga y la conexión sigue usable. El editor resalt
 catálogo, ejecuta solo la selección, muestra una línea de tiempo por fases y colorea cada sentencia hasta saber cuál
 falló. Las sentencias destructivas piden confirmación firmada.
 
-<img src="docs/screenshots/query.png" alt="Editor SQL con resultados, línea de tiempo y estado por sentencia" />
+<img src="docs/screenshots/query.png" alt="Panel SQL maximizado al centro con la consulta arriba y 200 filas de resultados debajo" />
 
 ### Primera ejecución
 
@@ -70,9 +79,10 @@ mostrarlo.
 
 ### Ubicación de la consulta
 
-La consulta puede acoplarse a la **derecha** (por defecto), **arriba** o abrirse en una **ventana independiente**
-desde los iconos de su cabecera. Cambiar de sitio conserva SQL, resultados, selección y línea de tiempo; la ventana
-usa el mismo bus CQRS y se enfoca si ya está abierta.
+El panel SQL puede acoplarse a la **derecha** (por defecto), **arriba**, **maximizarse al centro** con los resultados
+debajo o abrirse en una **ventana independiente** desde los iconos de su cabecera. Cambiar de sitio conserva SQL,
+resultados, selección y línea de tiempo; la ventana usa el mismo bus CQRS y se enfoca si ya está abierta. Las columnas
+izquierda y derecha se redimensionan y recuerdan su ancho.
 
 ### Salud, consultas y optimización
 
@@ -112,11 +122,12 @@ la paleta de comandos con acciones reales y búsqueda difusa.
 
 ### Conexiones en cuatro pasos
 
-Motor, datos de conexión, aspecto y prueba. Catálogo de 25 motores (6 disponibles/beta), TLS, túnel SSH, contraseña en
-el llavero, color/icono, entornos `development`/`test`/`staging`/`production` con etiqueta personalizada y modo solo
-lectura configurable.
+Motor, datos de conexión, aspecto y prueba. Catálogo de 25 motores (6 disponibles/beta) con las capacidades de cada
+uno, TLS, túnel SSH (agente, clave o contraseña), contraseñas en el llavero, color/icono, entornos
+`development`/`test`/`staging`/`production` con etiqueta personalizada y modo solo lectura configurable. Al editar
+una conexión, los secretos que no reescribes se conservan.
 
-<img src="docs/screenshots/new-connection.png" alt="Asistente de nueva conexión en el paso de elegir motor" />
+<img src="docs/screenshots/new-connection.png" alt="Asistente de nueva conexión en el paso de elegir motor, con PostgreSQL seleccionado y sus capacidades" />
 
 ### Siempre a mano
 
@@ -248,7 +259,7 @@ flowchart LR
 |---|---|
 | Fundaciones: workspace, contrato IPC, bus CQRS y CI | ✅ |
 | Mapa de inicio y árbol de conexiones | ✅ Logos oficiales, grupos, favoritos, entornos, solo lectura y columna ocultable |
-| Grafo de tablas | 🟡 Núcleo y render; faltan filtros, layouts y virtualización |
+| Grafo de tablas | ✅ Canvas para miles de tablas, carta/rejilla/radial, aislar, teclado y exportación |
 | Conexiones | ✅ Crear, editar, duplicar, borrar, grupos, favoritos y desbloqueo |
 | Asistente IA | 🟡 OpenRouter + IA inline con diff; faltan streaming y otros proveedores |
 | Editor SQL y resultados | ✅ Resaltado, autocompletado, selección, timeline, estados, grid y exportación |
@@ -259,8 +270,8 @@ flowchart LR
 | Catálogo de motores | 🟡 25 motores; 6 con adaptador |
 | Edición de datos | ✅ Grid, edición por PK y borrado; faltan INSERT/duplicar |
 | DDL, diff y migraciones | ✅ DDL, comparación, plan y apply con token; faltan índices/rutinas |
-| Ajustes, paleta e i18n | 🟡 Tema/densidad/idioma/paleta/onboarding; i18n profundo parcial |
-| Ubicación de consulta y ventana | ✅ Derecha, arriba o ventana independiente |
+| Ajustes, paleta e i18n | 🟡 Tema oscuro/claro, densidad, idioma, paleta y onboarding; i18n profundo parcial |
+| Ubicación de consulta y ventana | ✅ Derecha, arriba, centro maximizado o ventana independiente |
 
 El plan por versiones está en el [roadmap](docs/sdd/10-roadmap.md).
 
@@ -292,14 +303,14 @@ cd ui && cargo fmt --check && cargo clippy --target wasm32-unknown-unknown -- -D
 
 ## English
 
-**Arka DB** is a local, visual database manager written in Rust. The home screen shows every server and its
-databases; opening one reveals an ER graph of its tables. It connects to PostgreSQL, MySQL, MariaDB, SQLite, Redis
+**Arka DB** is a local, visual database manager written in Rust. The home screen is a star chart that shows every
+server and its databases; opening one reveals a canvas ER graph of its tables. It connects to PostgreSQL, MySQL, MariaDB, SQLite, Redis
 and InfluxDB (beta, bucket catalog only: no queries yet), with TLS and SSH tunnels. It has a SQL editor with dialect highlighting, autocomplete, selection
 execution, streaming results, cancellation, per-statement status and a phase timeline; health/query inspection;
 rule-based optimization; dumps/restore; Redis keyspace and console; history/audit; and an opt-in AI assistant that can
 rewrite SQL with a diff. It also has data editing, DDL/schema diff/migrations, settings with light theme, a command
-palette, a first-run onboarding wizard, official engine logos, a collapsible sidebar, and a query panel that can dock
-right/top or open in its own window; installers are unsigned.
+palette, a first-run onboarding wizard, official engine logos, a collapsible sidebar, dark and light themes, and a
+query panel that can dock right/top, maximize to the centre or open in its own window; installers are unsigned.
 
 ## Licencia
 
