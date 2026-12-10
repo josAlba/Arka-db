@@ -25,7 +25,7 @@ Una app de escritorio local, escrita en Rust.
 </div>
 
 > [!NOTE]
-> Arka DB está **en desarrollo**. La versión 0.6.0 incluye mapa, ERD, editor SQL con streaming, edición de datos,
+> Arka DB está **en desarrollo**. La versión 0.7.0 incluye mapa, ERD, editor SQL con streaming, edición de datos,
 > DDL/diff/migraciones, salud/optimizador, dumps, Redis, historial, IA inline, ajustes con tema claro, paleta de
 > comandos, onboarding de primera ejecución, logos oficiales, columna izquierda ocultable y consulta acoplable a la
 > derecha/arriba o en ventana. La i18n cubre el chrome principal; algunos formularios profundos siguen en español.

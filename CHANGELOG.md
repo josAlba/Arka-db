@@ -6,7 +6,47 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
 > **En desarrollo.** `v0.1.0` se etiquetó pero no llegó a publicarse. El changelog registra la documentación, las
 > decisiones y el código que ya compila y pasa CI.
 
-## [0.6.0] - 2026-12-09
+## [0.7.0] - 2026-12-10
+
+Rediseño total **«Atlas estelar»** e implementación de las issues #41–#77. Incluye también el contenido de 0.6.0,
+que no llegó a publicarse.
+
+### Added
+- Inicio como carta celeste con todas las bases (sin aristas); pulsar una base abre su ERD. Animación «amanecer»
+  una vez por sesión, respetando reduced motion.
+- ERD en canvas para 2k/10k tablas, con navegación por teclado, retícula naranja en la seleccionada, relacionadas en
+  ámbar, resto en gris y chips `1:1`/`1:N`/`N:M` siempre sobre su arista (#72, #75).
+- Panel SQL acoplable, maximizado al centro con resultados debajo o en ventana; columnas izquierda y derecha
+  redimensionables y persistidas.
+- i18n completa ES/EN de ERD, mapa, editor, timeline y app (#73); foco y teclado en el árbol (#76).
+- Concurrencia optimista al editar datos (#67), «Guardar consulta actual» (#70), paginación de colecciones Redis (#62).
+- `DESIGN.md` con el sistema visual y modo `demo` de la UI (`trunk serve --features demo`).
+
+### Changed
+- Tokens de color, tipografía (Hanken Grotesk + JetBrains Mono, sin serif ni itálica) y movimiento; tema oscuro
+  «carta nocturna» y claro «carta diurna» (#74). Hojas CSS divididas en `ui/styles/`.
+- Salud como lectura operativa, iconos SVG de trazo, wizard y ajustes rediseñados.
+- InfluxDB queda como catálogo Beta sin consultas, datos, DDL ni comparación (#77).
+- Introspección PostgreSQL sin N+1 y cancelable (#64); WAL y `busy_timeout` en SQLite (#43).
+
+### Fixed
+- Pánico con `delete_rule` NULL en PostgreSQL (#47), tipos reales en resultados (#57), códigos de error SQLite (#56).
+- Streaming correlacionado (#50), sin auto-ejecución (#51), viewport del grid al cambiar layout (#54), editor y
+  resultados conservados al volver al mapa (#55), Esc ya no abandona la base al cerrar un diálogo (#65).
+- Rollback con Ctx cancelado y tras fallo de COMMIT (#66), sesión SQLite tras restore (#69), caché del mapa (#52),
+  guardado transaccional de perfiles (#53), hosts heredados inválidos ya no rompen la lista (#59).
+
+### Security
+- El riesgo destructivo de `apply_migration` se calcula en el servidor (#41); redacción unificada de secretos (#45);
+  límite de filas y timeout de sentencia (#46); detección de escritura SQL y EXPLAIN ANALYZE (#48); SQL fuera de la URL
+  (#49); restauración de secretos si el borrado falla (#58); validación de host (#59); allowlist Redis en solo lectura
+  y confirmación tipada (#60, #61); timeout MySQL (#63); auditoría con retención (#68); backups endurecidos (#71).
+
+### Known limitations
+- E2E dependientes de Tauri, tests contra bases reales, 60 fps con 10k tablas y auditoría axe no verificados en CI.
+- A zoom muy bajo el ERD oculta nombres de relacionadas que no caben sin cruzar líneas (visibles al pasar el ratón).
+
+## [0.6.0] - 2026-12-09 (no publicada)
 
 ### Added
 - Onboarding de primera ejecución en pasos (perfil, apariencia, IA opcional con Saltar, primera conexión) que solo se
