@@ -13,6 +13,8 @@ use crate::shared::{AppResult, DomainError};
 pub struct FakeRepository {
     pub profiles: Mutex<Vec<ConnectionProfile>>,
     pub reject_save: bool,
+    /// Simula un almacén local que falla al borrar el perfil.
+    pub reject_delete: bool,
 }
 
 impl ConnectionReader for FakeRepository {
@@ -44,6 +46,12 @@ impl ConnectionWriter for FakeRepository {
     }
 
     fn delete(&self, id: &ConnectionId) -> AppResult<()> {
+        if self.reject_delete {
+            return Err(DomainError::new(
+                "connections.storage-error",
+                "El almacén local rechazó el borrado",
+            ));
+        }
         self.profiles
             .lock()
             .expect("lock")
@@ -77,6 +85,8 @@ pub struct FakeSecrets {
     pub entries: Mutex<HashMap<(String, SecretKind), String>>,
     /// Simula un llavero que rechaza borrar.
     pub reject_delete: bool,
+    /// Simula un llavero que rechaza borrar solo este tipo de secreto (fallo a medias).
+    pub reject_delete_of: Option<SecretKind>,
 }
 
 impl SecretReader for FakeSecrets {
@@ -102,7 +112,7 @@ impl SecretWriter for FakeSecrets {
     }
 
     fn delete(&self, id: &ConnectionId, kind: SecretKind) -> AppResult<()> {
-        if self.reject_delete {
+        if self.reject_delete || self.reject_delete_of == Some(kind) {
             return Err(DomainError::new(
                 "connections.secret-store-error",
                 "El llavero rechazó el borrado",
