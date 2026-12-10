@@ -33,7 +33,7 @@ impl ReadSchemaGraphHandler {
 
 #[async_trait::async_trait]
 impl Handler<ReadSchemaGraph> for ReadSchemaGraphHandler {
-    async fn handle(&self, message: ReadSchemaGraph, _ctx: &Ctx) -> AppResult<SchemaGraphDto> {
+    async fn handle(&self, message: ReadSchemaGraph, ctx: &Ctx) -> AppResult<SchemaGraphDto> {
         let connection = ConnectionId::new(message.connection)?;
         let profile = self.connections.find(&connection)?.ok_or_else(|| {
             DomainError::new(
@@ -44,7 +44,7 @@ impl Handler<ReadSchemaGraph> for ReadSchemaGraphHandler {
         })?;
 
         let secrets = self.secrets.resolve(&profile)?;
-        let snapshot = self.reader.snapshot(&profile, &secrets).await?;
+        let snapshot = self.reader.snapshot(&profile, &secrets, ctx).await?;
         let database = snapshot
             .databases()
             .iter()
@@ -97,6 +97,7 @@ mod tests {
             &self,
             profile: &ConnectionProfile,
             _secrets: &ConnectionSecrets,
+            _ctx: &Ctx,
         ) -> AppResult<CatalogSnapshot> {
             CatalogSnapshot::new(
                 profile.id().clone(),

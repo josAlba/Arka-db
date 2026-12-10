@@ -78,10 +78,10 @@ impl TestConnectionHandler {
 
 #[async_trait::async_trait]
 impl Handler<TestConnection> for TestConnectionHandler {
-    async fn handle(&self, message: TestConnection, _ctx: &Ctx) -> AppResult<ConnectionTestDto> {
+    async fn handle(&self, message: TestConnection, ctx: &Ctx) -> AppResult<ConnectionTestDto> {
         let (profile, secrets) = assemble(ConnectionId::new("prueba")?, message.0)?;
         let started = self.clock.now().as_unix_millis();
-        let snapshot = self.reader.snapshot(&profile, &secrets).await?;
+        let snapshot = self.reader.snapshot(&profile, &secrets, ctx).await?;
         let elapsed = self.clock.now().as_unix_millis().saturating_sub(started);
 
         Ok(ConnectionTestDto {
@@ -152,6 +152,7 @@ mod tests {
             &self,
             profile: &ConnectionProfile,
             secrets: &ConnectionSecrets,
+            _ctx: &Ctx,
         ) -> AppResult<CatalogSnapshot> {
             *self.0.lock().expect("lock") = Some(secrets.clone());
             CatalogSnapshot::new(

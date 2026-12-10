@@ -10,6 +10,7 @@ use arka_db_core::shared::{AppResult, Clock, Ctx, DomainError};
 use mysql_async::{prelude::Queryable, Conn, OptsBuilder, Pool, SslOpts};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
+use crate::catalog_router::ensure_catalog_active;
 use crate::connect_guard::{bounded_connect, CONNECT_TIMEOUT};
 
 pub struct MysqlCatalogReader {
@@ -28,6 +29,7 @@ impl CatalogReader for MysqlCatalogReader {
         &self,
         profile: &ConnectionProfile,
         secrets: &ConnectionSecrets,
+        ctx: &Ctx,
     ) -> AppResult<CatalogSnapshot> {
         let target = profile.location().server_target().ok_or_else(|| {
             DomainError::new(
@@ -35,11 +37,12 @@ impl CatalogReader for MysqlCatalogReader {
                 "La conexión MySQL/MariaDB no tiene destino de red",
             )
         })?;
-        let (pool, mut connection) = connect(
+        let (pool, mut connection) = connect_cancellable(
             target,
             profile.tls(),
             secrets,
             profile.read_only().is_locked(),
+            ctx,
         )
         .await?;
         let version: String = connection
@@ -65,6 +68,7 @@ impl CatalogReader for MysqlCatalogReader {
             .collect();
         let mut result = Vec::with_capacity(databases.len());
         for database in databases {
+            ensure_catalog_active(ctx)?;
             let tables: Vec<(String, String, Option<u64>)> = connection.exec(
                 "SELECT TABLE_NAME, TABLE_TYPE, CAST(DATA_LENGTH + INDEX_LENGTH AS UNSIGNED) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME",
                 (database.clone(),),
@@ -102,6 +106,7 @@ impl CatalogReader for MysqlCatalogReader {
             }
             let mut objects = Vec::with_capacity(tables.len());
             for (name, table_type, size_bytes) in tables {
+                ensure_catalog_active(ctx)?;
                 let columns = columns_by_table.remove(&name).unwrap_or_default();
                 let mut domain_columns = Vec::with_capacity(columns.len());
                 let mut primary_key = Vec::new();

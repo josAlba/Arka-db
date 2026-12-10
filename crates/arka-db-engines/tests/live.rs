@@ -89,7 +89,7 @@ fn runtime() -> tokio::runtime::Runtime {
 
 async fn check(label: &str, profile: ConnectionProfile, secret: &str) {
     let snapshot = router()
-        .snapshot(&profile, &password(secret))
+        .snapshot(&profile, &password(secret), &Ctx::new())
         .await
         .unwrap_or_else(|error| panic!("{label}: {error:?}"));
     let summary: Vec<String> = snapshot
@@ -104,7 +104,7 @@ async fn check(label: &str, profile: ConnectionProfile, secret: &str) {
     println!("{label} {} → {summary:?}", snapshot.server_version());
 
     let wrong = router()
-        .snapshot(&profile, &password("incorrecta"))
+        .snapshot(&profile, &password("incorrecta"), &Ctx::new())
         .await
         .expect_err("contraseña incorrecta");
     assert_eq!(
@@ -796,7 +796,7 @@ fn f_01_6_connects_through_an_ssh_tunnel_with_a_passphrase() {
 
     runtime().block_on(async {
         let snapshot = reader
-            .snapshot(&profile, &secrets)
+            .snapshot(&profile, &secrets, &Ctx::new())
             .await
             .expect("por túnel");
         println!("túnel SSH → MariaDB {}", snapshot.server_version());
@@ -806,7 +806,7 @@ fn f_01_6_connects_through_an_ssh_tunnel_with_a_passphrase() {
             ..secrets
         };
         let error = reader
-            .snapshot(&profile, &wrong)
+            .snapshot(&profile, &wrong, &Ctx::new())
             .await
             .expect_err("passphrase");
         assert_eq!(error.code(), "ssh.tunnel-failed");
@@ -1068,7 +1068,7 @@ async fn advisor_findings_for(
         .expect("crear fixture");
 
     let catalog = router()
-        .snapshot(profile, secret)
+        .snapshot(profile, secret, &Ctx::new())
         .await
         .expect("catálogo real");
     let target = catalog

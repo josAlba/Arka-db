@@ -2,15 +2,18 @@
 
 use crate::catalog::domain::CatalogSnapshot;
 use crate::connections::domain::{ConnectionProfile, ConnectionSecrets};
-use crate::shared::AppResult;
+use crate::shared::{AppResult, Ctx};
 
 /// Puerto de introspección. Cada motor implementa el suyo en `arka-db-engines`.
 #[async_trait::async_trait]
 pub trait CatalogReader: Send + Sync {
+    /// Introspecciona un servidor. Los adaptadores comprueban `ctx` entre tablas para que el
+    /// snapshot se pueda cancelar (F-02, #64).
     async fn snapshot(
         &self,
         profile: &ConnectionProfile,
         secrets: &ConnectionSecrets,
+        ctx: &Ctx,
     ) -> AppResult<CatalogSnapshot>;
 
     /// Introspecciona varios servidores y devuelve los resultados **en el mismo orden** que las
@@ -25,7 +28,7 @@ pub trait CatalogReader: Send + Sync {
     ) -> Vec<AppResult<CatalogSnapshot>> {
         let mut results = Vec::with_capacity(requests.len());
         for (profile, secrets) in requests {
-            results.push(self.snapshot(profile, secrets).await);
+            results.push(self.snapshot(profile, secrets, &Ctx::new()).await);
         }
         results
     }
@@ -49,6 +52,7 @@ mod tests {
             &self,
             profile: &ConnectionProfile,
             _secrets: &ConnectionSecrets,
+            _ctx: &Ctx,
         ) -> AppResult<CatalogSnapshot> {
             let database = Database::new(
                 profile.name().as_str(),

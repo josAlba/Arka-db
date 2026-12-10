@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use arka_db_core::catalog::application::CatalogReader;
 use arka_db_core::catalog::domain::CatalogSnapshot;
 use arka_db_core::connections::domain::{ConnectionProfile, ConnectionSecrets};
-use arka_db_core::shared::{AppResult, DomainError};
+use arka_db_core::shared::{AppResult, Ctx, DomainError};
 
 /// TTL por defecto del catálogo del mapa.
 pub const DEFAULT_MAP_CACHE_TTL: Duration = Duration::from_secs(15);
@@ -81,10 +81,11 @@ impl CatalogReader for MapCatalogCache {
         &self,
         profile: &ConnectionProfile,
         secrets: &ConnectionSecrets,
+        ctx: &Ctx,
     ) -> AppResult<CatalogSnapshot> {
         // Un catálogo recién leído también sirve al mapa: se guarda en la caché con su TTL en
         // lugar de descartarse, para que el mapa no vuelva a introspeccionar y agote el timeout.
-        let result = self.inner.snapshot(profile, secrets).await;
+        let result = self.inner.snapshot(profile, secrets, ctx).await;
         if let Ok(snapshot) = &result {
             self.lock().insert(
                 cache_key(profile),
@@ -208,6 +209,7 @@ mod tests {
             &self,
             profile: &ConnectionProfile,
             _secrets: &ConnectionSecrets,
+            _ctx: &Ctx,
         ) -> AppResult<CatalogSnapshot> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             if self.fail_next.swap(false, Ordering::SeqCst) {
@@ -287,7 +289,7 @@ mod tests {
             .for_each(|result| {
                 result.expect("snapshot");
             });
-        pollster::block_on(cache.snapshot(&profile, &ConnectionSecrets::default()))
+        pollster::block_on(cache.snapshot(&profile, &ConnectionSecrets::default(), &Ctx::new()))
             .expect("leer catálogo");
         pollster::block_on(cache.snapshots(&request))
             .into_iter()

@@ -10,8 +10,10 @@ use arka_db_core::catalog::{
 };
 use arka_db_core::connections::{ConnectionProfile, EngineKind};
 use arka_db_core::connections::{ConnectionSecrets, TlsMode};
-use arka_db_core::shared::{AppResult, Clock, DomainError};
+use arka_db_core::shared::{AppResult, Clock, Ctx, DomainError};
 use postgres_native_tls::MakeTlsConnector;
+
+use crate::catalog_router::ensure_catalog_active as ensure_active;
 use tokio_postgres::{config::SslMode, Client};
 
 pub struct PostgresCatalogReader {
@@ -30,9 +32,11 @@ impl CatalogReader for PostgresCatalogReader {
         &self,
         profile: &ConnectionProfile,
         secrets: &ConnectionSecrets,
+        ctx: &Ctx,
     ) -> AppResult<CatalogSnapshot> {
+        ensure_active(ctx)?;
         let client = connect(profile, secrets).await?;
-        read_snapshot(&client, profile, self.clock.as_ref()).await
+        read_snapshot(&client, profile, self.clock.as_ref(), ctx).await
     }
 }
 
@@ -103,17 +107,40 @@ pub(crate) async fn connect(
     Ok(client)
 }
 
+/// `(esquema, tabla, tipo, tamaño)`.
+type TableRow = (String, String, String, Option<i64>);
+
+/// `(esquema, tabla, columna, ordinal, tipo, admite nulos, es PK, valor por defecto)`.
+type PgColumnRow = (
+    String,
+    String,
+    String,
+    i32,
+    String,
+    String,
+    bool,
+    Option<String>,
+);
+
+/// `(esquema, tabla, restricción, columna, tabla referenciada, columna referenciada, ON DELETE)`.
+type PgKeyRow = (String, String, String, String, String, String, String);
+
+/// Introspección con un número constante de consultas (#64): versión, tablas, columnas y
+/// claves foráneas de todos los esquemas de usuario, en vez de dos consultas por tabla.
 async fn read_snapshot(
     client: &Client,
     profile: &ConnectionProfile,
     clock: &dyn Clock,
+    ctx: &Ctx,
 ) -> AppResult<CatalogSnapshot> {
+    ensure_active(ctx)?;
     let version = client
         .query_one("SELECT current_setting('server_version')", &[])
         .await
         .map_err(pg_error)?
         .get::<_, String>(0);
-    let rows = client
+    ensure_active(ctx)?;
+    let tables: Vec<TableRow> = client
         .query(
             "SELECT table_schema, table_name, table_type,
                     pg_total_relation_size(to_regclass(format('%I.%I', table_schema, table_name)))
@@ -123,76 +150,85 @@ async fn read_snapshot(
             &[],
         )
         .await
-        .map_err(pg_error)?;
-    let mut schemas: Vec<(String, Vec<Table>)> = Vec::new();
-    for row in rows {
-        let schema_name: String = row.get(0);
-        let table_name: String = row.get(1);
-        let kind = if row.get::<_, String>(2) == "VIEW" {
-            TableKind::View
-        } else {
-            TableKind::Table
-        };
-        let columns = client
-            .query(
-                "SELECT c.column_name, c.ordinal_position, c.data_type, c.is_nullable,
-                        EXISTS (
-                            SELECT 1
-                            FROM information_schema.table_constraints tc
-                            JOIN information_schema.key_column_usage k
-                              ON k.constraint_name = tc.constraint_name
-                             AND k.table_schema = tc.table_schema
-                             AND k.table_name = tc.table_name
-                            WHERE tc.constraint_type = 'PRIMARY KEY'
-                              AND tc.table_schema = c.table_schema
-                              AND tc.table_name = c.table_name
-                              AND k.column_name = c.column_name
-                        ),
-                        c.column_default
-                 FROM information_schema.columns c
-                 WHERE c.table_schema = $1 AND c.table_name = $2
-                 ORDER BY c.ordinal_position",
-                &[&schema_name, &table_name],
-            )
-            .await
-            .map_err(pg_error)?
-            .into_iter()
-            .map(|column| {
-                let nullable: String = column.get(3);
-                Column::new(
-                    column.get::<_, String>(0),
-                    column.get::<_, i32>(1) as u32,
-                    column.get::<_, String>(2),
-                    nullable == "YES",
-                    column.get(4),
-                    column.get(5),
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        if columns.is_empty() {
-            continue;
-        }
-        let primary_key = columns
-            .iter()
-            .filter(|column| column.is_primary_key())
-            .map(|column| column.name().to_owned())
-            .collect();
-        let foreign_keys = read_foreign_keys(client, &schema_name, &table_name).await?;
-        let size_bytes = row
-            .get::<_, Option<i64>>(3)
-            .and_then(|size| u64::try_from(size).ok());
-        let table = Table::new(table_name, kind, columns, primary_key, foreign_keys)?
-            .with_size_bytes(size_bytes);
-        if let Some((_, tables)) = schemas.iter_mut().find(|(name, _)| name == &schema_name) {
-            tables.push(table);
-        } else {
-            schemas.push((schema_name, vec![table]));
-        }
-    }
-    let schema_models = schemas
+        .map_err(pg_error)?
         .into_iter()
-        .map(|(name, tables)| Schema::new(name, tables))
-        .collect::<Result<Vec<_>, _>>()?;
+        .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
+        .collect();
+    ensure_active(ctx)?;
+    let columns: Vec<PgColumnRow> = client
+        .query(
+            "SELECT c.table_schema, c.table_name, c.column_name, c.ordinal_position::int4,
+                    c.data_type, c.is_nullable, (pk.column_name IS NOT NULL), c.column_default
+             FROM information_schema.columns c
+             LEFT JOIN (
+                 SELECT k.table_schema, k.table_name, k.column_name
+                 FROM information_schema.table_constraints tc
+                 JOIN information_schema.key_column_usage k
+                   ON k.constraint_name = tc.constraint_name
+                  AND k.table_schema = tc.table_schema
+                  AND k.table_name = tc.table_name
+                 WHERE tc.constraint_type = 'PRIMARY KEY'
+             ) pk
+               ON pk.table_schema = c.table_schema
+              AND pk.table_name = c.table_name
+              AND pk.column_name = c.column_name
+             WHERE c.table_schema NOT IN ('pg_catalog', 'information_schema')
+             ORDER BY c.table_schema, c.table_name, c.ordinal_position",
+            &[],
+        )
+        .await
+        .map_err(pg_error)?
+        .into_iter()
+        .map(|row| {
+            (
+                row.get(0),
+                row.get(1),
+                row.get(2),
+                row.get(3),
+                row.get(4),
+                row.get(5),
+                row.get(6),
+                row.get(7),
+            )
+        })
+        .collect();
+    ensure_active(ctx)?;
+    // Las columnas referenciadas se emparejan por `position_in_unique_constraint`: una clave
+    // compuesta no produce el producto cartesiano de sus columnas.
+    let keys: Vec<PgKeyRow> = client
+        .query(
+            "SELECT kcu.table_schema, kcu.table_name, kcu.constraint_name, kcu.column_name,
+                    rku.table_name, rku.column_name, rc.delete_rule
+             FROM information_schema.referential_constraints rc
+             JOIN information_schema.key_column_usage kcu
+               ON kcu.constraint_schema = rc.constraint_schema
+              AND kcu.constraint_name = rc.constraint_name
+             JOIN information_schema.key_column_usage rku
+               ON rku.constraint_schema = rc.unique_constraint_schema
+              AND rku.constraint_name = rc.unique_constraint_name
+              AND rku.ordinal_position = kcu.position_in_unique_constraint
+             WHERE kcu.table_schema NOT IN ('pg_catalog', 'information_schema')
+             ORDER BY kcu.table_schema, kcu.table_name, kcu.constraint_name,
+                      kcu.ordinal_position",
+            &[],
+        )
+        .await
+        .map_err(pg_error)?
+        .into_iter()
+        .map(|row| {
+            (
+                row.get(0),
+                row.get(1),
+                row.get(2),
+                row.get(3),
+                row.get(4),
+                row.get(5),
+                row.get(6),
+            )
+        })
+        .collect();
+
+    let schema_models = assemble_schemas(tables, columns, keys, ctx)?;
     let database_name = profile
         .location()
         .server_target()
@@ -209,57 +245,86 @@ async fn read_snapshot(
     )
 }
 
-async fn read_foreign_keys(
-    client: &Client,
-    schema: &str,
-    table: &str,
-) -> AppResult<Vec<ForeignKey>> {
-    let rows = client
-        .query(
-            "SELECT tc.constraint_name, kcu.column_name, ccu.table_name,
-                    ccu.column_name, rc.delete_rule, rc.update_rule, kcu.ordinal_position
-             FROM information_schema.table_constraints tc
-             JOIN information_schema.key_column_usage kcu
-               ON kcu.constraint_name = tc.constraint_name
-              AND kcu.table_schema = tc.table_schema
-              AND kcu.table_name = tc.table_name
-             JOIN information_schema.constraint_column_usage ccu
-               ON ccu.constraint_name = tc.constraint_name
-              AND ccu.constraint_schema = tc.table_schema
-             LEFT JOIN information_schema.referential_constraints rc
-               ON rc.constraint_name = tc.constraint_name
-              AND rc.constraint_schema = tc.table_schema
-             WHERE tc.constraint_type = 'FOREIGN KEY'
-               AND tc.table_schema = $1 AND tc.table_name = $2
-             ORDER BY tc.constraint_name, kcu.ordinal_position",
-            &[&schema, &table],
-        )
-        .await
-        .map_err(pg_error)?;
-    let mut grouped: BTreeMap<String, Vec<(String, String, String, String)>> = BTreeMap::new();
-    for row in rows {
-        grouped.entry(row.get(0)).or_default().push((
-            row.get(1),
-            row.get(2),
-            row.get(3),
-            row.get(4),
-        ));
+/// Agrupa las filas por lotes en esquemas y tablas, comprobando la cancelación entre tablas.
+fn assemble_schemas(
+    tables: Vec<TableRow>,
+    columns: Vec<PgColumnRow>,
+    keys: Vec<PgKeyRow>,
+    ctx: &Ctx,
+) -> AppResult<Vec<Schema>> {
+    let mut columns_by_table: BTreeMap<(String, String), Vec<Column>> = BTreeMap::new();
+    for (schema, table, name, ordinal, data_type, nullable, is_pk, default_value) in columns {
+        columns_by_table
+            .entry((schema, table))
+            .or_default()
+            .push(Column::new(
+                name,
+                u32::try_from(ordinal).unwrap_or_default(),
+                data_type,
+                nullable == "YES",
+                is_pk,
+                default_value,
+            )?);
     }
-    grouped
-        .into_iter()
-        .map(|(name, parts)| {
-            let first = parts.first().ok_or_else(|| {
-                DomainError::new("pg.introspection_failed", "Clave foránea PostgreSQL vacía")
-            })?;
-            ForeignKey::new(
-                Some(name),
-                parts.iter().map(|part| part.0.clone()).collect(),
-                first.1.clone(),
-                parts.iter().map(|part| part.2.clone()).collect(),
-                Some(first.3.clone()),
+
+    type KeyParts = (String, Vec<String>, Vec<String>, String);
+    let mut grouped_keys: BTreeMap<(String, String, String), KeyParts> = BTreeMap::new();
+    for (schema, table, constraint, column, referenced, referenced_column, on_delete) in keys {
+        let entry = grouped_keys
+            .entry((schema, table, constraint))
+            .or_insert_with(|| (referenced, Vec::new(), Vec::new(), on_delete));
+        entry.1.push(column);
+        entry.2.push(referenced_column);
+    }
+    let mut keys_by_table: BTreeMap<(String, String), Vec<ForeignKey>> = BTreeMap::new();
+    for ((schema, table, constraint), (referenced, columns, referenced_columns, on_delete)) in
+        grouped_keys
+    {
+        keys_by_table
+            .entry((schema, table))
+            .or_default()
+            .push(ForeignKey::new(
+                Some(constraint),
+                columns,
+                referenced,
+                referenced_columns,
+                Some(on_delete),
                 None,
-            )
-        })
+            )?);
+    }
+
+    let mut schemas: Vec<(String, Vec<Table>)> = Vec::new();
+    for (schema_name, table_name, table_type, size) in tables {
+        ensure_active(ctx)?;
+        let key = (schema_name, table_name);
+        let Some(columns) = columns_by_table.remove(&key) else {
+            continue;
+        };
+        let (schema_name, table_name) = key;
+        let kind = if table_type == "VIEW" {
+            TableKind::View
+        } else {
+            TableKind::Table
+        };
+        let primary_key = columns
+            .iter()
+            .filter(|column| column.is_primary_key())
+            .map(|column| column.name().to_owned())
+            .collect();
+        let foreign_keys = keys_by_table
+            .remove(&(schema_name.clone(), table_name.clone()))
+            .unwrap_or_default();
+        let table = Table::new(table_name, kind, columns, primary_key, foreign_keys)?
+            .with_size_bytes(size.and_then(|size| u64::try_from(size).ok()));
+        if let Some((_, tables)) = schemas.iter_mut().find(|(name, _)| name == &schema_name) {
+            tables.push(table);
+        } else {
+            schemas.push((schema_name, vec![table]));
+        }
+    }
+    schemas
+        .into_iter()
+        .map(|(name, tables)| Schema::new(name, tables))
         .collect()
 }
 
@@ -278,4 +343,104 @@ pub(crate) fn pg_error(error: tokio_postgres::Error) -> DomainError {
         "No se pudo consultar PostgreSQL"
     };
     DomainError::new(code, message).with_detail("cause", error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table(schema: &str, name: &str) -> TableRow {
+        (
+            schema.to_owned(),
+            name.to_owned(),
+            "BASE TABLE".to_owned(),
+            Some(8192),
+        )
+    }
+
+    fn column(schema: &str, table: &str, name: &str, ordinal: i32, pk: bool) -> PgColumnRow {
+        (
+            schema.to_owned(),
+            table.to_owned(),
+            name.to_owned(),
+            ordinal,
+            "integer".to_owned(),
+            "NO".to_owned(),
+            pk,
+            None,
+        )
+    }
+
+    fn key(table: &str, column: &str, referenced: &str) -> PgKeyRow {
+        (
+            "public".to_owned(),
+            table.to_owned(),
+            "fk_lines_order".to_owned(),
+            column.to_owned(),
+            "orders".to_owned(),
+            referenced.to_owned(),
+            "CASCADE".to_owned(),
+        )
+    }
+
+    #[test]
+    fn f_02_1_issue_64_batched_rows_are_grouped_per_table() {
+        let schemas = assemble_schemas(
+            vec![
+                table("public", "lines"),
+                table("public", "orders"),
+                table("audit", "events"),
+                table("public", "empty"),
+            ],
+            vec![
+                column("public", "orders", "tenant_id", 1, true),
+                column("public", "orders", "id", 2, true),
+                column("public", "lines", "tenant_id", 1, false),
+                column("public", "lines", "order_id", 2, false),
+                column("audit", "events", "id", 1, true),
+            ],
+            vec![
+                key("lines", "tenant_id", "tenant_id"),
+                key("lines", "order_id", "id"),
+            ],
+            &Ctx::new(),
+        )
+        .expect("esquemas");
+
+        assert_eq!(schemas.len(), 2);
+        let public = schemas
+            .iter()
+            .find(|schema| schema.name() == "public")
+            .expect("public");
+        let names: Vec<_> = public.tables().iter().map(|table| table.name()).collect();
+        assert_eq!(names, vec!["lines", "orders"], "sin columnas no hay tabla");
+
+        let lines = &public.tables()[0];
+        assert_eq!(lines.columns().len(), 2);
+        assert_eq!(lines.foreign_keys().len(), 1);
+        let fk = &lines.foreign_keys()[0];
+        assert_eq!(fk.columns(), ["tenant_id", "order_id"]);
+        assert_eq!(fk.referenced_columns(), ["tenant_id", "id"]);
+        assert_eq!(fk.referenced_table(), "orders");
+        assert_eq!(fk.on_delete(), Some("CASCADE"));
+
+        let orders = &public.tables()[1];
+        assert_eq!(orders.primary_key(), ["tenant_id", "id"]);
+    }
+
+    #[test]
+    fn f_02_1_issue_64_cancelled_introspection_stops_between_tables() {
+        let ctx = Ctx::new();
+        ctx.cancel();
+
+        let error = assemble_schemas(
+            vec![table("public", "orders")],
+            vec![column("public", "orders", "id", 1, true)],
+            Vec::new(),
+            &ctx,
+        )
+        .expect_err("cancelado");
+
+        assert_eq!(error.code(), "catalog.cancelled");
+    }
 }

@@ -93,7 +93,7 @@ impl Handler<OptimizeDatabase> for OptimizeDatabaseHandler {
         };
         merge_gaps(&mut unavailable, snapshot.unavailable());
 
-        let database = match self.catalog.snapshot(&profile, &secrets).await {
+        let database = match self.catalog.snapshot(&profile, &secrets, ctx).await {
             Ok(catalog) => {
                 let database = catalog
                     .databases()
@@ -273,6 +273,7 @@ mod tests {
             &self,
             _profile: &ConnectionProfile,
             _secrets: &ConnectionSecrets,
+            _ctx: &Ctx,
         ) -> AppResult<CatalogSnapshot> {
             Ok(self.0.clone())
         }
@@ -329,6 +330,7 @@ mod tests {
             &self,
             _profile: &ConnectionProfile,
             _secrets: &ConnectionSecrets,
+            _ctx: &Ctx,
         ) -> AppResult<CatalogSnapshot> {
             Err(DomainError::new(
                 "catalog.unavailable",

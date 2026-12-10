@@ -357,7 +357,7 @@ async fn assert_live_migration(
         ..Default::default()
     };
     let snapshot = reader
-        .snapshot(&profile, &secrets)
+        .snapshot(&profile, &secrets, &Ctx::new())
         .await
         .expect("catálogo tras crear");
     let database = snapshot
