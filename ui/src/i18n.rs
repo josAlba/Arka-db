@@ -517,6 +517,7 @@ const DICTIONARY: &[(&str, &str, &str)] = &[
     ("erd.layout.grid", "Rejilla", "Grid"),
     ("erd.layout.radial", "Radial", "Radial"),
     ("erd.kind.all", "Tablas y vistas", "Tables and views"),
+    ("erd.index_title", "Tablas · vistas", "Tables · views"),
     ("erd.kind.tables", "Solo tablas", "Tables only"),
     ("erd.kind.views", "Solo vistas", "Views only"),
     ("erd.describe.view", "vista", "view"),

@@ -439,6 +439,72 @@ impl LabelGrid {
         }
     }
 
+    /// `true` si hay aristas registradas (hay una selección con vecindario dibujado).
+    pub fn has_segments(&self) -> bool {
+        !self.segments.is_empty()
+    }
+
+    /// Coloca un rótulo solo donde no pise otro rótulo **ni cruce ninguna arista**: los cuatro
+    /// lados y las cuatro diagonales, separándose del astro un poco más en cada vuelta (más
+    /// con `wide`). Nunca recorta ni fuerza: `None` si no hay hueco limpio (el nombre se ve
+    /// entonces en hover, foco y en la columna).
+    pub fn place_clear(
+        &mut self,
+        anchor: (f64, f64),
+        gap: f64,
+        w: f64,
+        h: f64,
+        wide: bool,
+    ) -> Option<Rect> {
+        let reach: &[f64] = if wide {
+            &[0.0, 8.0, 16.0, 26.0, 36.0]
+        } else {
+            &[0.0, 8.0]
+        };
+        let chosen = reach.iter().find_map(|extra| {
+            let g = gap + extra;
+            let d = g * 0.72;
+            let (x, y) = anchor;
+            let corners = [
+                Rect {
+                    x0: x + d,
+                    y0: y - d - h,
+                    x1: x + d + w,
+                    y1: y - d,
+                },
+                Rect {
+                    x0: x - d - w,
+                    y0: y - d - h,
+                    x1: x - d,
+                    y1: y - d,
+                },
+                Rect {
+                    x0: x + d,
+                    y0: y + d,
+                    x1: x + d + w,
+                    y1: y + d + h,
+                },
+                Rect {
+                    x0: x - d - w,
+                    y0: y + d,
+                    x1: x - d,
+                    y1: y + d + h,
+                },
+            ];
+            Side::ALL
+                .map(|side| label_rect(anchor, g, w, h, side))
+                .into_iter()
+                .chain(corners)
+                .find(|rect| {
+                    self.inside(*rect)
+                        && self.is_free(*rect)
+                        && !self.crosses_segment(rect.expand(1.0, 1.0), None)
+                })
+        })?;
+        self.reserve(chosen);
+        Some(chosen)
+    }
+
     /// Coloca un rótulo de `w`×`h` junto a un astro: prueba derecha, izquierda, arriba y
     /// abajo enteros dentro del lienzo; luego esas mismas posiciones metidas en el lienzo; y
     /// solo si nada cabe y `force`, la primera metida en el lienzo aunque pise otra. Devuelve
@@ -547,7 +613,7 @@ pub fn place_on_segment(
         )
     };
     let fits =
-        |grid: &LabelGrid, rect: Rect| grid.inside(rect) && grid.is_free(rect.expand(2.0, 2.0));
+        |grid: &LabelGrid, rect: Rect| grid.inside(rect) && grid.is_free(rect.expand(4.0, 4.0));
     let clear = |grid: &LabelGrid, rect: Rect| {
         fits(grid, rect) && !grid.crosses_segment(rect.expand(1.0, 1.0), edge)
     };
@@ -777,6 +843,33 @@ mod tests {
             .expect("hay sitio");
         assert!(!grid.crosses_segment(rect, None), "{rect:?}");
         assert_eq!(rect, label_rect(star, 6.0, 80.0, 14.0, Side::Left));
+    }
+
+    /// Regla del ERD con selección: un nombre que no sea el de la seleccionada nunca se pinta
+    /// atravesado por una línea; si no hay hueco limpio, se omite.
+    #[test]
+    fn clear_labels_never_cross_an_edge_and_hide_otherwise() {
+        let mut grid = LabelGrid::new(400.0, 300.0);
+        let star = (200.0, 150.0);
+        grid.add_segment((206.0, 150.0), (390.0, 150.0), 1);
+        let rect = grid
+            .place_clear(star, 6.0, 80.0, 14.0, false)
+            .expect("hay un lado limpio");
+        assert!(!grid.crosses_segment(rect, None), "{rect:?}");
+
+        // Estrella cercada por aristas en todas direcciones: se omite.
+        let mut grid = LabelGrid::new(400.0, 300.0);
+        for (index, angle) in (0..24)
+            .map(|step| f64::from(step) * std::f64::consts::TAU / 24.0)
+            .enumerate()
+        {
+            grid.add_segment(
+                star,
+                (star.0 + 400.0 * angle.cos(), star.1 + 400.0 * angle.sin()),
+                index,
+            );
+        }
+        assert_eq!(grid.place_clear(star, 6.0, 80.0, 14.0, true), None);
     }
 
     #[test]

@@ -575,9 +575,20 @@ fn draw_names(
         } else {
             radius + 5.0
         };
-        let forced = pass == NamePass::Focus;
-        let Some(rect) = grid.place_label(anchor, gap, label_width(name, size), size * 1.2, forced)
-        else {
+        let (w, h) = (label_width(name, size), size * 1.2);
+        // Con vecindario dibujado ningún nombre se atraviesa con una línea: el de la
+        // seleccionada busca hueco limpio más lejos (y solo como último recurso se fuerza);
+        // relacionadas y resto solo se pintan si hay hueco limpio. Lo omitido se lee en hover,
+        // foco, inspector y columna.
+        let placed = if state == Focus::Selected {
+            grid.place_clear(anchor, gap, w, h, true)
+                .or_else(|| grid.place_label(anchor, gap, w, h, true))
+        } else if grid.has_segments() {
+            grid.place_clear(anchor, gap, w, h, state == Focus::Related)
+        } else {
+            grid.place_label(anchor, gap, w, h, pass == NamePass::Focus)
+        };
+        let Some(rect) = placed else {
             continue;
         };
         let (x, y) = (rect.x0, rect.center().1);
