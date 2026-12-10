@@ -497,10 +497,16 @@ fn pg_text(value: &CellValue) -> Option<String> {
 }
 
 fn cell_from_pg_text(text: Option<String>, column: &ColumnShape) -> CellValue {
+    cell_from_pg_type(text, &column.udt_name)
+}
+
+/// Convierte el texto de una celda según el nombre del tipo PostgreSQL (`udt_name` o el nombre
+/// del OID). Un tipo desconocido es texto: el valor literal nunca se reinterpreta (#57).
+pub(super) fn cell_from_pg_type(text: Option<String>, type_name: &str) -> CellValue {
     let Some(text) = text else {
         return CellValue::Null;
     };
-    match column.udt_name.as_str() {
+    match type_name {
         "bool" => match text.as_str() {
             "t" | "true" | "1" => CellValue::Bool(true),
             "f" | "false" | "0" => CellValue::Bool(false),

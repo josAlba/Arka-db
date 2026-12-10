@@ -160,7 +160,7 @@ fn f_01_2_connects_to_every_server_engine() {
 }
 
 /// `ARKA_LIVE_SSH=puerto,usuario,clave,passphrase,known_hosts,askpass` + `ARKA_LIVE_MARIADB`.
-fn assert_phase_timeline(outcome: &QueryOutcome) {
+fn assert_phase_timeline(outcome: &QueryOutcome, prepare_status: PhaseStatus) {
     let phases: Vec<QueryPhase> = outcome.phases().iter().map(|phase| phase.phase()).collect();
     for expected in [
         QueryPhase::Connect,
@@ -179,8 +179,11 @@ fn assert_phase_timeline(outcome: &QueryOutcome) {
         .iter()
         .find(|phase| phase.phase() == QueryPhase::Prepare)
         .expect("fase prepare");
-    assert_eq!(prepare.status(), PhaseStatus::Skipped);
-    assert_eq!(prepare.duration_ms(), None);
+    assert_eq!(prepare.status(), prepare_status);
+    assert_eq!(
+        prepare.duration_ms().is_some(),
+        prepare_status != PhaseStatus::Skipped
+    );
     assert!(prepare.detail().is_some());
 
     let finish = outcome
@@ -443,7 +446,8 @@ fn f_07_7_live_query_timelines_reach_finish() {
                 )
                 .await
                 .expect("consulta PostgreSQL");
-            assert_phase_timeline(&outcome);
+            // PostgreSQL describe la sentencia para conocer los tipos reales (#57).
+            assert_phase_timeline(&outcome, PhaseStatus::Done);
         }
 
         if let Some(p) = port("ARKA_LIVE_MYSQL") {
@@ -459,7 +463,7 @@ fn f_07_7_live_query_timelines_reach_finish() {
                 )
                 .await
                 .expect("consulta MySQL");
-            assert_phase_timeline(&outcome);
+            assert_phase_timeline(&outcome, PhaseStatus::Skipped);
         }
     });
 }

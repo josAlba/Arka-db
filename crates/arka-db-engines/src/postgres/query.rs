@@ -3,7 +3,8 @@
 //! Ejecución y streaming para PostgreSQL (F-07.1, F-07.2).
 //!
 //! Usa el protocolo simple (`simple_query_raw`) para no depender de tipos binarios: las celdas
-//! llegan como texto y se clasifican con una heurística conservadora. La cancelación real se pide
+//! llegan como texto. El tipo real de cada columna sale de describir la sentencia (`prepare`, sin
+//! ejecutarla) y nunca del contenido: una columna `text` con `"t"` sigue siendo texto (#57). La cancelación real se pide
 //! con el `CancelToken` del cliente, reutilizando la misma verificación TLS del catálogo.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,7 +20,9 @@ use futures_util::TryStreamExt;
 use tokio_postgres::{Client, SimpleQueryMessage};
 
 use super::catalog::{connect, pg_error, tls_connector};
+use super::data::cell_from_pg_type;
 use crate::session_cache::{connect_detail, session_key, SessionCache};
+use arka_db_core::query::StatementKind;
 
 const BATCH_SIZE: usize = 256;
 const CANCEL_POLL: Duration = Duration::from_millis(50);
@@ -110,7 +113,6 @@ impl QueryExecutor for PostgresQueryExecutor {
             connect_started,
             Some(connect_detail(profile.engine(), reused)),
         )?;
-        timeline.skipped(QueryPhase::Prepare, "sin preparación (protocolo simple)")?;
 
         // Serializa el uso del cliente: el `CancelToken` pertenece a la conexión, no a una
         // consulta concreta. El guard se libera al terminar `execute`.
@@ -122,6 +124,7 @@ impl QueryExecutor for PostgresQueryExecutor {
             Err(error) => {
                 let _ = timeline.skip_remaining(
                     &[
+                        QueryPhase::Prepare,
                         QueryPhase::Send,
                         QueryPhase::Execute,
                         QueryPhase::FirstRow,
@@ -221,6 +224,8 @@ async fn run_query(
     cancel_now: &AtomicBool,
     timeline: &mut crate::PhaseTimeline<'_>,
 ) -> AppResult<QueryOutcome> {
+    let types = describe_column_types(client, statement, timeline).await?;
+
     timeline.start(QueryPhase::Send)?;
     let send_started = Instant::now();
     let stream = match client.simple_query_raw(statement.text()).await {
@@ -299,7 +304,10 @@ async fn run_query(
             SimpleQueryMessage::RowDescription(description) => {
                 columns = description
                     .iter()
-                    .map(|column| ColumnMeta::new(column.name(), "text", true))
+                    .enumerate()
+                    .map(|(index, column)| {
+                        ColumnMeta::new(column.name(), column_type(&types, index), true)
+                    })
                     .collect::<AppResult<Vec<_>>>()?;
                 crate::emit_started(ctx, &columns, statement.kind())?;
             }
@@ -312,11 +320,10 @@ async fn run_query(
                     current_started = Instant::now();
                     timeline.start(QueryPhase::Stream)?;
                 }
-                let mut values = Vec::with_capacity(row.len());
-                for index in 0..row.len() {
-                    values.push(cell_from_text(row.get(index)));
-                }
-                buffer.push(values);
+                let values = (0..row.len())
+                    .map(|index| row.get(index).map(str::to_owned))
+                    .collect();
+                buffer.push(typed_cells(&types, values));
                 rows_count = rows_count.saturating_add(1);
 
                 if buffer.len() >= BATCH_SIZE {
@@ -405,30 +412,57 @@ async fn run_query(
     }
 }
 
-fn cell_from_text(value: Option<&str>) -> CellValue {
-    let Some(value) = value else {
-        return CellValue::Null;
-    };
-    match value {
-        "t" => CellValue::Bool(true),
-        "f" => CellValue::Bool(false),
-        _ => {
-            if let Ok(number) = value.parse::<i64>() {
-                CellValue::Int(number)
-            } else if looks_decimal(value) {
-                CellValue::Decimal(value.to_owned())
-            } else {
-                CellValue::Text(value.to_owned())
-            }
+/// Describe la sentencia sin ejecutarla para conocer el tipo real de cada columna (fase
+/// `Prepare`). Si no se puede describir, las columnas quedan sin tipo y se tratan como texto.
+async fn describe_column_types(
+    client: &Client,
+    statement: &SqlStatement,
+    timeline: &mut crate::PhaseTimeline<'_>,
+) -> AppResult<Vec<String>> {
+    // DDL y comandos de sesión no devuelven filas: no compensa un viaje más al servidor.
+    if matches!(statement.kind(), StatementKind::Ddl | StatementKind::Other) {
+        timeline.skipped(QueryPhase::Prepare, "la sentencia no devuelve columnas")?;
+        return Ok(Vec::new());
+    }
+    timeline.start(QueryPhase::Prepare)?;
+    let started = Instant::now();
+    match client.prepare(statement.text()).await {
+        Ok(prepared) => {
+            let types: Vec<String> = prepared
+                .columns()
+                .iter()
+                .map(|column| column.type_().name().to_owned())
+                .collect();
+            timeline.done(
+                QueryPhase::Prepare,
+                started,
+                Some(format!("{} columnas tipadas", types.len())),
+            )?;
+            Ok(types)
+        }
+        Err(error) => {
+            // El error real (si lo hay) lo dará la ejecución; aquí solo se pierden los tipos.
+            timeline.skipped(
+                QueryPhase::Prepare,
+                format!("sin tipos de columna: {}", pg_query_error(error).message()),
+            )?;
+            Ok(Vec::new())
         }
     }
 }
 
-fn looks_decimal(value: &str) -> bool {
-    if !value.contains(['.', 'e', 'E']) {
-        return false;
-    }
-    value.parse::<f64>().is_ok()
+/// Nombre del tipo de la columna `index`; sin descripción, `text`.
+fn column_type(types: &[String], index: usize) -> &str {
+    types.get(index).map_or("text", String::as_str)
+}
+
+/// Celdas de una fila convertidas por el tipo de su columna, nunca por su contenido.
+fn typed_cells(types: &[String], values: Vec<Option<String>>) -> Vec<CellValue> {
+    values
+        .into_iter()
+        .enumerate()
+        .map(|(index, value)| cell_from_pg_type(value, column_type(types, index)))
+        .collect()
 }
 
 fn pg_query_error(error: tokio_postgres::Error) -> DomainError {
@@ -447,19 +481,67 @@ fn pg_query_error(error: tokio_postgres::Error) -> DomainError {
 mod tests {
     use super::*;
 
+    /// #57 · Una columna `text` conserva su valor literal: `"t"` y `"123"` no son bool/entero.
     #[test]
-    fn f_07_1_text_cells_are_classified_without_losing_precision() {
-        assert_eq!(cell_from_text(None), CellValue::Null);
-        assert_eq!(cell_from_text(Some("t")), CellValue::Bool(true));
-        assert_eq!(cell_from_text(Some("f")), CellValue::Bool(false));
-        assert_eq!(cell_from_text(Some("-42")), CellValue::Int(-42));
+    fn f_07_1_text_columns_keep_their_literal_value() {
+        let text = vec!["text".to_owned()];
         assert_eq!(
-            cell_from_text(Some("1234567890.123456789")),
-            CellValue::Decimal("1234567890.123456789".to_owned())
+            typed_cells(&text, vec![Some("t".to_owned())]),
+            vec![CellValue::Text("t".to_owned())]
         );
         assert_eq!(
-            cell_from_text(Some("hola")),
-            CellValue::Text("hola".to_owned())
+            typed_cells(&text, vec![Some("123".to_owned())]),
+            vec![CellValue::Text("123".to_owned())]
+        );
+        assert_eq!(typed_cells(&text, vec![None]), vec![CellValue::Null]);
+    }
+
+    /// #57 · Números, bool, decimales y JSON reales se siguen mostrando con su tipo.
+    #[test]
+    fn f_07_1_real_types_come_from_the_column_oid() {
+        let types: Vec<String> = ["bool", "int4", "int8", "numeric", "float8", "jsonb", "date"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let cells = typed_cells(
+            &types,
+            [
+                "t",
+                "-42",
+                "9007199254740993",
+                "1234567890.123456789",
+                "1.5",
+                "{}",
+                "2026-12-10",
+            ]
+            .into_iter()
+            .map(|value| Some(value.to_owned()))
+            .collect(),
+        );
+
+        assert_eq!(
+            cells,
+            vec![
+                CellValue::Bool(true),
+                CellValue::Int(-42),
+                CellValue::Int(9_007_199_254_740_993),
+                CellValue::Decimal("1234567890.123456789".to_owned()),
+                CellValue::Float(1.5),
+                CellValue::Json("{}".to_owned()),
+                CellValue::Date("2026-12-10".to_owned()),
+            ]
+        );
+    }
+
+    /// #57 · Sin tipos (la sentencia no se pudo describir) todo es texto: nunca se adivina.
+    #[test]
+    fn f_07_1_unknown_column_types_are_text_without_inference() {
+        assert_eq!(
+            typed_cells(&[], vec![Some("t".to_owned()), Some("1".to_owned())]),
+            vec![
+                CellValue::Text("t".to_owned()),
+                CellValue::Text("1".to_owned())
+            ]
         );
     }
 }
