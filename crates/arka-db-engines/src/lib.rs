@@ -18,6 +18,7 @@ use arka_db_core::shared::{AppResult, Ctx, DomainError};
 mod backup;
 mod backup_router;
 mod catalog_router;
+mod connect_guard;
 mod data_router;
 mod data_sql;
 mod driver_registry;

@@ -37,7 +37,12 @@ pub trait AuditReader: Send + Sync {
     fn page(&self, filter: &AuditFilter) -> AppResult<AuditPage>;
 }
 
-/// Registro de auditoría. Queda listo para que otros comandos (F-09) auditen sus mutaciones.
+/// Registro de auditoría de los comandos que mutan (F-09, F-11.3).
 pub trait AuditWriter: Send + Sync {
     fn record(&self, entry: &AuditEntry) -> AppResult<()>;
+}
+
+/// Limpieza de los datos locales de una conexión borrada: historial y auditoría (#68).
+pub trait ConnectionHistoryPurger: Send + Sync {
+    fn purge_connection(&self, connection: &str) -> AppResult<()>;
 }

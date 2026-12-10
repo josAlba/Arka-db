@@ -11,6 +11,7 @@ pub use application::{
     SavedQueryReader, SavedQueryWriter,
 };
 pub use domain::{
-    AuditEntry, AuditFilter, AuditOutcome, AuditPage, AuditRisk, HistoryFilter, HistoryPage,
-    HistoryRetention, QueryHistoryEntry, QueryHistoryState, QueryKind, SavedQuery, SavedQueryId,
+    AuditEntry, AuditFilter, AuditOutcome, AuditPage, AuditRetention, AuditRisk, HistoryFilter,
+    HistoryPage, HistoryRetention, QueryHistoryEntry, QueryHistoryState, QueryKind, SavedQuery,
+    SavedQueryId,
 };

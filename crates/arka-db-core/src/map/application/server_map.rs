@@ -217,6 +217,7 @@ mod tests {
             &self,
             _profile: &ConnectionProfile,
             _secrets: &ConnectionSecrets,
+            _ctx: &Ctx,
         ) -> AppResult<CatalogSnapshot> {
             self.result.clone()
         }
@@ -243,6 +244,7 @@ mod tests {
             &self,
             profile: &ConnectionProfile,
             _secrets: &ConnectionSecrets,
+            _ctx: &Ctx,
         ) -> AppResult<CatalogSnapshot> {
             self.results
                 .get(profile.id().as_str())

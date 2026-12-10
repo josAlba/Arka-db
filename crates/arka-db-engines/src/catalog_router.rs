@@ -9,7 +9,7 @@ use arka_db_core::catalog::application::CatalogReader;
 use arka_db_core::catalog::domain::CatalogSnapshot;
 use arka_db_core::connections::domain::{ConnectionProfile, EngineKind};
 use arka_db_core::connections::{ConnectionSecrets, ServerTarget, TlsMode};
-use arka_db_core::shared::{AppResult, Clock, DomainError};
+use arka_db_core::shared::{AppResult, Clock, Ctx, DomainError};
 
 use crate::tunnel::{Tunnel, TunnelSettings};
 use crate::{
@@ -24,6 +24,18 @@ pub const SNAPSHOT_CONCURRENCY: usize = 8;
 pub const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(8);
 
 const TIMEOUT_CODE: &str = "map.timeout";
+
+/// Error estable si la introspección se canceló; los adaptadores lo comprueban entre tablas
+/// (F-02, #64).
+pub(crate) fn ensure_catalog_active(ctx: &Ctx) -> AppResult<()> {
+    if ctx.is_cancelled() {
+        return Err(DomainError::new(
+            "catalog.cancelled",
+            "La lectura del catálogo se canceló",
+        ));
+    }
+    Ok(())
+}
 
 /// Selecciona el adaptador de catálogo según el motor y abre el túnel SSH si hace falta.
 pub struct CatalogReaderRouter {
@@ -56,13 +68,16 @@ impl CatalogReaderRouter {
         &self,
         profile: &ConnectionProfile,
         secrets: &ConnectionSecrets,
+        ctx: &Ctx,
     ) -> AppResult<CatalogSnapshot> {
         match profile.engine() {
-            EngineKind::Sqlite => self.sqlite.snapshot(profile, secrets).await,
-            EngineKind::MySql | EngineKind::MariaDb => self.mysql.snapshot(profile, secrets).await,
-            EngineKind::Postgres => self.postgres.snapshot(profile, secrets).await,
-            EngineKind::InfluxDb => self.influxdb.snapshot(profile, secrets).await,
-            EngineKind::Redis => self.redis.snapshot(profile, secrets).await,
+            EngineKind::Sqlite => self.sqlite.snapshot(profile, secrets, ctx).await,
+            EngineKind::MySql | EngineKind::MariaDb => {
+                self.mysql.snapshot(profile, secrets, ctx).await
+            }
+            EngineKind::Postgres => self.postgres.snapshot(profile, secrets, ctx).await,
+            EngineKind::InfluxDb => self.influxdb.snapshot(profile, secrets, ctx).await,
+            EngineKind::Redis => self.redis.snapshot(profile, secrets, ctx).await,
             engine => Err(DomainError::new(
                 "engine.not-implemented",
                 "Este motor todavía no tiene adaptador de catálogo",
@@ -78,9 +93,10 @@ impl CatalogReader for CatalogReaderRouter {
         &self,
         profile: &ConnectionProfile,
         secrets: &ConnectionSecrets,
+        ctx: &Ctx,
     ) -> AppResult<CatalogSnapshot> {
         let (Some(ssh), Some(target)) = (profile.ssh(), profile.location().server_target()) else {
-            return self.direct(profile, secrets).await;
+            return self.direct(profile, secrets, ctx).await;
         };
         if profile.tls() == TlsMode::VerifyFull {
             return Err(DomainError::new(
@@ -96,7 +112,7 @@ impl CatalogReader for CatalogReaderRouter {
             target.database().map(str::to_owned),
             target.username().map(str::to_owned),
         )?;
-        self.direct(&profile.clone().redirected(local), secrets)
+        self.direct(&profile.clone().redirected(local), secrets, ctx)
             .await
     }
 
@@ -126,25 +142,26 @@ pub(crate) async fn snapshots_with_limits(
     // Clonar perfil y secretos evita que las tareas presten la slice de entrada (y así el
     // préstamo no aparece en la firma del closure). Los valores son pequeños y no salen del
     // proceso.
-    let tasks: Vec<_> =
-        requests
-            .iter()
-            .enumerate()
-            .map(|(index, (profile, secrets))| {
-                let profile = profile.clone();
-                let secrets = secrets.clone();
-                async move {
-                    let result =
-                        match tokio::time::timeout(timeout, reader.snapshot(&profile, &secrets))
-                            .await
-                        {
-                            Ok(result) => result,
-                            Err(_) => Err(timeout_error(&profile)),
-                        };
-                    (index, result)
-                }
-            })
-            .collect();
+    let tasks: Vec<_> = requests
+        .iter()
+        .enumerate()
+        .map(|(index, (profile, secrets))| {
+            let profile = profile.clone();
+            let secrets = secrets.clone();
+            async move {
+                let result = match tokio::time::timeout(
+                    timeout,
+                    reader.snapshot(&profile, &secrets, &Ctx::new()),
+                )
+                .await
+                {
+                    Ok(result) => result,
+                    Err(_) => Err(timeout_error(&profile)),
+                };
+                (index, result)
+            }
+        })
+        .collect();
 
     let stream = futures_util::stream::iter(tasks).buffer_unordered(concurrency.max(1));
 
@@ -216,6 +233,7 @@ mod tests {
             &self,
             profile: &ConnectionProfile,
             _secrets: &ConnectionSecrets,
+            _ctx: &Ctx,
         ) -> AppResult<CatalogSnapshot> {
             let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
             self.max_active.fetch_max(active, Ordering::SeqCst);
@@ -271,6 +289,7 @@ mod tests {
                 &self,
                 profile: &ConnectionProfile,
                 _secrets: &ConnectionSecrets,
+                _ctx: &Ctx,
             ) -> AppResult<CatalogSnapshot> {
                 let index: usize = profile
                     .id()

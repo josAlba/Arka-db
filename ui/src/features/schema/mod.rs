@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 pub mod ddl;
+pub mod escape;
 pub mod export;
 pub mod migration;
 mod migration_view;

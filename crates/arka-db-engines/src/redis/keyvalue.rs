@@ -28,6 +28,8 @@ use super::connect::{command_error, connect, redis_error};
 const MAX_COLLECTION_ITEMS: usize = 10_000;
 /// Entradas de stream por inspección. Los streams crecen sin límite por diseño.
 const MAX_STREAM_ENTRIES: usize = 1_000;
+/// Elementos que se piden por página de `HSCAN`/`SSCAN`.
+const SCAN_PAGE_COUNT: usize = 500;
 /// Límite de una operación corta de keyspace/consola.
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -169,7 +171,7 @@ impl KeyValueReader for RedisKeyValueReader {
             .await
             .and_then(|value| value_to_string(&value));
 
-        let value = read_value(&mut connection, key, kind).await?;
+        let value = read_value(&mut connection, key, kind, ctx).await?;
         Self::ensure_active(ctx)?;
 
         let summary = RedisKey::new(key, kind)
@@ -276,35 +278,43 @@ async fn read_value(
     connection: &mut redis::aio::MultiplexedConnection,
     key: &str,
     kind: KeyKind,
+    ctx: &Ctx,
 ) -> AppResult<KeyValue> {
-    let reply: Value = match kind {
-        KeyKind::String => timeout(redis::cmd("GET").arg(key).query_async(connection)).await?,
-        KeyKind::Hash => timeout(redis::cmd("HGETALL").arg(key).query_async(connection)).await?,
-        KeyKind::List => {
-            let last = i64::try_from(MAX_COLLECTION_ITEMS.saturating_sub(1)).unwrap_or(i64::MAX);
-            timeout(
-                redis::cmd("LRANGE")
-                    .arg(key)
-                    .arg(0)
-                    .arg(last)
-                    .query_async(connection),
-            )
-            .await?
+    let value = match kind {
+        KeyKind::String => {
+            let reply: Value = timeout(redis::cmd("GET").arg(key).query_async(connection)).await?;
+            match &reply {
+                Value::Nil => return Err(key_not_found(key)),
+                other => KeyValue::String(value_to_string(other).unwrap_or_default()),
+            }
         }
-        KeyKind::Set => timeout(redis::cmd("SMEMBERS").arg(key).query_async(connection)).await?,
-        KeyKind::ZSet => {
-            timeout(
-                redis::cmd("ZRANGE")
-                    .arg(key)
-                    .arg(0)
-                    .arg(-1)
-                    .arg("WITHSCORES")
-                    .query_async(connection),
+        KeyKind::Hash => {
+            let flat = scan_collection(connection, key, kind, ctx).await?;
+            KeyValue::Hash(
+                flat.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|[field, value]| KeyField::new(field.clone(), value.clone()))
+                    .collect(),
             )
-            .await?
+        }
+        KeyKind::Set => KeyValue::Set(scan_collection(connection, key, kind, ctx).await?),
+        KeyKind::List => {
+            let reply: Value = timeout(
+                collection_range_command(kind, key, MAX_COLLECTION_ITEMS).query_async(connection),
+            )
+            .await?;
+            KeyValue::List(truncated(strings(&reply)))
+        }
+        KeyKind::ZSet => {
+            let reply: Value = timeout(
+                collection_range_command(kind, key, MAX_COLLECTION_ITEMS).query_async(connection),
+            )
+            .await?;
+            KeyValue::ZSet(truncated(pairs_to_scores(&reply)))
         }
         KeyKind::Stream => {
-            timeout(
+            let reply: Value = timeout(
                 redis::cmd("XRANGE")
                     .arg(key)
                     .arg("-")
@@ -313,28 +323,109 @@ async fn read_value(
                     .arg(MAX_STREAM_ENTRIES)
                     .query_async(connection),
             )
-            .await?
+            .await?;
+            KeyValue::Stream(stream_entries(&reply))
         }
         KeyKind::None => return Err(key_not_found(key)),
-    };
-
-    let value = match kind {
-        KeyKind::String => match &reply {
-            Value::Nil => return Err(key_not_found(key)),
-            other => KeyValue::String(value_to_string(other).unwrap_or_default()),
-        },
-        KeyKind::Hash => KeyValue::Hash(truncated(pairs_to_fields(&reply))),
-        KeyKind::List => KeyValue::List(truncated(strings(&reply))),
-        KeyKind::Set => KeyValue::Set(truncated(strings(&reply))),
-        KeyKind::ZSet => KeyValue::ZSet(truncated(pairs_to_scores(&reply))),
-        KeyKind::Stream => KeyValue::Stream(stream_entries(&reply)),
-        KeyKind::None => KeyValue::None,
     };
     Ok(value)
 }
 
-/// Recorta una colección al tope del inspector. El servidor ya limita list y stream; hash, set
-/// y zset se recortan al recibirlos para no reventar la memoria de la UI.
+/// Rango de lista o zset ya limitado en el servidor (#62): nunca `0 -1`.
+fn collection_range_command(kind: KeyKind, key: &str, limit: usize) -> redis::Cmd {
+    let last = i64::try_from(limit.saturating_sub(1)).unwrap_or(i64::MAX);
+    let mut command = match kind {
+        KeyKind::ZSet => redis::cmd("ZRANGE"),
+        _ => redis::cmd("LRANGE"),
+    };
+    command.arg(key).arg(0).arg(last);
+    if kind == KeyKind::ZSet {
+        command.arg("WITHSCORES");
+    }
+    command
+}
+
+/// Página `HSCAN`/`SSCAN` de una colección sin orden (#62).
+fn collection_scan_command(kind: KeyKind, key: &str, cursor: u64, count: usize) -> redis::Cmd {
+    let mut command = match kind {
+        KeyKind::Hash => redis::cmd("HSCAN"),
+        _ => redis::cmd("SSCAN"),
+    };
+    command.arg(key).arg(cursor).arg("COUNT").arg(count);
+    command
+}
+
+/// Recorre un hash o set con cursor y corta al llegar al tope del inspector, de modo que el
+/// proceso nunca materializa la colección entera.
+async fn scan_collection(
+    connection: &mut redis::aio::MultiplexedConnection,
+    key: &str,
+    kind: KeyKind,
+    ctx: &Ctx,
+) -> AppResult<Vec<String>> {
+    let width = if kind == KeyKind::Hash { 2 } else { 1 };
+    let mut pager = CollectionPager::new(MAX_COLLECTION_ITEMS, width);
+    loop {
+        RedisKeyValueReader::ensure_active(ctx)?;
+        let command = collection_scan_command(kind, key, pager.cursor(), SCAN_PAGE_COUNT);
+        let reply: Value = timeout(command.query_async(connection)).await?;
+        if !pager.absorb(&reply)? {
+            return Ok(pager.into_items());
+        }
+    }
+}
+
+/// Acumulador de páginas `HSCAN`/`SSCAN`: deduplica (el cursor puede repetir elementos),
+/// conserva pares campo/valor completos y deja de pedir páginas al llegar al límite.
+struct CollectionPager {
+    limit: usize,
+    width: usize,
+    cursor: u64,
+    seen: HashSet<String>,
+    items: Vec<String>,
+}
+
+impl CollectionPager {
+    fn new(limit: usize, width: usize) -> Self {
+        Self {
+            limit,
+            width: width.max(1),
+            cursor: 0,
+            seen: HashSet::new(),
+            items: Vec::new(),
+        }
+    }
+
+    fn cursor(&self) -> u64 {
+        self.cursor
+    }
+
+    fn entries(&self) -> usize {
+        self.items.len() / self.width
+    }
+
+    /// Incorpora una página. Devuelve `true` si hay que pedir la siguiente.
+    fn absorb(&mut self, reply: &Value) -> AppResult<bool> {
+        let (cursor, _, flat) = parse_scan_reply(reply)?;
+        self.cursor = cursor;
+        for entry in flat.chunks_exact(self.width) {
+            if self.entries() >= self.limit {
+                break;
+            }
+            if self.seen.insert(entry[0].clone()) {
+                self.items.extend_from_slice(entry);
+            }
+        }
+        Ok(cursor != 0 && self.entries() < self.limit)
+    }
+
+    fn into_items(self) -> Vec<String> {
+        self.items
+    }
+}
+
+/// Recorta una colección al tope del inspector como red de seguridad: el servidor ya limita
+/// list y zset con el rango, y hash/set se paginan con cursor.
 fn truncated<T>(mut items: Vec<T>) -> Vec<T> {
     items.truncate(MAX_COLLECTION_ITEMS);
     items
@@ -554,6 +645,78 @@ fn format_bulk(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn packed(command: &redis::Cmd) -> String {
+        String::from_utf8_lossy(&command.get_packed_command()).into_owned()
+    }
+
+    fn scan_page(cursor: &str, items: &[&str]) -> Value {
+        Value::Array(vec![
+            Value::BulkString(cursor.as_bytes().to_vec()),
+            Value::Array(
+                items
+                    .iter()
+                    .map(|item| Value::BulkString(item.as_bytes().to_vec()))
+                    .collect(),
+            ),
+        ])
+    }
+
+    #[test]
+    fn f_10_2_issue_62_zset_and_list_are_limited_on_the_server() {
+        let zset = packed(&collection_range_command(KeyKind::ZSet, "z", 3));
+        assert!(zset.contains("ZRANGE"), "{zset}");
+        assert!(
+            zset.contains("\r\n0\r\n") && zset.contains("\r\n2\r\n"),
+            "{zset}"
+        );
+        assert!(
+            !zset.contains("-1"),
+            "nunca pide la colección entera: {zset}"
+        );
+
+        let list = packed(&collection_range_command(KeyKind::List, "l", 3));
+        assert!(
+            list.contains("LRANGE") && list.contains("\r\n2\r\n"),
+            "{list}"
+        );
+    }
+
+    #[test]
+    fn f_10_2_issue_62_hash_and_set_are_paged_with_a_cursor() {
+        let hash = packed(&collection_scan_command(KeyKind::Hash, "h", 0, 10));
+        assert!(hash.contains("HSCAN") && hash.contains("COUNT"), "{hash}");
+        let set = packed(&collection_scan_command(KeyKind::Set, "s", 7, 10));
+        assert!(set.contains("SSCAN") && set.contains("\r\n7\r\n"), "{set}");
+    }
+
+    #[test]
+    fn f_10_2_issue_62_cursor_pager_stops_at_the_limit_and_deduplicates() {
+        let mut pager = CollectionPager::new(3, 1);
+        assert_eq!(pager.cursor(), 0);
+
+        let more = pager
+            .absorb(&scan_page("5", &["a", "b", "a"]))
+            .expect("página");
+        assert!(more, "el cursor no ha terminado y falta llegar al límite");
+        assert_eq!(pager.cursor(), 5);
+
+        let more = pager
+            .absorb(&scan_page("9", &["b", "c", "d", "e"]))
+            .expect("página");
+        assert!(!more, "alcanzado el límite no se piden más páginas");
+        assert_eq!(pager.into_items(), vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn f_10_2_issue_62_hash_pager_keeps_whole_field_value_pairs() {
+        let mut pager = CollectionPager::new(2, 2);
+        let more = pager
+            .absorb(&scan_page("0", &["f1", "v1", "f2", "v2", "f3", "v3"]))
+            .expect("página");
+        assert!(!more, "cursor 0: el recorrido ha terminado");
+        assert_eq!(pager.into_items(), vec!["f1", "v1", "f2", "v2"]);
+    }
 
     #[test]
     fn f_10_1_scan_reply_parses_cursor_and_keys() {

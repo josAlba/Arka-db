@@ -35,7 +35,7 @@ impl ReadDdlHandler {
 
 #[async_trait::async_trait]
 impl Handler<ReadDdl> for ReadDdlHandler {
-    async fn handle(&self, message: ReadDdl, _ctx: &Ctx) -> AppResult<DdlDto> {
+    async fn handle(&self, message: ReadDdl, ctx: &Ctx) -> AppResult<DdlDto> {
         let connection = ConnectionId::new(message.connection)?;
         let profile = self.connections.find(&connection)?.ok_or_else(|| {
             DomainError::new(
@@ -46,7 +46,7 @@ impl Handler<ReadDdl> for ReadDdlHandler {
         })?;
 
         let secrets = self.secrets.resolve(&profile)?;
-        let snapshot = self.reader.snapshot(&profile, &secrets).await?;
+        let snapshot = self.reader.snapshot(&profile, &secrets, ctx).await?;
         let database = snapshot
             .databases()
             .iter()
@@ -149,6 +149,7 @@ mod tests {
             &self,
             profile: &ConnectionProfile,
             _secrets: &crate::connections::domain::ConnectionSecrets,
+            _ctx: &Ctx,
         ) -> AppResult<CatalogSnapshot> {
             CatalogSnapshot::new(
                 profile.id().clone(),

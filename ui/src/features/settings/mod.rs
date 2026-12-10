@@ -74,6 +74,13 @@ impl Shell {
         }
     }
 
+    /// `true` si hay un overlay global abierto (ajustes, paleta u onboarding) (#65).
+    pub fn overlay_open_untracked(self) -> bool {
+        self.dialog.with_untracked(Option::is_some)
+            || self.palette_open.get_untracked()
+            || self.onboarding_open.get_untracked()
+    }
+
     pub fn reload(self) {
         if !ipc::is_tauri() {
             return;

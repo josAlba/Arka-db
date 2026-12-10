@@ -6,7 +6,7 @@ use arka_db_core::catalog::{
 };
 use arka_db_core::connections::ConnectionProfile;
 use arka_db_core::connections::ConnectionSecrets;
-use arka_db_core::shared::{AppResult, Clock};
+use arka_db_core::shared::{AppResult, Clock, Ctx};
 use std::sync::Arc;
 
 use super::connect::{connect, redis_error};
@@ -26,6 +26,7 @@ impl CatalogReader for RedisCatalogReader {
         &self,
         profile: &ConnectionProfile,
         secrets: &ConnectionSecrets,
+        _ctx: &Ctx,
     ) -> AppResult<CatalogSnapshot> {
         let (mut connection, index) = connect(profile, secrets).await?;
         let info: String = redis::cmd("INFO")

@@ -6,6 +6,7 @@
 //! ejecuta con `redis.command`. El modo solo lectura y la confirmación destructiva se
 //! comprueban otra vez en el motor; aquí solo se evita enviar lo que no procede.
 
+use arka_db_contract::connection::EnvironmentDto;
 use arka_db_contract::redis::{
     RedisFieldDto, RedisKeyDto, RedisKeyValueDto, RedisScoreDto, RedisStreamEntryDto, RedisValueDto,
 };
@@ -77,6 +78,8 @@ struct RedisState {
     running: RwSignal<bool>,
     confirmed: RwSignal<bool>,
     force_confirm: RwSignal<bool>,
+    /// Nombre de la conexión tecleado para confirmar en producción (#61).
+    confirm_typed: RwSignal<String>,
 }
 
 impl RedisState {
@@ -101,6 +104,7 @@ impl RedisState {
             running: RwSignal::new(false),
             confirmed: RwSignal::new(false),
             force_confirm: RwSignal::new(false),
+            confirm_typed: RwSignal::new(String::new()),
         }
     }
 
@@ -208,11 +212,18 @@ impl RedisState {
         };
 
         self.command_error.set(None);
-        let read_only = workspace.targets.with_untracked(|targets| {
+        let (read_only, production) = workspace.targets.with_untracked(|targets| {
             targets
                 .get(&db.connection)
-                .is_some_and(|summary| summary.read_only)
+                .map_or((false, false), |summary| {
+                    (
+                        summary.read_only,
+                        summary.environment == EnvironmentDto::Prod,
+                    )
+                })
         });
+        let read_only =
+            read_only && workspace.unlocked.get_untracked().as_deref() != Some(&db.connection);
 
         if read_only && !command_is_read_only(&command) {
             self.command_error.set(Some(
@@ -237,9 +248,13 @@ impl RedisState {
         self.reply.set(None);
         self.reply_error.set(false);
         self.confirmed.set(false);
+        let typed = (destructive && production)
+            .then(|| self.confirm_typed.get_untracked().trim().to_owned());
+        self.confirm_typed.set(String::new());
 
         spawn_local(async move {
-            let result = ipc::redis_command(db.connection, command.clone(), destructive).await;
+            let result =
+                ipc::redis_command(db.connection, command.clone(), destructive, typed).await;
             self.running.set(false);
             match result {
                 Ok(reply) => {
@@ -523,10 +538,20 @@ pub fn RedisView() -> impl IntoView {
 
     let read_only = Memo::new(move |_| {
         workspace.open.get().is_some_and(|db| {
-            workspace.targets.with(|targets| {
+            let locked = workspace.targets.with(|targets| {
                 targets
                     .get(&db.connection)
                     .is_some_and(|summary| summary.read_only)
+            });
+            locked && workspace.unlocked.get().as_deref() != Some(db.connection.as_str())
+        })
+    });
+    let production = Memo::new(move |_| {
+        workspace.open.get().is_some_and(|db| {
+            workspace.targets.with(|targets| {
+                targets
+                    .get(&db.connection)
+                    .is_some_and(|summary| summary.environment == EnvironmentDto::Prod)
             })
         })
     });
@@ -972,6 +997,18 @@ pub fn RedisView() -> impl IntoView {
                                     "Confirmo que este comando es destructivo y quiero ejecutarlo."
                                 </span>
                             </label>
+                            <Show when=move || production.get()>
+                                <label class="redis-confirm">
+                                    <span>"Escribe el nombre de la conexión para confirmar:"</span>
+                                    <input
+                                        type="text"
+                                        prop:value=move || state.confirm_typed.get()
+                                        on:input=move |event| {
+                                            state.confirm_typed.set(event_target_value(&event))
+                                        }
+                                    />
+                                </label>
+                            </Show>
                         </Show>
                         <div class="redis-console__footer">
                             <span class="redis-console__hint">

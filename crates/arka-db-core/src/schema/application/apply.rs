@@ -85,7 +85,10 @@ impl ApplyMigrationHandler {
         }
         let profile = target_profile(&profile, target)?;
 
-        let prepared = prepare_steps(&plan)?;
+        let PreparedPlan {
+            steps: prepared,
+            destructive,
+        } = prepare_steps(&plan)?;
         if prepared.is_empty() {
             return Ok(MigrationOutcomeDto {
                 applied: true,
@@ -94,7 +97,9 @@ impl ApplyMigrationHandler {
             });
         }
 
-        if plan.destructive() {
+        // El riesgo del DTO no decide la seguridad (#41): basta con que el plan o cualquiera de
+        // sus sentencias revalidadas sea destructiva.
+        if destructive {
             self.confirm(&message, &plan, target, &profile)?;
         }
 
@@ -109,6 +114,7 @@ impl ApplyMigrationHandler {
         if ctx.is_cancelled() {
             let outcome = self.finish(
                 &plan,
+                destructive,
                 &profile,
                 started,
                 Some(prepared[0].0),
@@ -119,9 +125,10 @@ impl ApplyMigrationHandler {
         }
 
         if transactional {
-            if let Err(error) = self.execute_control(&profile, &secrets, "BEGIN", ctx).await {
+            if let Err(error) = self.execute_control(&profile, &secrets, "BEGIN").await {
                 let outcome = self.finish(
                     &plan,
+                    destructive,
                     &profile,
                     started,
                     None,
@@ -160,17 +167,13 @@ impl ApplyMigrationHandler {
 
         if transactional {
             if failed.is_none() && !cancelled {
-                if let Err(error) = self
-                    .execute_control(&profile, &secrets, "COMMIT", ctx)
-                    .await
-                {
+                if let Err(error) = self.execute_control(&profile, &secrets, "COMMIT").await {
                     failed = Some((0, error));
+                    // Un COMMIT fallido puede dejar la transacción abierta o abortada (#66).
+                    self.rollback(&profile, &secrets).await;
                 }
             } else {
-                // Best-effort: si el rollback falla, el error original sigue siendo el relevante.
-                let _ = self
-                    .execute_control(&profile, &secrets, "ROLLBACK", ctx)
-                    .await;
+                self.rollback(&profile, &secrets).await;
             }
         }
 
@@ -180,7 +183,15 @@ impl ApplyMigrationHandler {
             None => (None, None),
         };
 
-        let outcome = self.finish(&plan, &profile, started, failed_step, error, cancelled);
+        let outcome = self.finish(
+            &plan,
+            destructive,
+            &profile,
+            started,
+            failed_step,
+            error,
+            cancelled,
+        );
         Ok(outcome)
     }
 
@@ -223,17 +234,25 @@ impl ApplyMigrationHandler {
         Ok(())
     }
 
+    /// Ejecuta `BEGIN`/`COMMIT`/`ROLLBACK` con un `Ctx` propio, sin token de cancelación (#66):
+    /// cancelar la migración no puede impedir cerrar la transacción y dejar la sesión limpia.
     async fn execute_control(
         &self,
         profile: &ConnectionProfile,
         secrets: &crate::connections::domain::ConnectionSecrets,
         sql: &str,
-        ctx: &Ctx,
     ) -> AppResult<()> {
         let statement = SqlStatement::new(sql)?;
+        let control = Ctx::new();
         let outcome = self
             .executor
-            .execute(profile, secrets, &statement, QueryOptions::default(), ctx)
+            .execute(
+                profile,
+                secrets,
+                &statement,
+                QueryOptions::default(),
+                &control,
+            )
             .await?;
         if outcome.cancelled() {
             return Err(cancelled_error());
@@ -241,9 +260,20 @@ impl ApplyMigrationHandler {
         Ok(())
     }
 
+    /// Best-effort: si el rollback falla, el error original sigue siendo el relevante.
+    async fn rollback(
+        &self,
+        profile: &ConnectionProfile,
+        secrets: &crate::connections::domain::ConnectionSecrets,
+    ) {
+        let _ = self.execute_control(profile, secrets, "ROLLBACK").await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn finish(
         &self,
         plan: &MigrationPlan,
+        destructive: bool,
         profile: &ConnectionProfile,
         started: crate::shared::Timestamp,
         failed_step: Option<u32>,
@@ -265,6 +295,7 @@ impl ApplyMigrationHandler {
 
         self.audit(
             plan,
+            destructive,
             profile,
             started,
             failed_step,
@@ -279,9 +310,11 @@ impl ApplyMigrationHandler {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn audit(
         &self,
         plan: &MigrationPlan,
+        destructive: bool,
         profile: &ConnectionProfile,
         started: crate::shared::Timestamp,
         _failed_step: Option<u32>,
@@ -294,7 +327,7 @@ impl ApplyMigrationHandler {
             .as_unix_millis()
             .saturating_sub(started.as_unix_millis());
         let duration = u64::try_from(duration.max(0)).unwrap_or(u64::MAX);
-        let risk = if plan.destructive() {
+        let risk = if destructive {
             AuditRisk::Destructive
         } else {
             AuditRisk::Write
@@ -327,9 +360,17 @@ impl Handler<ApplyMigration> for ApplyMigrationHandler {
     }
 }
 
-/// Valida que cada paso sea **una** sentencia DDL. Devuelve el script listo para ejecutar.
-fn prepare_steps(plan: &MigrationPlan) -> AppResult<Vec<(u32, SqlScript)>> {
+/// Pasos listos para ejecutar y destructividad **recalculada** a partir del SQL.
+struct PreparedPlan {
+    steps: Vec<(u32, SqlScript)>,
+    destructive: bool,
+}
+
+/// Valida que cada paso sea **una** sentencia DDL y revalida su riesgo (#41): un paso con
+/// `DROP`/`TRUNCATE`/`ALTER` es destructivo aunque el DTO diga `safe`.
+fn prepare_steps(plan: &MigrationPlan) -> AppResult<PreparedPlan> {
     let mut prepared = Vec::with_capacity(plan.steps().len());
+    let mut destructive = plan.destructive();
     for step in plan.steps() {
         let Some(sql) = step.up_sql() else {
             return Err(DomainError::new(
@@ -354,9 +395,13 @@ fn prepare_steps(plan: &MigrationPlan) -> AppResult<Vec<(u32, SqlScript)>> {
             )
             .with_detail("step", step.order().to_string()));
         }
+        destructive |= script.is_destructive();
         prepared.push((step.order(), script));
     }
-    Ok(prepared)
+    Ok(PreparedPlan {
+        steps: prepared,
+        destructive,
+    })
 }
 
 fn target_profile(
@@ -541,6 +586,10 @@ mod tests {
         statements: Mutex<Vec<String>>,
         databases: Mutex<Vec<Option<String>>>,
         calls: AtomicU32,
+        /// Sentencia que, al ejecutarse, cancela el `Ctx` (simula al usuario pulsando Cancelar).
+        cancel_on: Option<String>,
+        /// Estado de cancelación del `Ctx` recibido en cada llamada.
+        cancelled_ctx: Mutex<Vec<bool>>,
     }
 
     impl FakeExecutor {
@@ -550,15 +599,26 @@ mod tests {
                 statements: Mutex::new(Vec::new()),
                 databases: Mutex::new(Vec::new()),
                 calls: AtomicU32::new(0),
+                cancel_on: None,
+                cancelled_ctx: Mutex::new(Vec::new()),
             }
+        }
+
+        fn cancelling_on(statement: String) -> Self {
+            Self {
+                cancel_on: Some(statement),
+                ..Self::always_ok()
+            }
+        }
+
+        fn cancelled_ctx(&self) -> Vec<bool> {
+            self.cancelled_ctx.lock().expect("lock").clone()
         }
 
         fn scripted(results: Vec<AppResult<QueryOutcome>>) -> Self {
             Self {
                 results: Mutex::new(results.into()),
-                statements: Mutex::new(Vec::new()),
-                databases: Mutex::new(Vec::new()),
-                calls: AtomicU32::new(0),
+                ..Self::always_ok()
             }
         }
 
@@ -583,9 +643,16 @@ mod tests {
             _secrets: &ConnectionSecrets,
             statement: &SqlStatement,
             _options: QueryOptions,
-            _ctx: &Ctx,
+            ctx: &Ctx,
         ) -> AppResult<QueryOutcome> {
             self.calls.fetch_add(1, Ordering::SeqCst);
+            self.cancelled_ctx
+                .lock()
+                .expect("lock")
+                .push(ctx.is_cancelled());
+            if self.cancel_on.as_deref() == Some(statement.text()) {
+                ctx.cancel();
+            }
             self.statements
                 .lock()
                 .expect("lock")
@@ -812,6 +879,52 @@ mod tests {
     }
 
     #[test]
+    fn f_09_4_issue_41_a_forged_safe_risk_does_not_skip_the_confirmation() {
+        for sql in [
+            "DROP TABLE \"customers\";",
+            "TRUNCATE TABLE \"customers\";",
+            "ALTER TABLE \"customers\" DROP COLUMN \"email\";",
+        ] {
+            let harness = harness(
+                postgres_profile(Environment::Prod),
+                Arc::new(FakeExecutor::always_ok()),
+                Arc::new(FakeSigner::valid()),
+            );
+            harness
+                .session
+                .unlock(&ConnectionId::new("conn-1").expect("id"))
+                .expect("desbloqueo");
+            // El payload miente: riesgo `safe` y plan no destructivo.
+            let forged = plan(vec![step(1, sql, RiskDto::Safe)], false);
+
+            let error =
+                pollster::block_on(harness.handler.handle(message(forged.clone()), &Ctx::new()))
+                    .expect_err("sin token");
+            assert_eq!(error.code(), "schema.confirmation-required", "{sql}");
+
+            let error = pollster::block_on(
+                harness
+                    .handler
+                    .handle(confirmed(message(forged.clone())), &Ctx::new()),
+            )
+            .expect_err("sin nombre tipado en producción");
+            assert_eq!(error.code(), "schema.confirmation-required", "{sql}");
+            assert_eq!(harness.executor.calls(), 0, "{sql}");
+
+            let mut right = confirmed(message(forged));
+            right.confirm_typed = Some("public".to_owned());
+            let outcome = pollster::block_on(harness.handler.handle(right, &Ctx::new()))
+                .expect("token y nombre exacto");
+            assert!(outcome.applied);
+            assert_eq!(
+                harness.audit.entries()[0].risk(),
+                AuditRisk::Destructive,
+                "la auditoría refleja el riesgo real: {sql}"
+            );
+        }
+    }
+
+    #[test]
     fn f_09_4_invalid_token_is_rejected() {
         let harness = harness(
             sqlite_profile(Environment::Dev),
@@ -970,6 +1083,90 @@ mod tests {
                 "ROLLBACK".to_owned()
             ],
             "la tercera sentencia no se ejecuta"
+        );
+        assert_eq!(harness.audit.entries()[0].outcome(), AuditOutcome::Error);
+    }
+
+    fn ok_outcome(kind: StatementKind) -> AppResult<QueryOutcome> {
+        Ok(QueryOutcome::new(Vec::new(), 0, Some(0), 0, false, kind))
+    }
+
+    #[test]
+    fn f_09_4_issue_66_cancelling_between_steps_rolls_back_with_a_live_ctx() {
+        let harness = harness(
+            postgres_profile(Environment::Dev),
+            Arc::new(FakeExecutor::cancelling_on(executed_create_table("a"))),
+            Arc::new(FakeSigner::valid()),
+        );
+        let plan = plan(
+            vec![
+                step(1, &create_table("a"), RiskDto::Safe),
+                step(2, &create_table("b"), RiskDto::Safe),
+            ],
+            false,
+        );
+
+        let outcome = pollster::block_on(
+            harness
+                .handler
+                .handle(message(plan), &Ctx::with_cancel(CancelToken::new())),
+        )
+        .expect("cancelada");
+
+        assert!(!outcome.applied);
+        assert_eq!(
+            outcome.error.as_ref().map(|error| error.code.as_str()),
+            Some("schema.cancelled")
+        );
+        assert_eq!(
+            harness.executor.statements(),
+            vec![
+                "BEGIN".to_owned(),
+                executed_create_table("a"),
+                "ROLLBACK".to_owned()
+            ]
+        );
+        assert_eq!(
+            harness.executor.cancelled_ctx().last(),
+            Some(&false),
+            "el ROLLBACK no puede heredar la cancelación: la sesión debe quedar limpia"
+        );
+        assert_eq!(
+            harness.audit.entries()[0].outcome(),
+            AuditOutcome::Cancelled
+        );
+    }
+
+    #[test]
+    fn f_09_4_issue_66_a_failed_commit_triggers_an_explicit_rollback() {
+        let harness = harness(
+            postgres_profile(Environment::Dev),
+            Arc::new(FakeExecutor::scripted(vec![
+                ok_outcome(StatementKind::Other),
+                ok_outcome(StatementKind::Ddl),
+                Err(DomainError::new("pg.query_failed", "COMMIT rechazado")),
+                ok_outcome(StatementKind::Other),
+            ])),
+            Arc::new(FakeSigner::valid()),
+        );
+        let plan = plan(vec![step(1, &create_table("a"), RiskDto::Safe)], false);
+
+        let outcome = pollster::block_on(harness.handler.handle(message(plan), &Ctx::new()))
+            .expect("el comando termina con el resultado");
+
+        assert!(!outcome.applied);
+        assert_eq!(
+            outcome.error.as_ref().map(|error| error.code.as_str()),
+            Some("pg.query_failed")
+        );
+        assert_eq!(
+            harness.executor.statements(),
+            vec![
+                "BEGIN".to_owned(),
+                executed_create_table("a"),
+                "COMMIT".to_owned(),
+                "ROLLBACK".to_owned()
+            ]
         );
         assert_eq!(harness.audit.entries()[0].outcome(), AuditOutcome::Error);
     }

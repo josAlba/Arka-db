@@ -58,6 +58,12 @@ impl Default for PostgresQueryExecutor {
     }
 }
 
+impl arka_db_core::query::application::SessionInvalidator for PostgresQueryExecutor {
+    fn invalidate(&self, connection: &arka_db_core::connections::ConnectionId) {
+        self.sessions.remove_connection(connection.as_str());
+    }
+}
+
 #[async_trait::async_trait]
 impl QueryExecutor for PostgresQueryExecutor {
     async fn execute(

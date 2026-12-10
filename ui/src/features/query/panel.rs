@@ -992,6 +992,13 @@ pub fn QueryPanel() -> impl IntoView {
         })
     });
 
+    // El historial guarda «la consulta actual» leyendo este espejo del editor (#70).
+    Effect::new(move |_| {
+        let sql = state.sql.get();
+        workspace.current_sql.set(sql);
+    });
+    on_cleanup(move || workspace.current_sql.set(String::new()));
+
     let editor_state = EditorState::new(
         state.sql,
         state.selection,

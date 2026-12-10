@@ -11,7 +11,9 @@ use arka_db_core::catalog::{
 };
 use arka_db_core::connections::ConnectionSecrets;
 use arka_db_core::connections::{ConnectionId, ConnectionProfile, EngineKind};
-use arka_db_core::shared::{AppResult, Clock, DomainError};
+use arka_db_core::shared::{AppResult, Clock, Ctx, DomainError};
+
+use crate::catalog_router::ensure_catalog_active;
 use rusqlite::{Connection, OpenFlags};
 
 pub struct SqliteCatalogReader {
@@ -30,7 +32,9 @@ impl CatalogReader for SqliteCatalogReader {
         &self,
         profile: &ConnectionProfile,
         _secrets: &ConnectionSecrets,
+        ctx: &Ctx,
     ) -> AppResult<CatalogSnapshot> {
+        ensure_catalog_active(ctx)?;
         let path = profile
             .location()
             .sqlite_path()
@@ -45,16 +49,19 @@ impl CatalogReader for SqliteCatalogReader {
 
         let connection_id = profile.id().clone();
         let clock = Arc::clone(&self.clock);
+        let ctx = ctx.clone();
 
-        tokio::task::spawn_blocking(move || read_snapshot(&connection_id, &path, clock.as_ref()))
-            .await
-            .map_err(|error| {
-                DomainError::new(
-                    "sqlite.join-failed",
-                    "La lectura del catálogo se interrumpió",
-                )
-                .with_detail("cause", error.to_string())
-            })?
+        tokio::task::spawn_blocking(move || {
+            read_snapshot(&connection_id, &path, clock.as_ref(), &ctx)
+        })
+        .await
+        .map_err(|error| {
+            DomainError::new(
+                "sqlite.join-failed",
+                "La lectura del catálogo se interrumpió",
+            )
+            .with_detail("cause", error.to_string())
+        })?
     }
 }
 
@@ -62,6 +69,7 @@ fn read_snapshot(
     connection_id: &ConnectionId,
     path: &str,
     clock: &dyn Clock,
+    ctx: &Ctx,
 ) -> AppResult<CatalogSnapshot> {
     let connection = Connection::open_with_flags(
         path,
@@ -87,7 +95,7 @@ fn read_snapshot(
 
     let mut databases = Vec::new();
     for database in list_databases(&connection)? {
-        let schema = read_schema(&connection, &database)?;
+        let schema = read_schema(&connection, &database, ctx)?;
         databases.push(Database::new(database, vec![schema])?);
     }
 
@@ -135,7 +143,7 @@ fn list_databases(connection: &Connection) -> AppResult<Vec<String>> {
     Ok(databases)
 }
 
-fn read_schema(connection: &Connection, database: &str) -> AppResult<Schema> {
+fn read_schema(connection: &Connection, database: &str, ctx: &Ctx) -> AppResult<Schema> {
     let sql = format!(
         "SELECT name, type FROM {}.sqlite_schema \
          WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' \
@@ -165,6 +173,7 @@ fn read_schema(connection: &Connection, database: &str) -> AppResult<Schema> {
 
     let mut tables = Vec::new();
     for row in rows {
+        ensure_catalog_active(ctx)?;
         let (name, object_type) = row.map_err(|error| {
             sqlite_error(
                 "sqlite.introspection_failed",
@@ -434,7 +443,7 @@ mod tests {
 
         let reader = SqliteCatalogReader::new(Arc::new(FixedClock));
         let snapshot = reader
-            .snapshot(&profile(&path), &ConnectionSecrets::default())
+            .snapshot(&profile(&path), &ConnectionSecrets::default(), &Ctx::new())
             .await
             .expect("snapshot");
 
@@ -484,10 +493,29 @@ mod tests {
         let missing = std::env::temp_dir().join("arka-db-missing-catalog-file.sqlite");
 
         let error = reader
-            .snapshot(&profile(&missing), &ConnectionSecrets::default())
+            .snapshot(
+                &profile(&missing),
+                &ConnectionSecrets::default(),
+                &Ctx::new(),
+            )
             .await
             .expect_err("archivo inexistente");
 
         assert_eq!(error.code(), "sqlite.open_failed");
+    }
+
+    #[tokio::test]
+    async fn f_02_1_issue_64_cancelled_snapshot_stops_with_a_stable_code() {
+        let reader = SqliteCatalogReader::new(Arc::new(FixedClock));
+        let missing = std::env::temp_dir().join("arka-db-cancelled-catalog-file.sqlite");
+        let ctx = Ctx::new();
+        ctx.cancel();
+
+        let error = reader
+            .snapshot(&profile(&missing), &ConnectionSecrets::default(), &ctx)
+            .await
+            .expect_err("cancelado");
+
+        assert_eq!(error.code(), "catalog.cancelled");
     }
 }

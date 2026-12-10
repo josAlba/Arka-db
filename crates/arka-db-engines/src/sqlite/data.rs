@@ -21,7 +21,7 @@ use arka_db_core::shared::{AppResult, Ctx, DomainError};
 use rusqlite::types::{Value as SqlValue, ValueRef};
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 
-use crate::data_sql::{guard_write, preview, qualified_name, DataDialect};
+use crate::data_sql::{ensure_row_matched, guard_write, preview, qualified_name, DataDialect};
 
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 
@@ -186,7 +186,7 @@ fn apply_blocking(path: &str, request: &DataApplyRequest, ctx: &Ctx) -> AppResul
         .map_err(|error| sqlite_error(error, ctx))?;
     let mut affected = 0u64;
 
-    for patch in request.patches() {
+    for (row, patch) in request.patches().iter().enumerate() {
         if ctx.is_cancelled() {
             let _ = transaction.rollback();
             return Err(cancelled());
@@ -195,6 +195,10 @@ fn apply_blocking(path: &str, request: &DataApplyRequest, ctx: &Ctx) -> AppResul
         let changed = transaction
             .execute(&sql, rusqlite::params_from_iter(values.iter()))
             .map_err(|error| sqlite_error(error, ctx))?;
+        if let Err(conflict) = ensure_row_matched(changed as u64, row) {
+            let _ = transaction.rollback();
+            return Err(conflict);
+        }
         affected = affected.saturating_add(changed as u64);
     }
 
@@ -379,7 +383,12 @@ fn validate_patch(patch: &RowPatch, shape: &TableShape, table: &str) -> AppResul
         .with_detail("table", table));
     }
 
-    for edit in patch.primary_key().iter().chain(patch.changes().iter()) {
+    for edit in patch
+        .primary_key()
+        .iter()
+        .chain(patch.changes().iter())
+        .chain(patch.expected().iter())
+    {
         if !shape.has_column(edit.column()) {
             return Err(unknown_column(edit.column()));
         }
@@ -398,6 +407,7 @@ fn patch_sql(schema: &str, table: &str, patch: &RowPatch) -> AppResult<(String, 
             conditions.push(format!("{} = ?", dialect.quote(edit.column())?));
             values.push(sqlite_value(edit.value())?);
         }
+        push_expected(patch, &mut conditions, &mut values)?;
         return Ok((
             format!("DELETE FROM {target} WHERE {}", conditions.join(" AND ")),
             values,
@@ -414,6 +424,7 @@ fn patch_sql(schema: &str, table: &str, patch: &RowPatch) -> AppResult<(String, 
         conditions.push(format!("{} = ?", dialect.quote(edit.column())?));
         values.push(sqlite_value(edit.value())?);
     }
+    push_expected(patch, &mut conditions, &mut values)?;
 
     Ok((
         format!(
@@ -423,6 +434,20 @@ fn patch_sql(schema: &str, table: &str, patch: &RowPatch) -> AppResult<(String, 
         ),
         values,
     ))
+}
+
+/// Valores originales en el `WHERE` (concurrencia optimista, #67).
+fn push_expected(
+    patch: &RowPatch,
+    conditions: &mut Vec<String>,
+    values: &mut Vec<SqlValue>,
+) -> AppResult<()> {
+    let dialect = DataDialect::Sqlite;
+    for edit in patch.expected() {
+        conditions.push(dialect.null_safe_equals(&dialect.quote(edit.column())?, "?"));
+        values.push(sqlite_value(edit.value())?);
+    }
+    Ok(())
 }
 
 fn sqlite_value(value: &CellValue) -> AppResult<SqlValue> {
@@ -754,6 +779,66 @@ mod tests {
             .expect("página");
         assert_eq!(page.rows().len(), 1);
         assert_eq!(page.total(), Some(1));
+    }
+
+    #[tokio::test]
+    async fn f_08_4_issue_67_a_row_changed_by_someone_else_is_a_conflict_not_a_lost_update() {
+        let directory = tempfile::tempdir().expect("dir");
+        let path = directory.path().join("data.db");
+        seed(&path);
+        let adapter = SqliteData::new();
+        let profile = profile(&path, Environment::Dev);
+        let secrets = ConnectionSecrets::default();
+        let text = |value: &str| CellValue::Text(value.to_owned());
+        let name = |value: &str| CellEdit::new("name", text(value)).expect("nombre");
+
+        // Otra sesión renombra a «Ana» después de que la leyéramos.
+        Connection::open(&path)
+            .expect("abrir")
+            .execute("UPDATE customers SET name = 'Ana B' WHERE id = 1", [])
+            .expect("edición concurrente");
+
+        let stale = RowPatch::new(vec![patch_id(1)], vec![name("Ana María")])
+            .expect("fila")
+            .with_expected(vec![name("Ana")])
+            .expect("original");
+        let second = RowPatch::new(
+            vec![patch_id(2)],
+            vec![CellEdit::new("name", text("Luisa")).expect("nombre")],
+        )
+        .expect("fila");
+        let request = DataApplyRequest::new("", "main", "customers", vec![second, stale], None)
+            .expect("petición");
+        let error = adapter
+            .apply(&profile, &secrets, &request, &Ctx::new())
+            .await
+            .expect_err("conflicto");
+        assert_eq!(error.code(), "data.conflict");
+        assert_eq!(error.details().get("row").map(String::as_str), Some("2"));
+
+        let page = adapter
+            .page(&profile, &secrets, &page_request(), &Ctx::new())
+            .await
+            .expect("página");
+        assert_eq!(page.rows()[0][1], text("Ana B"), "no se sobrescribe");
+        assert_eq!(
+            page.rows()[1][1],
+            text("Luis"),
+            "la transacción se revierte"
+        );
+
+        // Con el original correcto (y NULL-safe) la edición se aplica.
+        let fresh = RowPatch::new(vec![patch_id(1)], vec![name("Ana María")])
+            .expect("fila")
+            .with_expected(vec![name("Ana B")])
+            .expect("original");
+        let request =
+            DataApplyRequest::new("", "main", "customers", vec![fresh], None).expect("petición");
+        let result = adapter
+            .apply(&profile, &secrets, &request, &Ctx::new())
+            .await
+            .expect("sin conflicto");
+        assert_eq!(result.affected(), 1);
     }
 
     #[tokio::test]

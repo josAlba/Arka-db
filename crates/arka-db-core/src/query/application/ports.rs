@@ -21,6 +21,15 @@ pub trait QueryExecutor: Send + Sync {
     ) -> AppResult<QueryOutcome>;
 }
 
+/// Descarta las sesiones reutilizables de una conexión (#69).
+///
+/// Tras restaurar un archivo SQLite, la sesión cacheada seguiría viendo el inodo anterior; en
+/// Windows, además, un fichero abierto no se puede reemplazar. Es infalible: invalidar una
+/// conexión sin sesiones no hace nada.
+pub trait SessionInvalidator: Send + Sync {
+    fn invalidate(&self, connection: &ConnectionId);
+}
+
 /// Lectura mínima de perfiles para una query (CQRS: sin métodos de escritura).
 pub trait ConnectionReader: Send + Sync {
     fn find(&self, id: &ConnectionId) -> AppResult<Option<ConnectionProfile>>;

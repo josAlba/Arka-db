@@ -150,6 +150,10 @@ pub struct RunRedisCommand {
     /// Confirmación explícita para comandos destructivos (`FLUSHALL`, `FLUSHDB`, `CONFIG SET`…).
     #[serde(default)]
     pub confirm_destructive: bool,
+    /// Confirmación tipada: en producción, un comando destructivo exige el nombre exacto de la
+    /// conexión, igual que el SQL destructivo y la edición de datos.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_typed: Option<String>,
 }
 
 impl Message for RunRedisCommand {

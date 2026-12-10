@@ -81,6 +81,10 @@ pub struct RowChangeDto {
     pub primary_key: Vec<ColumnChangeDto>,
     #[serde(default)]
     pub changes: Vec<ColumnChangeDto>,
+    /// Valores originales de la fila (columnas editadas y versión/`updated_at` si existe) para
+    /// la concurrencia optimista: si ya no coinciden, el motor devuelve `data.conflict`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected: Vec<ColumnChangeDto>,
 }
 
 /// Aplica cambios de filas con seguridad.

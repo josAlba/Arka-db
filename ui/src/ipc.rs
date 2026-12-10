@@ -361,17 +361,19 @@ pub async fn redis_key(connection: String, key: String) -> Result<RedisKeyValueD
 
 /// Ejecuta un comando de la consola Redis.
 ///
-/// `confirm_destructive` solo viaja a `true` cuando la persona lo ha confirmado en la UI; el
-/// motor vuelve a comprobar el modo solo lectura y la guardia de comandos destructivos.
+/// `confirm_destructive` solo viaja a `true` cuando la persona lo ha confirmado en la UI y, en
+/// producción, `confirm_typed` lleva el nombre de la conexión tecleado (#61); el motor vuelve a comprobar el modo solo lectura y la guardia de comandos destructivos.
 pub async fn redis_command(
     connection: String,
     command: String,
     confirm_destructive: bool,
+    confirm_typed: Option<String>,
 ) -> Result<RedisReplyDto, IpcError> {
     send(RunRedisCommand {
         connection,
         command,
         confirm_destructive,
+        confirm_typed,
     })
     .await
 }
@@ -832,6 +834,7 @@ where
             database,
             sql,
             max_rows,
+            statement_timeout_ms,
             continue_on_error,
             confirmation,
         };

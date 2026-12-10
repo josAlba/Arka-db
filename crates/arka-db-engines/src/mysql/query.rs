@@ -17,7 +17,8 @@ use arka_db_core::query::{
 use arka_db_core::shared::{AppResult, Ctx, DomainError};
 use mysql_async::{prelude::Queryable, Pool, Value};
 
-use super::catalog::{connect, mysql_error};
+use super::catalog::{connect_cancellable, mysql_error};
+use crate::connect_guard::{bounded_connect, CONNECT_TIMEOUT};
 use crate::session_cache::{connect_detail, session_key, SessionCache};
 
 const BATCH_SIZE: usize = 256;
@@ -40,6 +41,12 @@ impl MySqlQueryExecutor {
 impl Default for MySqlQueryExecutor {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl arka_db_core::query::application::SessionInvalidator for MySqlQueryExecutor {
+    fn invalidate(&self, connection: &arka_db_core::connections::ConnectionId) {
+        self.sessions.remove_connection(connection.as_str());
     }
 }
 
@@ -87,13 +94,19 @@ impl QueryExecutor for MySqlQueryExecutor {
         let key = session_key(profile);
         let (pool, mut connection, reused) =
             match key.as_deref().and_then(|key| self.sessions.get(key)) {
-                Some(pool) => match pool.get_conn().await {
+                Some(pool) => match bounded_connect(
+                    "mysql",
+                    async { pool.get_conn().await.map_err(mysql_error) },
+                    ctx,
+                    CONNECT_TIMEOUT,
+                )
+                .await
+                {
                     Ok(connection) => (pool, connection, true),
                     Err(error) => {
                         if let Some(key) = &key {
                             self.sessions.remove(key);
                         }
-                        let error = mysql_error(error);
                         let _ = timeline.failed(
                             QueryPhase::Connect,
                             connect_started,
@@ -113,11 +126,12 @@ impl QueryExecutor for MySqlQueryExecutor {
                         return Err(error);
                     }
                 },
-                None => match connect(
+                None => match connect_cancellable(
                     target,
                     profile.tls(),
                     secrets,
                     profile.read_only().is_locked(),
+                    ctx,
                 )
                 .await
                 {

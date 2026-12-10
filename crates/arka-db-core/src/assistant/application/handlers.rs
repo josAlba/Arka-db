@@ -249,13 +249,14 @@ impl SchemaSource {
         &self,
         target: &ContextTargetDto,
         context_length: Option<u32>,
+        ctx: &Ctx,
     ) -> AppResult<SchemaContext> {
         let id = ConnectionId::new(target.connection.as_str())?;
         let profile = self.repository.find(&id)?.ok_or_else(|| {
             DomainError::new("catalog.connection-not-found", "La conexión no existe")
         })?;
         let secrets = self.secrets.resolve(&profile)?;
-        let snapshot = self.reader.snapshot(&profile, &secrets).await?;
+        let snapshot = self.reader.snapshot(&profile, &secrets, ctx).await?;
         let database = snapshot
             .databases()
             .iter()
@@ -285,10 +286,10 @@ impl PreviewContextHandler {
 
 #[async_trait::async_trait]
 impl Handler<PreviewContext> for PreviewContextHandler {
-    async fn handle(&self, message: PreviewContext, _ctx: &Ctx) -> AppResult<ContextPreviewDto> {
+    async fn handle(&self, message: PreviewContext, ctx: &Ctx) -> AppResult<ContextPreviewDto> {
         let length = self.settings.get()?.ai.context_length();
         let context = match &message.target {
-            Some(target) => Some(self.schema.context(target, length).await?),
+            Some(target) => Some(self.schema.context(target, length, ctx).await?),
             None => None,
         };
         let text = system_prompt(context.as_ref());
@@ -327,7 +328,7 @@ impl AskAssistantHandler {
 
 #[async_trait::async_trait]
 impl Handler<AskAssistant> for AskAssistantHandler {
-    async fn handle(&self, message: AskAssistant, _ctx: &Ctx) -> AppResult<AssistantAnswerDto> {
+    async fn handle(&self, message: AskAssistant, ctx: &Ctx) -> AppResult<AssistantAnswerDto> {
         let ai = self.settings.get()?.ai;
         let (Some(model), Some(key)) = (ai.model(), self.keys.get()?) else {
             return Err(not_configured());
@@ -343,7 +344,11 @@ impl Handler<AskAssistant> for AskAssistantHandler {
             ));
         }
         let context = match &message.target {
-            Some(target) => Some(self.schema.context(target, ai.context_length()).await?),
+            Some(target) => Some(
+                self.schema
+                    .context(target, ai.context_length(), ctx)
+                    .await?,
+            ),
             None => None,
         };
         let request = CompletionRequest {
@@ -403,7 +408,7 @@ fn empty_instruction() -> DomainError {
 
 #[async_trait::async_trait]
 impl Handler<RewriteSql> for RewriteSqlHandler {
-    async fn handle(&self, message: RewriteSql, _ctx: &Ctx) -> AppResult<SqlRewriteSuggestionDto> {
+    async fn handle(&self, message: RewriteSql, ctx: &Ctx) -> AppResult<SqlRewriteSuggestionDto> {
         let ai = self.settings.get()?.ai;
         let (Some(model), Some(key)) = (ai.model(), self.keys.get()?) else {
             return Err(not_configured());
@@ -414,7 +419,7 @@ impl Handler<RewriteSql> for RewriteSqlHandler {
         }
         let context = self
             .schema
-            .context(&message.target, ai.context_length())
+            .context(&message.target, ai.context_length(), ctx)
             .await?;
         let system = rewrite_system_prompt(&message.dialect, Some(&context));
         let user = rewrite_user_prompt(
@@ -620,6 +625,7 @@ mod tests {
             &self,
             profile: &ConnectionProfile,
             _secrets: &ConnectionSecrets,
+            _ctx: &Ctx,
         ) -> AppResult<CatalogSnapshot> {
             let column = Column::new("id", 1, "INTEGER", false, true, None)?;
             let table = Table::new(

@@ -138,6 +138,9 @@ pub struct Workspace {
     pub optimize_open: RwSignal<bool>,
     /// SQL que «Abrir en el editor» deja pendiente; el panel lo consume y lo limpia.
     pub editor_sql: RwSignal<Option<String>>,
+    /// SQL visible ahora en el editor; el panel lo escribe en cada edición y lo vacía al
+    /// desmontarse. Lo lee «Guardar consulta actual» (#70).
+    pub current_sql: RwSignal<String>,
     /// Ubicación del panel de consulta (derecha o arriba); no remonta el panel.
     pub query_placement: RwSignal<QueryPlacement>,
     /// El panel de consulta está visible dentro de la base abierta (F-06).
@@ -192,6 +195,7 @@ impl Workspace {
             history_open: RwSignal::new(false),
             optimize_open: RwSignal::new(false),
             editor_sql: RwSignal::new(None),
+            current_sql: RwSignal::new(String::new()),
             query_placement: RwSignal::new(QueryPlacement::default()),
             query_visible: RwSignal::new(true),
             query_docked: RwSignal::new(QueryPlacement::Right),
@@ -478,6 +482,15 @@ impl Workspace {
             self.selected.set(None);
             self.open.set(Some(db));
         }
+    }
+
+    /// `true` si hay un diálogo u overlay del espacio de trabajo abierto (conexión, Salud,
+    /// Historial o asesor). Mientras lo haya, `Esc` es suyo y no abandona la base (#65).
+    pub fn overlay_open_untracked(self) -> bool {
+        self.dialog.with_untracked(Option::is_some)
+            || self.health_open.get_untracked()
+            || self.history_open.get_untracked()
+            || self.optimize_open.get_untracked()
     }
 
     pub fn leave(self) {

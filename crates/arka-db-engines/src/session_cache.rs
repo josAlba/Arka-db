@@ -128,6 +128,15 @@ impl<V> SessionCache<V> {
         state.order.retain(|candidate| candidate != key);
     }
 
+    /// Descarta todas las sesiones de una conexión, sea cual sea el resto de la clave (#69).
+    pub(crate) fn remove_connection(&self, connection: &str) {
+        let mut prefix = String::new();
+        push_field(&mut prefix, connection);
+        let mut state = self.lock();
+        state.entries.retain(|key, _| !key.starts_with(&prefix));
+        state.order.retain(|key| !key.starts_with(&prefix));
+    }
+
     fn lock(&self) -> MutexGuard<'_, CacheState<V>> {
         self.inner
             .lock()
@@ -210,6 +219,28 @@ mod tests {
         assert_eq!(cache.get("key-1").as_deref(), Some("value-1"));
         assert_eq!(cache.get("key-32").as_deref(), Some("value-32"));
         assert_eq!(cache.lock().entries.len(), MAX_SESSIONS);
+    }
+
+    #[test]
+    fn f_18_2_issue_69_removing_a_connection_drops_all_its_sessions_only() {
+        let cache: SessionCache<String> = SessionCache::new();
+        let writable = session_key(&postgres_profile("ana")).expect("clave");
+        let other_user = session_key(&postgres_profile("luis")).expect("clave");
+        let other = format!("conn-10\u{1f}{}", "resto");
+        cache.insert(writable.clone(), "a".to_owned());
+        cache.insert(other_user.clone(), "b".to_owned());
+        cache.insert(other.clone(), "c".to_owned());
+
+        cache.remove_connection("conn-1");
+
+        assert_eq!(cache.get(&writable), None);
+        assert_eq!(cache.get(&other_user), None);
+        assert_eq!(
+            cache.get(&other).as_deref(),
+            Some("c"),
+            "conn-10 no es conn-1"
+        );
+        assert_eq!(cache.lock().order.len(), 1);
     }
 
     #[test]

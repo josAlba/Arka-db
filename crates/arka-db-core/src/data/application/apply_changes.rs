@@ -10,6 +10,8 @@ use crate::connections::application::{ConnectionReader, SecretReader, SessionUnl
 use crate::connections::domain::ConnectionId;
 use crate::data::application::{apply_result_to_dto, change_from_dto, DataWriter};
 use crate::data::domain::{DataApplyRequest, RowPatch};
+use crate::history::application::{AuditEvent, AuditTrail};
+use crate::history::domain::{AuditOutcome, AuditRisk};
 use crate::shared::{AppResult, Ctx, DomainError, Handler};
 
 pub struct ApplyDataChangesHandler {
@@ -18,6 +20,8 @@ pub struct ApplyDataChangesHandler {
     writer: Arc<dyn DataWriter>,
     /// Desbloqueo de escritura por sesión (F-01.3). Sin él, producción sigue bloqueada.
     session: Option<Arc<dyn SessionUnlocks>>,
+    /// Auditoría de la mutación (F-11.3, #68).
+    audit: Option<AuditTrail>,
 }
 
 impl ApplyDataChangesHandler {
@@ -31,7 +35,14 @@ impl ApplyDataChangesHandler {
             secrets,
             writer,
             session: None,
+            audit: None,
         }
+    }
+
+    /// Registra cada `data.apply` que llega al motor en la auditoría local.
+    pub fn with_audit(mut self, audit: AuditTrail) -> Self {
+        self.audit = Some(audit);
+        self
     }
 
     /// Habilita el desbloqueo explícito de la sesión actual para escribir en producción.
@@ -92,7 +103,12 @@ impl Handler<data_dto::DataApply> for ApplyDataChangesHandler {
                 .into_iter()
                 .map(change_from_dto)
                 .collect::<AppResult<Vec<_>>>()?;
-            patches.push(RowPatch::new(primary_key, changes)?);
+            let expected = row
+                .expected
+                .into_iter()
+                .map(change_from_dto)
+                .collect::<AppResult<Vec<_>>>()?;
+            patches.push(RowPatch::new(primary_key, changes)?.with_expected(expected)?);
         }
 
         let request = DataApplyRequest::new(
@@ -104,8 +120,36 @@ impl Handler<data_dto::DataApply> for ApplyDataChangesHandler {
         )?;
 
         let secrets = self.secrets.resolve(&profile)?;
-        let result = self.writer.apply(&profile, &secrets, &request, ctx).await?;
-        Ok(apply_result_to_dto(&result))
+        let started = self.audit.as_ref().map(AuditTrail::now);
+        let result = self.writer.apply(&profile, &secrets, &request, ctx).await;
+        if let (Some(audit), Some(started)) = (&self.audit, started) {
+            let risk = if request.patches().iter().any(RowPatch::is_delete) {
+                AuditRisk::Destructive
+            } else {
+                AuditRisk::Write
+            };
+            audit.record(
+                started,
+                AuditEvent {
+                    connection: profile.id().as_str().to_owned(),
+                    action: "data.apply",
+                    // La vista previa usa placeholders: nunca lleva valores.
+                    sql_redacted: result
+                        .as_ref()
+                        .ok()
+                        .map(|result| result.sql_preview().to_owned()),
+                    risk,
+                    rows: result.as_ref().ok().map(|result| result.affected()),
+                    outcome: match &result {
+                        Ok(_) => AuditOutcome::Success,
+                        Err(_) if ctx.is_cancelled() => AuditOutcome::Cancelled,
+                        Err(_) => AuditOutcome::Error,
+                    },
+                    origin: "data",
+                },
+            );
+        }
+        Ok(apply_result_to_dto(&result?))
     }
 }
 
@@ -124,6 +168,7 @@ mod tests {
         ConnectionName, ConnectionProfile, ConnectionSecrets, Environment, SqlitePath,
     };
     use crate::data::domain::{DataApplyRequest as DomainApplyRequest, DataApplyResult};
+    use crate::history::domain::{AuditOutcome, AuditRisk};
     use crate::query::CellValue;
 
     #[derive(Default)]
@@ -192,6 +237,7 @@ mod tests {
                     column: "name".to_owned(),
                     value: CellValueDto::Text("Ana".to_owned()),
                 }],
+                expected: Vec::new(),
             }],
             confirm_typed: confirm_typed.map(str::to_owned),
         }
@@ -216,6 +262,62 @@ mod tests {
             requests[0].patches()[0].primary_key()[0].value(),
             &CellValue::Int(7)
         );
+    }
+
+    #[test]
+    fn f_08_4_issue_67_original_values_reach_the_writer() {
+        let writer = Arc::new(FakeWriter::default());
+        let handler = handler(profile(Environment::Dev), Arc::clone(&writer));
+        let mut message = message(None);
+        message.changes[0].expected = vec![ColumnChangeDto {
+            column: "name".to_owned(),
+            value: CellValueDto::Text("Eva".to_owned()),
+        }];
+
+        pollster::block_on(handler.handle(message, &Ctx::new())).expect("aplicar");
+
+        let requests = writer.requests.lock().expect("lock").clone();
+        let expected = requests[0].patches()[0].expected();
+        assert_eq!(expected.len(), 1);
+        assert_eq!(expected[0].column(), "name");
+        assert_eq!(expected[0].value(), &CellValue::Text("Eva".to_owned()));
+    }
+
+    #[test]
+    fn f_11_3_issue_68_data_apply_is_audited_with_the_redacted_preview() {
+        let (trail, store) = crate::history::application::audit_test_support::trail();
+        let writer = Arc::new(FakeWriter::default());
+        let handler = handler(profile(Environment::Dev), Arc::clone(&writer)).with_audit(trail);
+
+        pollster::block_on(handler.handle(message(None), &Ctx::new())).expect("aplicar");
+
+        let entries = store.audit.lock().expect("lock").clone();
+        assert_eq!(entries.len(), 1);
+        let entry = &entries[0];
+        assert_eq!(entry.action(), "data.apply");
+        assert_eq!(entry.connection(), Some("conn-1"));
+        assert_eq!(entry.risk(), AuditRisk::Write);
+        assert_eq!(entry.outcome(), AuditOutcome::Success);
+        assert_eq!(entry.rows(), Some(1));
+        let sql = entry.sql_redacted().expect("sql");
+        assert!(sql.contains("$1") && !sql.contains("Ana"), "{sql}");
+    }
+
+    #[test]
+    fn f_11_3_issue_68_failed_and_destructive_data_apply_are_audited() {
+        let (trail, store) = crate::history::application::audit_test_support::trail();
+        let handler =
+            handler(profile(Environment::Dev), Arc::new(FakeWriter::rejecting())).with_audit(trail);
+        let mut delete = message(None);
+        delete.changes[0].changes.clear();
+
+        pollster::block_on(handler.handle(delete, &Ctx::new())).expect_err("fallo");
+
+        let entries = store.audit.lock().expect("lock").clone();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].risk(), AuditRisk::Destructive);
+        assert_eq!(entries[0].outcome(), AuditOutcome::Error);
+        assert_eq!(entries[0].sql_redacted(), None);
     }
 
     #[test]

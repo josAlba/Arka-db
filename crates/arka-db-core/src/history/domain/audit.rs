@@ -226,9 +226,90 @@ impl AuditPage {
     }
 }
 
+/// Retención de la auditoría (SDD 07: 90 días por defecto) con un tope de entradas para que
+/// el almacén local no crezca sin límite (#68).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuditRetention {
+    max_age_days: u32,
+    max_entries: u32,
+}
+
+impl AuditRetention {
+    pub const DEFAULT_MAX_AGE_DAYS: u32 = 90;
+    pub const DEFAULT_MAX_ENTRIES: u32 = 50_000;
+    const DAY_MS: i64 = 86_400_000;
+
+    pub fn new(max_age_days: u32, max_entries: u32) -> AppResult<Self> {
+        if max_age_days == 0 || max_entries == 0 {
+            return Err(DomainError::new(
+                "audit.invalid-retention",
+                "La retención de la auditoría debe conservar al menos un día y una entrada",
+            ));
+        }
+        Ok(Self {
+            max_age_days,
+            max_entries,
+        })
+    }
+
+    pub fn max_age_days(self) -> u32 {
+        self.max_age_days
+    }
+
+    pub fn max_entries(self) -> u32 {
+        self.max_entries
+    }
+
+    /// Las entradas anteriores a este instante se podan.
+    pub fn cutoff(self, now: Timestamp) -> Timestamp {
+        let age = i64::from(self.max_age_days).saturating_mul(Self::DAY_MS);
+        Timestamp::from_unix_millis(now.as_unix_millis().saturating_sub(age))
+    }
+}
+
+impl Default for AuditRetention {
+    fn default() -> Self {
+        Self {
+            max_age_days: Self::DEFAULT_MAX_AGE_DAYS,
+            max_entries: Self::DEFAULT_MAX_ENTRIES,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn f_11_3_issue_68_audit_retention_defaults_to_ninety_days() {
+        let retention = AuditRetention::default();
+        assert_eq!(retention.max_age_days(), 90);
+        assert!(retention.max_entries() > 0);
+
+        let now = Timestamp::from_unix_millis(100 * 86_400_000);
+        assert_eq!(
+            retention.cutoff(now),
+            Timestamp::from_unix_millis(10 * 86_400_000)
+        );
+        assert_eq!(
+            AuditRetention::default().cutoff(Timestamp::from_unix_millis(0)),
+            Timestamp::from_unix_millis(-90 * 86_400_000)
+        );
+    }
+
+    #[test]
+    fn f_11_3_issue_68_audit_retention_must_keep_something() {
+        assert_eq!(
+            AuditRetention::new(0, 10).expect_err("días").code(),
+            "audit.invalid-retention"
+        );
+        assert_eq!(
+            AuditRetention::new(30, 0).expect_err("entradas").code(),
+            "audit.invalid-retention"
+        );
+        let custom = AuditRetention::new(30, 500).expect("retención");
+        assert_eq!((custom.max_age_days(), custom.max_entries()), (30, 500));
+    }
 
     #[test]
     fn f_11_3_audit_entry_validates_action_and_origin() {

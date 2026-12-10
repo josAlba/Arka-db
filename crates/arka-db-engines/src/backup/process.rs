@@ -18,6 +18,9 @@ use tokio::process::{Child, Command};
 
 pub(crate) const CANCEL_POLL: Duration = Duration::from_millis(50);
 const STDERR_TAIL: usize = 4_000;
+/// Bytes de `stderr` que se conservan en memoria (#71). Se sigue drenando el pipe para que el
+/// hijo no se bloquee, pero solo se guarda el final, que es donde está el error.
+pub(crate) const STDERR_BUFFER: usize = 64 * 1024;
 
 pub(crate) fn cancelled() -> DomainError {
     DomainError::new("backup.cancelled", "La copia de seguridad se canceló")
@@ -78,6 +81,9 @@ pub(crate) async fn run(
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    // Grupo propio: cancelar mata también a los nietos (compresores, `sh -c`…) (#71).
+    #[cfg(unix)]
+    command.process_group(0);
 
     let mut child = command.spawn().map_err(|error| {
         io_error(
@@ -88,13 +94,10 @@ pub(crate) async fn run(
         .with_detail("tool", tool)
     })?;
 
-    let mut stderr_task = child.stderr.take().map(|mut stderr| {
-        tokio::spawn(async move {
-            let mut text = String::new();
-            let _ = stderr.read_to_string(&mut text).await;
-            text
-        })
-    });
+    let mut stderr_task = child
+        .stderr
+        .take()
+        .map(|stderr| tokio::spawn(async move { read_tail(stderr, STDERR_BUFFER).await }));
 
     let started = Instant::now();
     loop {
@@ -132,9 +135,53 @@ pub(crate) async fn run(
     }
 }
 
+/// Lee todo el flujo y devuelve como mucho sus últimos `max` bytes (texto con pérdida).
+pub(crate) async fn read_tail<R>(mut reader: R, max: usize) -> String
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    let mut tail: Vec<u8> = Vec::new();
+    let mut chunk = [0_u8; 8 * 1024];
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(read) => {
+                tail.extend_from_slice(&chunk[..read]);
+                if tail.len() > max {
+                    let excess = tail.len() - max;
+                    tail.drain(..excess);
+                }
+            }
+        }
+    }
+    String::from_utf8_lossy(&tail).into_owned()
+}
+
 async fn terminate(child: &mut Child) {
+    kill_group(child);
     let _ = child.kill().await;
 }
+
+/// Envía `SIGKILL` a todo el grupo del hijo, que es líder de su propio grupo (#71).
+///
+/// En Windows solo se mata el hijo directo; un árbol completo requeriría un Job Object.
+#[cfg(unix)]
+fn kill_group(child: &Child) {
+    let Some(pid) = child.id().and_then(|pid| libc::pid_t::try_from(pid).ok()) else {
+        return;
+    };
+    if pid <= 0 {
+        return;
+    }
+    // SAFETY: `killpg` no toca memoria de este proceso; `pid` es el líder de un grupo creado
+    // con `process_group(0)` y que aún no se ha recogido, así que no se reutilizó.
+    unsafe {
+        libc::killpg(pid, libc::SIGKILL);
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_group(_child: &Child) {}
 
 async fn close(task: Option<tokio::task::JoinHandle<String>>) -> String {
     match task {
@@ -304,6 +351,67 @@ mod tests {
         assert_eq!(
             destination_parent(Path::new("/tmp/copia.sql")),
             Path::new("/tmp")
+        );
+    }
+
+    #[tokio::test]
+    async fn f_18_1_issue_71_stderr_keeps_only_a_bounded_tail() {
+        let mut noisy = "x".repeat(STDERR_BUFFER * 3);
+        noisy.push_str("FINAL");
+
+        let tail = read_tail(noisy.as_bytes(), STDERR_BUFFER).await;
+
+        assert!(tail.len() <= STDERR_BUFFER);
+        assert!(
+            tail.ends_with("FINAL"),
+            "se conserva el final, que trae el error"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn f_18_1_issue_71_cancellation_kills_the_whole_process_group() {
+        let directory = tempfile::tempdir().expect("dir");
+        let pid_file = directory.path().join("grandchild.pid");
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg(format!(
+                "sleep 30 & echo $! > '{}'; wait",
+                pid_file.display()
+            ))
+            .stdin(Stdio::null());
+        let ctx = Ctx::new();
+        let canceller = ctx.clone();
+        let watched = pid_file.clone();
+        tokio::spawn(async move {
+            while !watched.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            canceller.cancel();
+        });
+
+        let error = run(command, "sh", Duration::from_secs(30), &ctx, &[])
+            .await
+            .expect_err("cancelado");
+        assert_eq!(error.code(), "backup.cancelled");
+
+        let pid = std::fs::read_to_string(&pid_file).expect("pid");
+        let proc_dir = format!("/proc/{}", pid.trim());
+        let mut alive = true;
+        for _ in 0..40 {
+            let state = std::fs::read_to_string(format!("{proc_dir}/stat")).unwrap_or_default();
+            // Muerto o zombi (huérfano a la espera de que init lo recoja).
+            if state.is_empty() || state.split_whitespace().nth(2) == Some("Z") {
+                alive = false;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            !alive,
+            "el nieto (p. ej. un compresor de pg_dump) no sobrevive"
         );
     }
 

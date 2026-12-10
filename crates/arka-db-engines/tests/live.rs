@@ -89,7 +89,7 @@ fn runtime() -> tokio::runtime::Runtime {
 
 async fn check(label: &str, profile: ConnectionProfile, secret: &str) {
     let snapshot = router()
-        .snapshot(&profile, &password(secret))
+        .snapshot(&profile, &password(secret), &Ctx::new())
         .await
         .unwrap_or_else(|error| panic!("{label}: {error:?}"));
     let summary: Vec<String> = snapshot
@@ -104,7 +104,7 @@ async fn check(label: &str, profile: ConnectionProfile, secret: &str) {
     println!("{label} {} → {summary:?}", snapshot.server_version());
 
     let wrong = router()
-        .snapshot(&profile, &password("incorrecta"))
+        .snapshot(&profile, &password("incorrecta"), &Ctx::new())
         .await
         .expect_err("contraseña incorrecta");
     assert_eq!(
@@ -846,7 +846,7 @@ fn f_01_6_connects_through_an_ssh_tunnel_with_a_passphrase() {
 
     runtime().block_on(async {
         let snapshot = reader
-            .snapshot(&profile, &secrets)
+            .snapshot(&profile, &secrets, &Ctx::new())
             .await
             .expect("por túnel");
         println!("túnel SSH → MariaDB {}", snapshot.server_version());
@@ -856,7 +856,7 @@ fn f_01_6_connects_through_an_ssh_tunnel_with_a_passphrase() {
             ..secrets
         };
         let error = reader
-            .snapshot(&profile, &wrong)
+            .snapshot(&profile, &wrong, &Ctx::new())
             .await
             .expect_err("passphrase");
         assert_eq!(error.code(), "ssh.tunnel-failed");
@@ -1118,7 +1118,7 @@ async fn advisor_findings_for(
         .expect("crear fixture");
 
     let catalog = router()
-        .snapshot(profile, secret)
+        .snapshot(profile, secret, &Ctx::new())
         .await
         .expect("catálogo real");
     let target = catalog
@@ -1453,6 +1453,77 @@ fn f_10_1_2_3_live_redis_keyspace_inspector_and_console() {
             .await
             .expect_err("cancelado");
         assert_eq!(error.code(), "redis.cancelled");
+
+        router
+            .run(&profile, &secret, &command(cleanup), false, &ctx)
+            .await
+            .expect("limpieza final");
+    });
+}
+
+/// #62: el inspector pagina hash/set/zset grandes y nunca devuelve más de 10 000 elementos.
+#[test]
+#[ignore = "necesita servidores reales"]
+fn f_10_2_live_redis_large_collections_are_capped_by_the_server() {
+    let Some(p) = port("ARKA_LIVE_REDIS") else {
+        return;
+    };
+    runtime().block_on(async {
+        let profile = profile(ConnectionProfile::redis, p, None, None);
+        let secret = password("arka-secret");
+        let router = KeyValueRouter::new();
+        let ctx = Ctx::new();
+        let command = |text: &str| RedisCommand::parse(text).expect("comando válido");
+        let cleanup = "DEL arka:big:hash arka:big:set arka:big:zset";
+        router
+            .run(&profile, &secret, &command(cleanup), false, &ctx)
+            .await
+            .expect("limpieza previa");
+
+        for batch in 0..30 {
+            let mut hset = String::from("HSET arka:big:hash");
+            let mut sadd = String::from("SADD arka:big:set");
+            let mut zadd = String::from("ZADD arka:big:zset");
+            for item in 0..500 {
+                let n = batch * 500 + item;
+                hset.push_str(&format!(" f{n} v{n}"));
+                sadd.push_str(&format!(" m{n}"));
+                zadd.push_str(&format!(" {n} m{n}"));
+            }
+            for text in [&hset, &sadd, &zadd] {
+                router
+                    .run(&profile, &secret, &command(text), false, &ctx)
+                    .await
+                    .expect("carga");
+            }
+        }
+
+        let hash = router
+            .key(&profile, &secret, "arka:big:hash", &ctx)
+            .await
+            .expect("hash");
+        let KeyValue::Hash(fields) = hash.value() else {
+            panic!("se esperaba un hash");
+        };
+        assert_eq!(fields.len(), 10_000);
+
+        let set = router
+            .key(&profile, &secret, "arka:big:set", &ctx)
+            .await
+            .expect("set");
+        let KeyValue::Set(members) = set.value() else {
+            panic!("se esperaba un set");
+        };
+        assert_eq!(members.len(), 10_000);
+
+        let zset = router
+            .key(&profile, &secret, "arka:big:zset", &ctx)
+            .await
+            .expect("zset");
+        let KeyValue::ZSet(scores) = zset.value() else {
+            panic!("se esperaba un zset");
+        };
+        assert_eq!(scores.len(), 10_000);
 
         router
             .run(&profile, &secret, &command(cleanup), false, &ctx)

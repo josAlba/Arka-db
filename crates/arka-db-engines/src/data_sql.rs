@@ -32,6 +32,28 @@ impl DataDialect {
             Self::MySql | Self::Sqlite => "?".to_owned(),
         }
     }
+
+    /// Igualdad que trata `NULL = NULL` como cierto: un valor original nulo también se protege.
+    pub(crate) fn null_safe_equals(self, column: &str, value: &str) -> String {
+        match self {
+            Self::Postgres => format!("{column} IS NOT DISTINCT FROM {value}"),
+            Self::MySql => format!("{column} <=> {value}"),
+            Self::Sqlite => format!("{column} IS {value}"),
+        }
+    }
+}
+
+/// Concurrencia optimista (F-08.4, #67): si la sentencia no tocó ninguna fila, alguien la
+/// cambió o la borró desde que se leyó. El adaptador revierte la transacción y no sobrescribe.
+pub(crate) fn ensure_row_matched(affected: u64, row: usize) -> AppResult<()> {
+    if affected == 0 {
+        return Err(DomainError::new(
+            "data.conflict",
+            "La fila cambió o se borró desde que se leyó: recarga los datos y vuelve a editar",
+        )
+        .with_detail("row", (row + 1).to_string()));
+    }
+    Ok(())
 }
 
 /// Resuelve el nombre cualificado (`esquema.tabla`) y cita cada parte.
@@ -65,6 +87,7 @@ pub(crate) fn preview(
                 ));
                 index += 1;
             }
+            push_expected(dialect, patch, &mut index, &mut conditions)?;
             statements.push(format!(
                 "DELETE FROM {target} WHERE {}",
                 conditions.join(" AND ")
@@ -88,6 +111,7 @@ pub(crate) fn preview(
                 ));
                 index += 1;
             }
+            push_expected(dialect, patch, &mut index, &mut conditions)?;
             statements.push(format!(
                 "UPDATE {target} SET {} WHERE {}",
                 assignments.join(", "),
@@ -97,6 +121,21 @@ pub(crate) fn preview(
     }
 
     Ok(statements.join(";\n"))
+}
+
+fn push_expected(
+    dialect: DataDialect,
+    patch: &RowPatch,
+    index: &mut usize,
+    conditions: &mut Vec<String>,
+) -> AppResult<()> {
+    for edit in patch.expected() {
+        conditions.push(
+            dialect.null_safe_equals(&dialect.quote(edit.column())?, &dialect.placeholder(*index)),
+        );
+        *index += 1;
+    }
+    Ok(())
 }
 
 /// Guardias de seguridad que repite cada adaptador de escritura.
@@ -194,6 +233,47 @@ mod tests {
             "UPDATE \"public\".\"customers\" SET \"name\" = $1, \"email\" = $2 WHERE \"id\" = $3"
         );
         assert!(!sql.contains("'x'"));
+    }
+
+    #[test]
+    fn f_08_4_issue_67_preview_adds_null_safe_conditions_for_the_original_values() {
+        let patch = RowPatch::new(vec![edit("id")], vec![edit("name")])
+            .expect("fila")
+            .with_expected(vec![edit("name"), edit("updated_at")])
+            .expect("originales");
+
+        let pg = preview(
+            DataDialect::Postgres,
+            "public",
+            "customers",
+            std::slice::from_ref(&patch),
+        )
+        .expect("pg");
+        assert_eq!(
+            pg,
+            "UPDATE \"public\".\"customers\" SET \"name\" = $1 WHERE \"id\" = $2 \
+             AND \"name\" IS NOT DISTINCT FROM $3 AND \"updated_at\" IS NOT DISTINCT FROM $4"
+        );
+
+        let mysql = preview(
+            DataDialect::MySql,
+            "shop",
+            "customers",
+            std::slice::from_ref(&patch),
+        )
+        .expect("mysql");
+        assert!(mysql.ends_with("WHERE `id` = ? AND `name` <=> ? AND `updated_at` <=> ?"));
+
+        let sqlite = preview(DataDialect::Sqlite, "main", "customers", &[patch]).expect("sqlite");
+        assert!(sqlite.ends_with("WHERE \"id\" = ? AND \"name\" IS ? AND \"updated_at\" IS ?"));
+    }
+
+    #[test]
+    fn f_08_4_issue_67_zero_affected_rows_is_a_stable_conflict() {
+        let error = ensure_row_matched(0, 2).expect_err("conflicto");
+        assert_eq!(error.code(), "data.conflict");
+        assert_eq!(error.details().get("row").map(String::as_str), Some("3"));
+        ensure_row_matched(1, 0).expect("fila encontrada");
     }
 
     #[test]

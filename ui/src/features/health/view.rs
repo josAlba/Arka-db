@@ -228,6 +228,9 @@ pub fn HealthDialog() -> impl IntoView {
     });
     let escape = window_event_listener(leptos::ev::keydown, move |event| {
         if event.key() == "Escape" {
+            // El diálogo es dueño de `Esc`: el ERD no debe abandonar la base (#65).
+            event.prevent_default();
+            event.stop_immediate_propagation();
             close();
         }
     });
