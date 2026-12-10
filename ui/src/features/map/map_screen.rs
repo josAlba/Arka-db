@@ -112,7 +112,9 @@ pub fn MapScreen() -> impl IntoView {
             .with(|map| map.as_ref().is_some_and(|map| !map.servers.is_empty()))
     });
     let is_open = Memo::new(move |_| workspace.open.with(Option::is_some));
-    let query_open = Memo::new(move |_| is_open.get() && workspace.query_visible.get());
+    let query_open = Memo::new(move |_| {
+        is_open.get() && workspace.query_visible.get() && workspace.queries_supported()
+    });
     let query_top = Memo::new(move |_| {
         query_open.get() && workspace.query_placement.get() == QueryPlacement::Top
     });
@@ -230,7 +232,9 @@ pub fn MapScreen() -> impl IntoView {
                 {move || workspace.error.get().map(|message| view! {
                     <p class="stage__error" role="alert">{message}</p>
                 })}
-                <Show when=move || is_open.get() && !workspace.query_visible.get()>
+                <Show when=move || {
+                    is_open.get() && !workspace.query_visible.get() && workspace.queries_supported()
+                }>
                     <button
                         type="button"
                         class="query-reopen"

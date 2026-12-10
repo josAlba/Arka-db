@@ -199,7 +199,7 @@ fn ErdView() -> impl IntoView {
                         role="tab"
                         class="er-tab"
                         aria-selected=move || data_open.get().to_string()
-                        disabled=move || workspace.selected.get().is_none()
+                        disabled=move || workspace.selected.get().is_none() || !workspace.queries_supported()
                         on:click=move |_| data_open.set(true)
                     >
                         "Datos"
@@ -207,7 +207,7 @@ fn ErdView() -> impl IntoView {
                 </div>
             </div>
             <div class="er-header__group er-header__group--end">
-            <Show when=move || workspace.selected.get().is_some()>
+            <Show when=move || workspace.selected.get().is_some() && workspace.queries_supported()>
                 <button
                     type="button"
                     class="button"
@@ -245,7 +245,7 @@ fn ErdView() -> impl IntoView {
                 <svg class="er-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 1.5v3h-3" /></svg>
                 <span class="er-action__label">"Actualizar"</span>
             </button>
-            <Show when=move || workspace.open.get().is_some()>
+            <Show when=move || workspace.open.get().is_some() && workspace.queries_supported()>
                 <button
                     type="button"
                     class="button"
@@ -315,7 +315,12 @@ fn ErdView() -> impl IntoView {
                         workspace,
                         db,
                         graph.clone(),
-                        Callback::new(move |_| data_open.set(true)),
+                        Callback::new(move |_| {
+                            // #77: sin consultas (InfluxDB) no hay vista de datos.
+                            if workspace.queries_supported() {
+                                data_open.set(true);
+                            }
+                        }),
                     )
                     .into_any(),
                 }

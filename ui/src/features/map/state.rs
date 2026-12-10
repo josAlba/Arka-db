@@ -474,9 +474,19 @@ impl Workspace {
             })
     }
 
-    /// «Ejecutar consulta» desde la paleta: solo tiene sentido con una base abierta.
+    /// `true` si la base abierta admite consultas (#77: InfluxDB es solo catálogo).
+    pub fn queries_supported(self) -> bool {
+        let engine = self
+            .open
+            .with(|open| open.as_ref().map(|db| db.connection.clone()))
+            .and_then(|connection| self.engine_of(&connection));
+        supports_queries(engine)
+    }
+
+    /// «Ejecutar consulta» desde la paleta: solo tiene sentido con una base abierta que admita
+    /// consultas.
     pub fn request_run(self) {
-        if self.open.with_untracked(Option::is_some) {
+        if self.open.with_untracked(Option::is_some) && self.queries_supported() {
             self.run_requested.set(true);
         }
     }
@@ -492,11 +502,16 @@ impl Workspace {
 
     pub fn enter(self, db: DbRef) {
         self.load_catalog(db.connection.clone());
+        let engine = self.engine_of(&db.connection);
         // Redis abre su propia vista; pedirle un grafo ER solo generaría un error.
-        if self.engine_of(&db.connection) != Some(EngineKindDto::Redis) {
+        if engine != Some(EngineKindDto::Redis) {
             self.load_graph(db.clone());
         }
         self.open_database(db);
+        // InfluxDB es catálogo Beta (#77): se ve su esquema, pero no se abre la consulta.
+        if !supports_queries(engine) {
+            self.query_visible.set(false);
+        }
     }
 
     /// Transición de estado de [`Workspace::enter`], sin E/S: muestra la consulta y cambia la
@@ -562,6 +577,12 @@ impl Default for Workspace {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Motores que admiten el panel de consulta. InfluxDB está en Beta solo como catálogo (#77);
+/// mientras el resumen de conexiones carga (`None`) no se bloquea nada.
+pub fn supports_queries(engine: Option<EngineKindDto>) -> bool {
+    engine != Some(EngineKindDto::Influxdb)
 }
 
 #[cfg(test)]
@@ -687,6 +708,16 @@ mod tests {
         workspace.request_run();
         workspace.open.set(Some(db("shop")));
         assert!(!workspace.take_run_request());
+    }
+
+    /// #77: InfluxDB es catálogo Beta: la UI no ofrece consultas sobre sus buckets. El resto
+    /// de motores (y un motor aún desconocido mientras carga el resumen) sí las ofrecen.
+    #[test]
+    fn f_19_3_issue_77_influxdb_offers_no_queries() {
+        assert!(!supports_queries(Some(EngineKindDto::Influxdb)));
+        assert!(supports_queries(Some(EngineKindDto::Postgres)));
+        assert!(supports_queries(Some(EngineKindDto::Sqlite)));
+        assert!(supports_queries(None));
     }
 
     /// #51: tras pedir ejecutar, abrir otra base o volver al mapa no auto-ejecuta nada.
