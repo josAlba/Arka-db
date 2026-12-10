@@ -293,6 +293,10 @@ docs/                         # SDD, ADR, brand, research
 - SQLite en el directorio de datos de la app: perfiles (sin secretos), grupos, ajustes, disposición, historial,
   consultas guardadas, instantáneas de catálogo y auditoría.
 - Migraciones versionadas y escritura atómica; copia de seguridad antes de migrar.
+- Perfiles, historial y ajustes abren conexiones propias al mismo fichero y los comandos Tauri corren en paralelo.
+  Todas pasan por `arka_db_infra::local_store::open`, que aplica `journal_mode = WAL`, `busy_timeout = 5000 ms`,
+  `synchronous = NORMAL` y `foreign_keys = ON`. Las escrituras compuestas (perfil + opciones, historial +
+  retención + auditoría, lote de ajustes) van en una transacción (#43).
 - Los secretos **nunca** se escriben en SQLite; solo referencias al llavero.
 - Exportación/importación de ajustes y conexiones sin secretos por defecto.
 

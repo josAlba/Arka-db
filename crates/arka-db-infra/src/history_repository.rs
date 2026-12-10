@@ -8,6 +8,7 @@
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
+use crate::local_store;
 use arka_db_core::history::application::{
     AuditReader, AuditWriter, HistoryReader, HistoryWriter, SavedQueryReader, SavedQueryWriter,
 };
@@ -77,7 +78,7 @@ impl SqliteHistoryRepository {
         path: impl AsRef<Path>,
         retention: HistoryRetention,
     ) -> AppResult<Self> {
-        let connection = Connection::open(path).map_err(|error| storage("open", error))?;
+        let connection = local_store::open(path).map_err(|error| storage("open", error))?;
         Self::initialize(connection, retention)
     }
 
@@ -86,7 +87,7 @@ impl SqliteHistoryRepository {
     }
 
     pub fn in_memory_with(retention: HistoryRetention) -> AppResult<Self> {
-        let connection = Connection::open_in_memory().map_err(|error| storage("open", error))?;
+        let connection = local_store::open_in_memory().map_err(|error| storage("open", error))?;
         Self::initialize(connection, retention)
     }
 
@@ -700,6 +701,21 @@ mod tests {
 
     fn filter(connection: Option<&str>) -> HistoryFilter {
         HistoryFilter::new(connection.map(str::to_owned), 50, 0)
+    }
+
+    #[test]
+    fn f_11_1_history_record_waits_for_a_concurrent_writer_of_the_local_store() {
+        use crate::local_store::tests::{hold_write_lock, journal_mode, temp_store};
+
+        let path = temp_store("history-concurrent");
+        let repository = SqliteHistoryRepository::open(&path).expect("almacén");
+
+        assert_eq!(journal_mode(&path), "wal");
+        let blocker = hold_write_lock(&path, std::time::Duration::from_millis(200));
+        let recorded = HistoryWriter::record(&repository, &history_entry("h-1", "conn-1", 1_000));
+        blocker.join().expect("bloqueador");
+
+        recorded.expect("sin database is locked");
     }
 
     #[test]

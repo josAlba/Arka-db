@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::local_store;
 use arka_db_core::connections::application::{ConnectionReader, ConnectionWriter};
 use arka_db_core::connections::{
     Appearance, ConnectionGroup, ConnectionId, ConnectionLocation, ConnectionName,
@@ -19,12 +20,12 @@ pub struct SqliteProfileRepository {
 
 impl SqliteProfileRepository {
     pub fn open(path: impl AsRef<Path>) -> AppResult<Self> {
-        let connection = Connection::open(path).map_err(|error| storage("open", error))?;
+        let connection = local_store::open(path).map_err(|error| storage("open", error))?;
         Self::initialize(connection)
     }
 
     pub fn in_memory() -> AppResult<Self> {
-        let connection = Connection::open_in_memory().map_err(|error| storage("open", error))?;
+        let connection = local_store::open_in_memory().map_err(|error| storage("open", error))?;
         Self::initialize(connection)
     }
 
@@ -516,6 +517,21 @@ mod tests {
             Environment::Dev,
         )
         .expect("perfil")
+    }
+
+    #[test]
+    fn f_01_5_repository_save_waits_for_a_concurrent_writer_of_the_local_store() {
+        use crate::local_store::tests::{hold_write_lock, journal_mode, temp_store};
+
+        let path = temp_store("profiles-concurrent");
+        let repository = SqliteProfileRepository::open(&path).expect("repo");
+
+        assert_eq!(journal_mode(&path), "wal");
+        let blocker = hold_write_lock(&path, std::time::Duration::from_millis(200));
+        let saved = repository.save(&profile("conn-1", "Tienda"));
+        blocker.join().expect("bloqueador");
+
+        saved.expect("sin database is locked");
     }
 
     #[test]

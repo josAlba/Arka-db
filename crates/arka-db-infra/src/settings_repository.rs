@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
+use crate::local_store;
 use arka_db_core::assistant::application::{SettingsReader, SettingsWriter};
 use arka_db_core::assistant::domain::{
     AiSettings, OnboardingState, Preferences, Settings, UserProfile,
@@ -19,7 +20,7 @@ pub struct SqliteSettingsRepository {
 
 impl SqliteSettingsRepository {
     pub fn open(path: impl AsRef<Path>) -> AppResult<Self> {
-        let connection = Connection::open(path).map_err(storage)?;
+        let connection = local_store::open(path).map_err(storage)?;
         connection
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
@@ -274,6 +275,21 @@ mod tests {
             Preferences::default()
         );
         std::fs::remove_file(path).expect("limpiar");
+    }
+
+    #[test]
+    fn f_13_settings_save_waits_for_a_concurrent_writer_of_the_local_store() {
+        use crate::local_store::tests::{hold_write_lock, journal_mode, temp_store};
+
+        let path = temp_store("settings-concurrent");
+        let repository = SqliteSettingsRepository::open(&path).expect("abrir");
+
+        assert_eq!(journal_mode(&path), "wal");
+        let blocker = hold_write_lock(&path, std::time::Duration::from_millis(200));
+        let saved = repository.save(&Settings::default());
+        blocker.join().expect("bloqueador");
+
+        saved.expect("sin database is locked");
     }
 
     #[test]
