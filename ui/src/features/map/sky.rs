@@ -14,6 +14,7 @@ use arka_db_contract::map::{DatabaseStatusDto, ServerNodeDto, ServerStatusDto};
 
 use crate::features::map::plate::{database_code, magnitude, server_code, short_count};
 use crate::features::starmap::geometry::{label_width, Rect, SpatialGrid};
+use crate::i18n::{t, tf};
 
 /// Separación base entre astros de un cúmulo (unidades de mundo).
 const SPACING: f64 = 44.0;
@@ -81,12 +82,12 @@ impl Cluster {
 
     pub fn status_label(&self) -> &'static str {
         if self.pending {
-            return "Comprobando";
+            return t("map.status.checking");
         }
         match self.status {
-            ServerStatusDto::Online => "En línea",
-            ServerStatusDto::Error => "Con error",
-            ServerStatusDto::Offline => "Sin conexión",
+            ServerStatusDto::Online => t("map.status.online"),
+            ServerStatusDto::Error => t("map.status.error"),
+            ServerStatusDto::Offline => t("map.status.offline"),
         }
     }
 
@@ -342,8 +343,23 @@ impl Sky {
     }
 }
 
-/// Nota que deja una conexión recién creada mientras se lee su catálogo.
-pub const READING_CATALOG: &str = "Leyendo catálogo…";
+/// Nota que deja una conexión recién creada mientras se lee su catálogo. Es un centinela
+/// de datos (lo escribe el estado del mapa); para pintarlo se usa [`reading_catalog`].
+pub const READING_CATALOG: &str = "Leyendo catálogo…"; // i18n-ignore: centinela de datos
+
+/// Texto visible de la nota «leyendo catálogo» en el idioma activo.
+pub fn reading_catalog() -> &'static str {
+    t("map.reading_catalog")
+}
+
+/// Error visible de un cúmulo: el centinela de lectura se traduce; el resto son datos.
+pub fn display_error(error: &str) -> String {
+    if error == READING_CATALOG {
+        reading_catalog().to_owned()
+    } else {
+        error.to_owned()
+    }
+}
 
 /* Navegación por teclado ---------------------------------------------------- */
 
@@ -411,11 +427,11 @@ pub fn next_cluster(sky: &Sky, current: Option<usize>, forward: bool) -> Option<
 
 /* Texto accesible ---------------------------------------------------------- */
 
-fn plural(count: u64, one: &str, many: &str) -> String {
+fn plural(count: u64, one: &'static str, many: &'static str) -> String {
     if count == 1 {
-        format!("1 {one}")
+        t(one).to_owned()
     } else {
-        format!("{} {many}", short_count(count))
+        tf(many, &[("count", &short_count(count))])
     }
 }
 
@@ -423,7 +439,10 @@ fn plural(count: u64, one: &str, many: &str) -> String {
 /// latencia.
 pub fn cluster_meta(cluster: &Cluster) -> String {
     let mut parts = vec![if cluster.read_only {
-        format!("{} · solo lectura", cluster.environment)
+        tf(
+            "map.meta.read_only",
+            &[("environment", &cluster.environment)],
+        )
     } else {
         cluster.environment.clone()
     }];
@@ -440,21 +459,30 @@ pub fn describe_cluster(sky: &Sky, cluster: usize) -> String {
     let Some(cluster) = sky.clusters.get(cluster) else {
         return String::new();
     };
-    let mut text = format!(
-        "Servidor {}, {}, {}, {}, {}, {}",
-        cluster.name,
-        cluster.code,
-        cluster.engine_name,
-        cluster.status_label(),
-        plural(cluster.count as u64, "base", "bases"),
-        cluster_meta(cluster),
+    let mut text = tf(
+        "map.describe.cluster",
+        &[
+            ("name", &cluster.name),
+            ("code", &cluster.code),
+            ("engine", cluster.engine_name),
+            ("status", cluster.status_label()),
+            (
+                "bases",
+                &plural(
+                    cluster.count as u64,
+                    "map.count.base_one",
+                    "map.count.base_many",
+                ),
+            ),
+            ("meta", &cluster_meta(cluster)),
+        ],
     );
     if let Some(error) = cluster
         .error
         .as_ref()
         .filter(|_| !cluster.online() && !cluster.pending)
     {
-        text.push_str(&format!(". {error}"));
+        text.push_str(&format!(". {}", display_error(error)));
     }
     text
 }
@@ -464,16 +492,31 @@ pub fn describe_star(sky: &Sky, star: usize) -> String {
         return String::new();
     };
     let cluster = &sky.clusters[item.cluster];
-    format!(
-        "{}, {}, en {} ({}), {} y {}, magnitud {}{}. Intro para entrar",
-        item.name,
-        item.code,
-        cluster.name,
-        cluster.status_label(),
-        plural(item.tables, "tabla", "tablas"),
-        plural(item.views, "vista", "vistas"),
-        item.magnitude,
-        if item.failed { ", con error" } else { "" },
+    tf(
+        "map.describe.star",
+        &[
+            ("name", &item.name),
+            ("code", &item.code),
+            ("server", &cluster.name),
+            ("status", cluster.status_label()),
+            (
+                "tables",
+                &plural(item.tables, "map.count.table_one", "map.count.table_many"),
+            ),
+            (
+                "views",
+                &plural(item.views, "map.count.view_one", "map.count.view_many"),
+            ),
+            ("magnitude", &item.magnitude.to_string()),
+            (
+                "failed",
+                if item.failed {
+                    t("map.describe.failed")
+                } else {
+                    ""
+                },
+            ),
+        ],
     )
 }
 

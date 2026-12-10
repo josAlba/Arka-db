@@ -8,6 +8,8 @@ use arka_db_contract::health::{
     QueryStatSourceDto, SizeScopeDto, SizeStatDto,
 };
 
+use crate::i18n::{t, tf};
+
 /// Clave de una métrica que el motor puede declarar no disponible.
 pub const METRIC_CONNECTIONS: &str = "connections";
 pub const METRIC_ACTIVITY: &str = "activity";
@@ -22,9 +24,9 @@ pub const GAP: &str = "—";
 /// Motivo legible de un hueco de métrica.
 pub fn gap_reason_label(reason: MetricGapReasonDto) -> &'static str {
     match reason {
-        MetricGapReasonDto::Permission => "sin permiso",
-        MetricGapReasonDto::Unsupported => "no soportado",
-        MetricGapReasonDto::Timeout => "tiempo agotado",
+        MetricGapReasonDto::Permission => t("health.gap.permission"),
+        MetricGapReasonDto::Unsupported => t("health.gap.unsupported"),
+        MetricGapReasonDto::Timeout => t("health.gap.timeout"),
     }
 }
 
@@ -64,7 +66,7 @@ fn decimal(value: f64) -> String {
     if let Some(integer) = text.strip_suffix(".0") {
         integer.to_owned()
     } else {
-        text.replace('.', ",")
+        crate::i18n::decimal_separator(&text)
     }
 }
 
@@ -161,18 +163,19 @@ pub fn last_seen_text(last_seen: Option<i64>, now_ms: i64) -> String {
     };
     let delta = now_ms.saturating_sub(last_seen);
     if delta <= 0 {
-        return "ahora".to_owned();
+        return t("health.ago.now").to_owned();
     }
     let seconds = delta / 1_000;
-    if seconds < 60 {
-        format!("hace {seconds} s")
+    let (key, value) = if seconds < 60 {
+        ("health.ago.seconds", seconds)
     } else if seconds < 3_600 {
-        format!("hace {} min", seconds / 60)
+        ("health.ago.minutes", seconds / 60)
     } else if seconds < 86_400 {
-        format!("hace {} h", seconds / 3_600)
+        ("health.ago.hours", seconds / 3_600)
     } else {
-        format!("hace {} d", seconds / 86_400)
-    }
+        ("health.ago.days", seconds / 86_400)
+    };
+    tf(key, &[("value", &value.to_string())])
 }
 
 /// SQL truncado por caracteres con elipsis; el título conserva el texto completo.
@@ -209,8 +212,8 @@ pub fn query_meta(stat: &QueryStatDto) -> String {
 /// Etiqueta visible de la fuente de estadísticas.
 pub fn source_label(source: QueryStatSourceDto) -> &'static str {
     match source {
-        QueryStatSourceDto::Activity => "Actividad",
-        QueryStatSourceDto::Statements => "Estadísticas",
+        QueryStatSourceDto::Activity => t("health.source.activity"),
+        QueryStatSourceDto::Statements => t("health.source.statements"),
         QueryStatSourceDto::Slowlog => "Slowlog",
         QueryStatSourceDto::Local => "Local",
     }
@@ -226,7 +229,7 @@ pub fn status_symbol(status: arka_db_contract::health::HealthStatusDto) -> &'sta
 
 pub fn status_label(status: arka_db_contract::health::HealthStatusDto) -> &'static str {
     match status {
-        arka_db_contract::health::HealthStatusDto::Online => "En línea",
+        arka_db_contract::health::HealthStatusDto::Online => t("map.status.online"),
         arka_db_contract::health::HealthStatusDto::Error => "Error",
     }
 }
@@ -282,10 +285,10 @@ pub const ORDERS: [QueryStatOrderDto; 4] = [
 
 pub fn order_label(order: QueryStatOrderDto) -> &'static str {
     match order {
-        QueryStatOrderDto::Recent => "Recientes",
-        QueryStatOrderDto::Slowest => "Lentas",
-        QueryStatOrderDto::Frequent => "Frecuentes",
-        QueryStatOrderDto::Rows => "Filas",
+        QueryStatOrderDto::Recent => t("health.order.recent"),
+        QueryStatOrderDto::Slowest => t("health.order.slowest"),
+        QueryStatOrderDto::Frequent => t("health.order.frequent"),
+        QueryStatOrderDto::Rows => t("health.order.rows"),
     }
 }
 

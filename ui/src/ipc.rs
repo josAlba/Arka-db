@@ -46,6 +46,8 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
+use crate::i18n::t;
+
 /// Respuestas sintéticas para previsualizar la UI en un navegador sin Tauri.
 #[cfg(feature = "demo")]
 mod demo;
@@ -74,10 +76,7 @@ impl IpcError {
     }
 
     fn not_tauri() -> Self {
-        Self::new(
-            "ipc.not-tauri",
-            "El motor solo está disponible dentro de la app Tauri",
-        )
+        Self::new("ipc.not-tauri", t("ipc.tauri_only"))
     }
 
     fn from_js(value: JsValue) -> Self {
@@ -92,7 +91,7 @@ impl IpcError {
             };
         }
 
-        Self::new("ipc.unknown", "El motor devolvió un error inesperado")
+        Self::new("ipc.unknown", t("ipc.unknown"))
     }
 }
 
@@ -110,7 +109,7 @@ pub fn is_tauri() -> bool {
 /// `window.__TAURI_INTERNALS__`, el punto de entrada de Tauri 2 desde Rust/WASM.
 fn internals() -> Result<JsValue, IpcError> {
     let Some(window) = web_sys::window() else {
-        return Err(IpcError::new("ipc.no-window", "No hay ventana disponible"));
+        return Err(IpcError::new("ipc.no-window", t("ipc.no_window")));
     };
 
     let internals = js_sys::Reflect::get(&window, &JsValue::from_str("__TAURI_INTERNALS__"))
@@ -149,7 +148,7 @@ async fn invoke_args<T: DeserializeOwned>(
         )
         .map_err(IpcError::from_js)?
         .dyn_into::<js_sys::Promise>()
-        .map_err(|_| IpcError::new("ipc.invoke", "El motor no devolvió una promesa"))?;
+        .map_err(|_| IpcError::new("ipc.invoke", t("ipc.invoke")))?;
 
     let resolved = JsFuture::from(promise).await.map_err(IpcError::from_js)?;
 
@@ -171,7 +170,7 @@ async fn invoke<T: DeserializeOwned>(
         .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
         .map_err(|error| IpcError::new("ipc.encode", error.to_string()))?;
     js_sys::Reflect::set(&args, &JsValue::from_str("request"), &request_value)
-        .map_err(|_| IpcError::new("ipc.encode", "No se pudo preparar la petición"))?;
+        .map_err(|_| IpcError::new("ipc.encode", t("ipc.encode")))?;
 
     invoke_args(command, &args).await
 }
@@ -193,10 +192,7 @@ pub async fn open_query_window(
     sql: Option<String>,
 ) -> Result<(), IpcError> {
     if !is_tauri() {
-        return Err(IpcError::new(
-            "ipc.not-tauri",
-            "Abrir una ventana de consulta solo está disponible dentro de la app Tauri",
-        ));
+        return Err(IpcError::new("ipc.not-tauri", t("ipc.window_tauri_only")));
     }
 
     let args = js_sys::Object::new();
@@ -209,7 +205,7 @@ pub async fn open_query_window(
         ),
     ] {
         js_sys::Reflect::set(&args, &JsValue::from_str(key), &value)
-            .map_err(|_| IpcError::new("ipc.encode", "No se pudo preparar la petición"))?;
+            .map_err(|_| IpcError::new("ipc.encode", t("ipc.encode")))?;
     }
 
     invoke_args::<Value>("open_query_window", &args)
@@ -787,9 +783,7 @@ where
         .call1(&internals, closure.as_ref())
         .map_err(IpcError::from_js)?
         .as_f64()
-        .ok_or_else(|| {
-            IpcError::new("ipc.channel", "Tauri no devolvió un identificador de canal")
-        })?;
+        .ok_or_else(|| IpcError::new("ipc.channel", t("ipc.channel")))?;
     let id = id as u32;
 
     Ok(ChannelHandle {
@@ -869,18 +863,18 @@ where
         &JsValue::from_str("requestId"),
         &JsValue::from_str(&request_id),
     )
-    .map_err(|_| IpcError::new("ipc.encode", "No se pudo preparar la petición"))?;
+    .map_err(|_| IpcError::new("ipc.encode", t("ipc.encode")))?;
     let request_value = request
         .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
         .map_err(|error| IpcError::new("ipc.encode", error.to_string()))?;
     js_sys::Reflect::set(&args, &JsValue::from_str("request"), &request_value)
-        .map_err(|_| IpcError::new("ipc.encode", "No se pudo preparar la petición"))?;
+        .map_err(|_| IpcError::new("ipc.encode", t("ipc.encode")))?;
     js_sys::Reflect::set(
         &args,
         &JsValue::from_str("onEvent"),
         &JsValue::from_str(&handle.id),
     )
-    .map_err(|_| IpcError::new("ipc.encode", "No se pudo preparar la petición"))?;
+    .map_err(|_| IpcError::new("ipc.encode", t("ipc.encode")))?;
 
     let result = invoke_args::<Value>("dispatch_stream", &args).await;
 
@@ -902,7 +896,7 @@ pub async fn cancel_query(request_id: String) -> Result<bool, IpcError> {
         &JsValue::from_str("requestId"),
         &JsValue::from_str(&request_id),
     )
-    .map_err(|_| IpcError::new("ipc.encode", "No se pudo preparar la petición"))?;
+    .map_err(|_| IpcError::new("ipc.encode", t("ipc.encode")))?;
 
     invoke_args("cancel", &args).await
 }

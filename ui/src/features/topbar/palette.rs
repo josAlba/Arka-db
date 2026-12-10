@@ -127,7 +127,7 @@ const BACKUP: Action = Action {
     detail_key: "action.backup_detail",
     keywords: &[
         "copias",
-        "copias de seguridad",
+        "copias de seguridad", // i18n-ignore: sinónimo de búsqueda
         "backup",
         "backups",
         "respaldo",
@@ -539,7 +539,7 @@ pub fn CommandPalette() -> impl IntoView {
                             let list = entries.get();
                             if list.is_empty() {
                                 return view! {
-                                    <p class="command-palette__empty" role="status">{t("palette.empty")}</p>
+                                    <p class="command-palette__empty" role="status">{move || t("palette.empty")}</p>
                                 }
                                 .into_any();
                             }

@@ -19,7 +19,7 @@ use web_sys::{CanvasRenderingContext2d, HtmlImageElement};
 use crate::features::logos;
 use crate::features::map::plate::short_count;
 use crate::features::map::sky::{
-    describe_cluster, describe_star, next_cluster, step, Direction, Look, Sky,
+    describe_cluster, describe_star, display_error, next_cluster, step, Direction, Look, Sky,
 };
 use crate::features::map::sky_canvas::{draw_sky, CanvasPen, SkyFrame, SkyScratch};
 use crate::features::map::sky_link::{set_sky_focus, sky_focus, SkyFocus};
@@ -32,6 +32,7 @@ use crate::features::starmap::palette::Palette;
 use crate::features::tree::model::{
     display_environment_label, environment_label, format_size, DbRef,
 };
+use crate::i18n::{t, tf};
 
 /// El amanecer del cielo se reproduce una sola vez por sesión.
 static DAWN_PLAYED: AtomicBool = AtomicBool::new(false);
@@ -44,17 +45,18 @@ const ENTER_MS: f64 = 460.0;
 /// Periodo del pulso de los cúmulos que se están comprobando.
 const PULSE_MS: f64 = 1_600.0;
 
-const KEYS_HELP: &str = "Flechas: astro más cercano. Tabulador: siguiente servidor. Intro: \
-entrar en la base. Más y menos: zoom. Cero: ajustar. Escape: quitar el foco.";
+/// Ayuda de teclado del lienzo (clave i18n).
+const KEYS_HELP: &str = "map.keys_help";
 
-/// Rótulos de la leyenda (rampa fija de `plate::magnitude`, 0 = más brillante).
+/// Claves i18n de los rótulos de la leyenda (rampa fija de `plate::magnitude`, 0 = más
+/// brillante).
 pub const LEGEND: [&str; 6] = [
-    "≥ 200 obj",
-    "≥ 80 obj",
-    "≥ 30 obj",
-    "≥ 10 obj",
-    "≥ 3 obj",
-    "< 3 obj",
+    "map.legend.mag0",
+    "map.legend.mag1",
+    "map.legend.mag2",
+    "map.legend.mag3",
+    "map.legend.mag4",
+    "map.legend.mag5",
 ];
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -456,6 +458,8 @@ pub fn Constellation() -> impl IntoView {
         sky_version.track();
         tick.track();
         workspace.refreshing.track();
+        // Los rótulos del lienzo se traducen al pintar: cambiar de idioma repinta.
+        let _ = crate::i18n::language();
         if pending.get_value() {
             return;
         }
@@ -674,16 +678,19 @@ pub fn Constellation() -> impl IntoView {
                 let item = sky.stars.get(star)?;
                 let cluster = &sky.clusters[item.cluster];
                 let size = database_size(workspace, &cluster.id, &item.name)
-                    .map_or_else(|| "tamaño sin leer".to_owned(), format_size);
+                    .map_or_else(|| t("map.tip.size_unknown").to_owned(), format_size);
                 Some((
                     item.name.clone(),
-                    format!(
-                        "{} · {} · {} obj ({} tablas, {} vistas) · {size}",
-                        cluster.name,
-                        item.code,
-                        short_count(item.objects()),
-                        short_count(item.tables),
-                        short_count(item.views),
+                    tf(
+                        "map.tip.detail",
+                        &[
+                            ("server", &cluster.name),
+                            ("code", &item.code),
+                            ("objects", &short_count(item.objects())),
+                            ("tables", &short_count(item.tables)),
+                            ("views", &short_count(item.views)),
+                            ("size", &size),
+                        ],
                     ),
                 ))
             })
@@ -717,7 +724,7 @@ pub fn Constellation() -> impl IntoView {
             };
             match next {
                 Some(star) => focus_star(star, true),
-                None => live.set("No hay más bases en esa dirección".to_owned()),
+                None => live.set(t("map.live.no_more").to_owned()),
             }
             return;
         }
@@ -742,10 +749,10 @@ pub fn Constellation() -> impl IntoView {
                         })
                         .unwrap_or(false);
                     if down {
-                        live.set("Reintentando la conexión".to_owned());
+                        live.set(t("map.live.retrying").to_owned());
                         workspace.refresh();
                     } else {
-                        live.set("Ninguna base activa: usa las flechas o el tabulador".to_owned());
+                        live.set(t("map.live.no_active").to_owned());
                     }
                 }
             },
@@ -761,7 +768,7 @@ pub fn Constellation() -> impl IntoView {
                 }
                 active.set(None);
                 focus_cluster.set(None);
-                live.set("Sin foco".to_owned());
+                live.set(t("map.live.no_focus").to_owned());
             }
             _ => return,
         }
@@ -789,7 +796,8 @@ pub fn Constellation() -> impl IntoView {
                             cluster.name.clone(),
                             cluster
                                 .error
-                                .clone()
+                                .as_deref()
+                                .map(display_error)
                                 .unwrap_or_else(|| cluster.status_label().to_owned()),
                             sx,
                             sy,
@@ -805,7 +813,14 @@ pub fn Constellation() -> impl IntoView {
     let label = move || {
         sky_version.track();
         let (servers, bases) = sky.with_value(|sky| (sky.clusters.len(), sky.stars.len()));
-        format!("Cielo de servidores: {servers} servidores y {bases} bases. {KEYS_HELP}")
+        tf(
+            "map.sky_label",
+            &[
+                ("servers", &servers.to_string()),
+                ("bases", &bases.to_string()),
+                ("keys", t(KEYS_HELP)),
+            ],
+        )
     };
     let summary = move || {
         sky_version.track();
@@ -819,9 +834,15 @@ pub fn Constellation() -> impl IntoView {
                     .count(),
             )
         });
-        let mut text = format!("{servers} servidores · {bases} bases");
+        let mut text = tf(
+            "map.summary",
+            &[
+                ("servers", &servers.to_string()),
+                ("bases", &bases.to_string()),
+            ],
+        );
         if down > 0 {
-            text.push_str(&format!(" · {down} sin conexión"));
+            text.push_str(&tf("map.summary.down", &[("down", &down.to_string())]));
         }
         text
     };
@@ -833,13 +854,13 @@ pub fn Constellation() -> impl IntoView {
                 node_ref=stage
                 tabindex="0"
                 role="application"
-                aria-roledescription="carta de servidores"
+                aria-roledescription=move || t("map.roledescription")
                 aria-label=label
                 aria-describedby="sky-live"
                 on:keydown=on_keydown
                 on:focus=move |_| {
                     if active.get_untracked().is_none() && focus_cluster.get_untracked().is_none() {
-                        live.set(KEYS_HELP.to_owned());
+                        live.set(t(KEYS_HELP).to_owned());
                     }
                 }
                 on:wheel=move |event| {
@@ -905,26 +926,27 @@ pub fn Constellation() -> impl IntoView {
                     key=|fault| (fault.0.clone(), (fault.3 as i64), (fault.4 as i64), fault.5)
                     children=move |(_id, name, error, sx, sy, roomy)| {
                         let retry_name = name.clone();
+                        let group_name = name.clone();
                         view! {
                         <div
                             class="sky-fault"
                             class:sky-fault--small=!roomy
                             role="group"
-                            aria-label=format!("{name}: sin conexión")
+                            aria-label=move || tf("map.fault.group", &[("name", &group_name)])
                             style=format!("left:{sx:.0}px;top:{sy:.0}px")
                         >
                             {roomy.then(|| view! { <p class="sky-fault__error">{error.clone()}</p> })}
                             <button
                                 type="button"
                                 class="button button--ghost sky-fault__retry"
-                                aria-label=format!("Reintentar la conexión con {name}")
+                                aria-label=move || tf("map.fault.retry_aria", &[("name", &name)])
                                 title=error
                                 on:click=move |_| {
-                                    live.set(format!("Reintentando {retry_name}"));
+                                    live.set(tf("map.live.retrying_name", &[("name", &retry_name)]));
                                     workspace.refresh();
                                 }
                             >
-                                "Reintentar"
+                                {move || t("common.retry")}
                             </button>
                         </div>
                         }
@@ -932,11 +954,11 @@ pub fn Constellation() -> impl IntoView {
                 />
             </div>
 
-            <div class="sky-toolbar" role="toolbar" aria-label="Vista del cielo">
+            <div class="sky-toolbar" role="toolbar" aria-label=move || t("map.toolbar")>
                 <button
                     type="button"
                     class="button button--ghost sky-tool"
-                    aria-label="Ajustar el cielo a la ventana"
+                    aria-label=move || t("map.fit_aria")
                     on:click=move |_| {
                         user_moved.set_value(false);
                         fit_all(true);
@@ -945,13 +967,13 @@ pub fn Constellation() -> impl IntoView {
                     <svg class="sky-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
                         <path d="M1.5 5.5v-4h4M10.5 1.5h4v4M14.5 10.5v4h-4M5.5 14.5h-4v-4" />
                     </svg>
-                    <span>"Ajustar"</span>
+                    <span>{move || t("map.fit")}</span>
                 </button>
-                <button type="button" class="button button--ghost sky-tool sky-tool--icon" aria-label="Alejar" on:click=move |_| zoom_center(0.8)>
+                <button type="button" class="button button--ghost sky-tool sky-tool--icon" aria-label=move || t("map.zoom_out") on:click=move |_| zoom_center(0.8)>
                     <svg class="sky-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 8h10" /></svg>
                 </button>
-                <output class="sky-zoom arka-mono" aria-label="Nivel de zoom">{zoom_label}</output>
-                <button type="button" class="button button--ghost sky-tool sky-tool--icon" aria-label="Acercar" on:click=move |_| zoom_center(1.25)>
+                <output class="sky-zoom arka-mono" aria-label=move || t("map.zoom_level")>{zoom_label}</output>
+                <button type="button" class="button button--ghost sky-tool sky-tool--icon" aria-label=move || t("map.zoom_in") on:click=move |_| zoom_center(1.25)>
                     <svg class="sky-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 8h10M8 3v10" /></svg>
                 </button>
                 <button
@@ -966,32 +988,32 @@ pub fn Constellation() -> impl IntoView {
                         <circle cx="4" cy="11.5" r="1.2" />
                         <path d="M9 4.5h5.5M9 11.5h5.5" />
                     </svg>
-                    <span>"Leyenda"</span>
+                    <span>{move || t("map.legend")}</span>
                 </button>
             </div>
 
             <Show when=move || legend_open.get()>
                 <div class="sky-legend" id="sky-legend">
-                    <p class="arka-label">"Magnitud · objetos"</p>
+                    <p class="arka-label">{move || t("map.legend.magnitude")}</p>
                     <ul class="sky-legend__mags">
                         {LEGEND.into_iter().enumerate().map(|(level, text)| view! {
                             <li>
                                 <span class="sky-legend__star" style=format!("--mag:var(--mag-{level})") aria-hidden="true"></span>
-                                <span class="arka-mono">{text}</span>
+                                <span class="arka-mono">{move || t(text)}</span>
                             </li>
                         }).collect_view()}
                     </ul>
                     <ul class="sky-legend__keys">
-                        <li><span class="sky-legend__pip sky-legend__pip--ok" aria-hidden="true"></span>"En línea"</li>
-                        <li><span class="sky-legend__pip sky-legend__pip--down" aria-hidden="true"></span>"Sin conexión · niebla"</li>
-                        <li><span class="sky-legend__pip sky-legend__pip--error" aria-hidden="true"></span>"Base con error"</li>
+                        <li><span class="sky-legend__pip sky-legend__pip--ok" aria-hidden="true"></span>{move || t("map.legend.online")}</li>
+                        <li><span class="sky-legend__pip sky-legend__pip--down" aria-hidden="true"></span>{move || t("map.legend.offline")}</li>
+                        <li><span class="sky-legend__pip sky-legend__pip--error" aria-hidden="true"></span>{move || t("map.legend.error")}</li>
                     </ul>
                 </div>
             </Show>
 
             <p class="sky-summary arka-mono">
                 <span>{summary}</span>
-                <span class="sky-summary__keys">"↑↓←→ astro · Tab servidor · Intro entrar · 0 ajustar"</span>
+                <span class="sky-summary__keys">{move || t("map.keys_short")}</span>
             </p>
             <p id="sky-live" class="arka-sr-only" role="status" aria-live="polite">{move || live.get()}</p>
         </div>

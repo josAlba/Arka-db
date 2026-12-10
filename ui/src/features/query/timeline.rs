@@ -10,6 +10,8 @@ use arka_db_contract::query::{
 };
 use leptos::prelude::*;
 
+use crate::i18n::{t, tf};
+
 /// Fases en el orden en que ocurren dentro de una consulta.
 pub const PHASES: [QueryPhaseDtoKind; 7] = [
     QueryPhaseDtoKind::Connect,
@@ -22,7 +24,9 @@ pub const PHASES: [QueryPhaseDtoKind; 7] = [
 ];
 
 /// Motivo que se muestra cuando una fase no llegó a ejecutarse.
-pub const SKIPPED_REASON: &str = "no ejecutada";
+pub fn skipped_reason() -> &'static str {
+    t("timeline.skipped_reason")
+}
 
 /// Vista de una fase: el DTO del contrato más lo que necesita el panel para pintarlo.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,7 +48,7 @@ impl From<QueryPhaseDto> for PhaseView {
     }
 }
 
-/// Etiquetas en español, en el mismo orden que [`PHASES`].
+/// Etiquetas en el idioma activo, en el mismo orden que [`PHASES`].
 pub fn labels() -> [&'static str; 7] {
     PHASES.map(label)
 }
@@ -52,13 +56,13 @@ pub fn labels() -> [&'static str; 7] {
 /// Etiqueta de una fase concreta.
 pub fn label(phase: QueryPhaseDtoKind) -> &'static str {
     match phase {
-        QueryPhaseDtoKind::Connect => "Conectar",
-        QueryPhaseDtoKind::Prepare => "Preparar",
-        QueryPhaseDtoKind::Send => "Enviar sentencia",
-        QueryPhaseDtoKind::Execute => "Ejecutar",
-        QueryPhaseDtoKind::FirstRow => "Primera fila",
-        QueryPhaseDtoKind::Stream => "Recibir filas",
-        QueryPhaseDtoKind::Finish => "Cerrar",
+        QueryPhaseDtoKind::Connect => t("timeline.phase.connect"),
+        QueryPhaseDtoKind::Prepare => t("timeline.phase.prepare"),
+        QueryPhaseDtoKind::Send => t("timeline.phase.send"),
+        QueryPhaseDtoKind::Execute => t("timeline.phase.execute"),
+        QueryPhaseDtoKind::FirstRow => t("timeline.phase.first_row"),
+        QueryPhaseDtoKind::Stream => t("timeline.phase.stream"),
+        QueryPhaseDtoKind::Finish => t("timeline.phase.finish"),
     }
 }
 
@@ -126,7 +130,7 @@ pub fn fail_running(current: &[PhaseView], detail: Option<String>) -> Vec<PhaseV
             phase.duration_ms = None;
             phase
                 .detail
-                .get_or_insert_with(|| SKIPPED_REASON.to_owned());
+                .get_or_insert_with(|| skipped_reason().to_owned());
         }
     }
 
@@ -151,7 +155,7 @@ pub fn format_duration(ms: u64) -> String {
     if tenths == 0 {
         format!("{whole} s")
     } else {
-        format!("{whole},{tenths} s")
+        crate::i18n::decimal_separator(&format!("{whole}.{tenths} s"))
     }
 }
 
@@ -169,11 +173,11 @@ pub fn status_symbol(status: QueryPhaseStatusDto) -> &'static str {
 /// Nombre del estado para lectores de pantalla y texto visible.
 pub fn status_label(status: QueryPhaseStatusDto) -> &'static str {
     match status {
-        QueryPhaseStatusDto::Pending => "pendiente",
-        QueryPhaseStatusDto::Running => "en curso",
-        QueryPhaseStatusDto::Done => "hecha",
-        QueryPhaseStatusDto::Failed => "error",
-        QueryPhaseStatusDto::Skipped => "omitida",
+        QueryPhaseStatusDto::Pending => t("timeline.status.pending"),
+        QueryPhaseStatusDto::Running => t("timeline.status.running"),
+        QueryPhaseStatusDto::Done => t("timeline.status.done"),
+        QueryPhaseStatusDto::Failed => t("timeline.status.failed"),
+        QueryPhaseStatusDto::Skipped => t("timeline.status.skipped"),
     }
 }
 
@@ -242,7 +246,7 @@ fn insert_skipped_if_missing(phases: &mut Vec<PhaseView>, phase: QueryPhaseDtoKi
         phase,
         status: QueryPhaseStatusDto::Skipped,
         duration_ms: None,
-        detail: Some(SKIPPED_REASON.to_owned()),
+        detail: Some(skipped_reason().to_owned()),
     };
     let position = canonical_index(phase);
     let index = phases
@@ -343,25 +347,34 @@ fn live_text(phases: &[PhaseView], total_ms: Option<u64>) -> String {
         .iter()
         .find(|phase| phase.status == QueryPhaseStatusDto::Running)
     {
-        return format!("En curso: {}.", label(running.phase));
+        return tf("timeline.live.running", &[("phase", label(running.phase))]);
     }
     if let Some(failed) = phases
         .iter()
         .find(|phase| phase.status == QueryPhaseStatusDto::Failed)
     {
-        let detail = failed.detail.as_deref().unwrap_or("la consulta falló");
-        return format!("Error en {}: {detail}.", label(failed.phase));
+        let detail = failed
+            .detail
+            .as_deref()
+            .unwrap_or_else(|| t("timeline.live.failed_detail"));
+        return tf(
+            "timeline.live.failed",
+            &[("phase", label(failed.phase)), ("detail", detail)],
+        );
     }
     if let Some(total) = total_ms {
-        return format!("Ejecución terminada en {}.", format_duration(total));
+        return tf(
+            "timeline.live.done_in",
+            &[("duration", &format_duration(total))],
+        );
     }
     if phases
         .iter()
         .any(|phase| phase.status == QueryPhaseStatusDto::Done)
     {
-        return "Ejecución terminada.".to_owned();
+        return t("timeline.live.done").to_owned();
     }
-    "Consulta pendiente.".to_owned()
+    t("timeline.live.pending").to_owned()
 }
 
 /// Línea de tiempo visible debajo del editor. Sin fases no ocupa espacio.
@@ -373,13 +386,13 @@ pub fn QueryTimeline(
 ) -> impl IntoView {
     view! {
         <Show when=move || !phases.get().is_empty()>
-            <section class="query-timeline" aria-label="Progreso de la consulta">
+            <section class="query-timeline" aria-label=move || t("timeline.aria")>
                 <header class="query-timeline__header">
-                    <h3 class="query-timeline__title">"Progreso"</h3>
+                    <h3 class="query-timeline__title">{move || t("timeline.title")}</h3>
                     <span class="query-timeline__total">
                         {move || total_ms
                             .get()
-                            .map(|ms| format!("{} total", format_duration(ms)))
+                            .map(|ms| tf("timeline.total", &[("duration", &format_duration(ms))]))
                             .unwrap_or_default()}
                     </span>
                     <button
@@ -389,7 +402,7 @@ pub fn QueryTimeline(
                         aria-controls="query-timeline-phases"
                         on:click=move |_| open.update(|open| *open = !*open)
                     >
-                        {move || if open.get() { "Plegar" } else { "Desplegar" }}
+                        {move || if open.get() { t("timeline.collapse") } else { t("timeline.expand") }}
                     </button>
                 </header>
 
@@ -696,7 +709,7 @@ mod tests {
 
         assert_eq!(phases[1].status, QueryPhaseStatusDto::Skipped);
         assert_eq!(phases[1].duration_ms, None);
-        assert_eq!(phases[1].detail.as_deref(), Some(SKIPPED_REASON));
+        assert_eq!(phases[1].detail.as_deref(), Some(skipped_reason()));
         assert_eq!(phases[6].status, QueryPhaseStatusDto::Skipped);
     }
 
@@ -722,7 +735,7 @@ mod tests {
         assert_eq!(kinds(&phases), PHASES.to_vec());
         assert_eq!(phases[2].detail.as_deref(), Some("select"));
         assert_eq!(phases[0].status, QueryPhaseStatusDto::Skipped);
-        assert_eq!(phases[0].detail.as_deref(), Some(SKIPPED_REASON));
+        assert_eq!(phases[0].detail.as_deref(), Some(skipped_reason()));
     }
 
     #[test]
@@ -754,7 +767,7 @@ mod tests {
         assert_eq!(phases[4].status, QueryPhaseStatusDto::Skipped);
         assert_eq!(phases[6].status, QueryPhaseStatusDto::Skipped);
         assert_eq!(phases[6].duration_ms, None);
-        assert_eq!(phases[6].detail.as_deref(), Some(SKIPPED_REASON));
+        assert_eq!(phases[6].detail.as_deref(), Some(skipped_reason()));
     }
 
     #[test]

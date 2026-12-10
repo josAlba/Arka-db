@@ -20,6 +20,7 @@ use super::model::{
 };
 use crate::features::map::Workspace;
 use crate::features::settings::Shell;
+use crate::i18n::{t, tf};
 use crate::ipc;
 
 /// Pista de tamaño de página para `SCAN`; el servidor decide cuántas claves devolver.
@@ -38,9 +39,9 @@ enum Pane {
 impl Pane {
     fn label(self) -> &'static str {
         match self {
-            Self::Keys => "Claves",
-            Self::Inspector => "Inspector",
-            Self::Console => "Consola",
+            Self::Keys => t("redis.pane.keys"),
+            Self::Inspector => t("redis.pane.inspector"),
+            Self::Console => t("redis.pane.console"),
         }
     }
 }
@@ -226,19 +227,16 @@ impl RedisState {
             read_only && workspace.unlocked.get_untracked().as_deref() != Some(&db.connection);
 
         if read_only && !command_is_read_only(&command) {
-            self.command_error.set(Some(
-                "El perfil es de solo lectura: los comandos de escritura están bloqueados."
-                    .to_owned(),
-            ));
+            self.command_error
+                .set(Some(t("redis.read_only_blocked").to_owned()));
             return;
         }
 
         let destructive = is_destructive_command(&command) || self.force_confirm.get_untracked();
         let confirmed = self.confirmed.get_untracked();
         if destructive && !confirmed {
-            self.command_error.set(Some(
-                "Este comando es destructivo: marca la confirmación antes de enviarlo.".to_owned(),
-            ));
+            self.command_error
+                .set(Some(t("redis.destructive_confirm").to_owned()));
             return;
         }
 
@@ -267,14 +265,12 @@ impl RedisState {
                 }
                 Err(error) if error.code() == "redis.confirmation-required" => {
                     self.force_confirm.set(true);
-                    self.command_error.set(Some(
-                        "El motor exige confirmación explícita para este comando.".to_owned(),
-                    ));
+                    self.command_error
+                        .set(Some(t("redis.engine_confirm").to_owned()));
                 }
                 Err(error) if error.code() == "redis.read-only" => {
-                    self.command_error.set(Some(
-                        "El perfil es de solo lectura y el motor rechazó el comando.".to_owned(),
-                    ));
+                    self.command_error
+                        .set(Some(t("redis.read_only_rejected").to_owned()));
                 }
                 Err(error) => {
                     self.reply_error.set(true);
@@ -330,9 +326,9 @@ fn value_block(value: &RedisValueDto) -> AnyView {
             view! {
                 <div class="redis-value">
                     <table class="redis-table">
-                        <caption class="arka-sr-only">"Campos y valores del hash"</caption>
+                        <caption class="arka-sr-only">{move || t("redis.hash_aria")}</caption>
                         <thead>
-                            <tr><th scope="col">"Campo"</th><th scope="col">"Valor"</th></tr>
+                            <tr><th scope="col">{move || t("redis.field")}</th><th scope="col">{move || t("redis.value")}</th></tr>
                         </thead>
                         <tbody>{body}</tbody>
                     </table>
@@ -360,9 +356,9 @@ fn value_block(value: &RedisValueDto) -> AnyView {
             view! {
                 <div class="redis-value">
                     <table class="redis-table">
-                        <caption class="arka-sr-only">"Índices y valores de la lista"</caption>
+                        <caption class="arka-sr-only">{move || t("redis.list_aria")}</caption>
                         <thead>
-                            <tr><th scope="col">"Índice"</th><th scope="col">"Valor"</th></tr>
+                            <tr><th scope="col">{move || t("redis.index")}</th><th scope="col">{move || t("redis.value")}</th></tr>
                         </thead>
                         <tbody>{body}</tbody>
                     </table>
@@ -405,9 +401,9 @@ fn value_block(value: &RedisValueDto) -> AnyView {
             view! {
                 <div class="redis-value">
                     <table class="redis-table">
-                        <caption class="arka-sr-only">"Puntuaciones y miembros del sorted set"</caption>
+                        <caption class="arka-sr-only">{move || t("redis.zset_aria")}</caption>
                         <thead>
-                            <tr><th scope="col">"Score"</th><th scope="col">"Miembro"</th></tr>
+                            <tr><th scope="col">"Score"</th><th scope="col">{move || t("redis.member")}</th></tr>
                         </thead>
                         <tbody>{body}</tbody>
                     </table>
@@ -440,7 +436,7 @@ fn value_block(value: &RedisValueDto) -> AnyView {
                         <div class="redis-stream-entry">
                             <code class="redis-stream-entry__id arka-mono">{id}</code>
                             <table class="redis-table">
-                                <caption class="arka-sr-only">"Campos de la entrada"</caption>
+                                <caption class="arka-sr-only">{move || t("redis.entry_fields")}</caption>
                                 <tbody>{body}</tbody>
                             </table>
                             {hidden_note(hidden_fields, "campo oculto", "campos ocultos")
@@ -459,7 +455,7 @@ fn value_block(value: &RedisValueDto) -> AnyView {
             .into_any()
         }
         RedisValueDto::None => view! {
-            <p class="redis-inspector__empty">"La clave no existe o ya expiró."</p>
+            <p class="redis-inspector__empty">{move || t("redis.key_missing")}</p>
         }
         .into_any(),
     }
@@ -570,35 +566,51 @@ pub fn RedisView() -> impl IntoView {
 
     let status = move || {
         if state.loading.get() {
-            return "Buscando claves…".to_owned();
+            return t("redis.searching").to_owned();
         }
         state.list.with(|list| {
             let scanned = if list.done {
-                "recorrido completo".to_owned()
+                t("redis.scan.complete").to_owned()
             } else {
-                format!("cursor {}", list.cursor)
+                tf("redis.scan.cursor", &[("cursor", &list.cursor.to_string())])
             };
             let duplicates = if list.duplicates > 0 {
-                format!(" · {} repetidas", list.duplicates)
+                tf(
+                    "redis.scan.duplicates",
+                    &[("count", &list.duplicates.to_string())],
+                )
             } else {
                 String::new()
             };
-            format!(
-                "{} claves · {} examinadas · {scanned}{duplicates}",
-                list.keys.len(),
-                list.scanned
+            tf(
+                "redis.scan.status",
+                &[
+                    ("keys", &list.keys.len().to_string()),
+                    ("scanned", &list.scanned.to_string()),
+                    ("state", &scanned),
+                    ("duplicates", &duplicates),
+                ],
             )
         })
     };
 
     let list_meta = move || {
         state.list.with(|list| {
-            let mut meta = format!("{} claves · {} examinadas", list.keys.len(), list.scanned);
+            let mut meta = tf(
+                "redis.scan.meta",
+                &[
+                    ("keys", &list.keys.len().to_string()),
+                    ("scanned", &list.scanned.to_string()),
+                ],
+            );
             if list.duplicates > 0 {
-                meta.push_str(&format!(" · {} repetidas descartadas", list.duplicates));
+                meta.push_str(&tf(
+                    "redis.scan.discarded",
+                    &[("count", &list.duplicates.to_string())],
+                ));
             }
             if !list.done {
-                meta.push_str(" · quedan más páginas");
+                meta.push_str(t("redis.scan.more"));
             }
             meta
         })
@@ -607,7 +619,7 @@ pub fn RedisView() -> impl IntoView {
     let output = move || {
         let Some(text) = state.reply.get() else {
             return view! {
-                <p class="redis-console__placeholder">"La respuesta aparecerá aquí."</p>
+                <p class="redis-console__placeholder">{move || t("redis.response_placeholder")}</p>
             }
             .into_any();
         };
@@ -637,7 +649,7 @@ pub fn RedisView() -> impl IntoView {
         state.history.with(|history| {
             if history.is_empty() {
                 return view! {
-                    <p class="redis-history__empty">"Sin comandos todavía."</p>
+                    <p class="redis-history__empty">{move || t("redis.no_commands")}</p>
                 }
                 .into_any();
             }
@@ -671,7 +683,7 @@ pub fn RedisView() -> impl IntoView {
             <header class="er-header">
                 <div class="er-header__group">
                     <button type="button" class="button" on:click=move |_| workspace.leave()>
-                        "← Mapa"
+                        {move || t("redis.back")}
                     </button>
                     <strong
                         class="er-header__database"
@@ -679,7 +691,7 @@ pub fn RedisView() -> impl IntoView {
                     >
                         {move || workspace.open.get().map(|db| db.database)}
                     </strong>
-                    <span class="redis-engine" aria-label="Motor Redis">
+                    <span class="redis-engine" aria-label=move || t("redis.engine")>
                         <span class="redis-engine__dot" aria-hidden="true"></span>
                         "Redis"
                     </span>
@@ -689,7 +701,7 @@ pub fn RedisView() -> impl IntoView {
                 </div>
             </header>
 
-            <div class="redis-tabs" role="group" aria-label="Paneles de Redis">
+            <div class="redis-tabs" role="group" aria-label=move || t("redis.panes")>
                 {PANES.into_iter().map(|pane| view! {
                     <button
                         type="button"
@@ -703,7 +715,7 @@ pub fn RedisView() -> impl IntoView {
             <div class="redis-main">
                 <section
                     class=move || pane_class(state.pane, Pane::Keys)
-                    aria-label="Claves de Redis"
+                    aria-label=move || t("redis.keys_aria")
                 >
                     <form
                         class="redis-keys__search"
@@ -718,25 +730,25 @@ pub fn RedisView() -> impl IntoView {
                         <input
                             type="search"
                             class="redis-input"
-                            aria-label="Patrón de claves"
+                            aria-label=move || t("redis.pattern")
                             placeholder="*"
                             spellcheck="false"
                             autocapitalize="off"
                             prop:value=move || state.pattern.get()
                             on:input=move |event| state.pattern.set(event_target_value(&event))
                         />
-                        <button type="submit" class="button button--primary">"Buscar"</button>
+                        <button type="submit" class="button button--primary">{move || t("redis.search")}</button>
                         <button
                             type="button"
                             class="button"
-                            aria-label="Refrescar las claves desde el principio"
+                            aria-label=move || t("redis.refresh_title")
                             disabled=move || state.loading.get()
                             on:click=move |_| {
                                 if let Some(db) = workspace.open.get_untracked() {
                                     state.scan(db.connection, true);
                                 }
                             }
-                        >"Refrescar"</button>
+                        >{move || t("advisor.refresh")}</button>
                     </form>
 
                     <p class="redis-keys__meta" role="status">{list_meta}</p>
@@ -752,7 +764,7 @@ pub fn RedisView() -> impl IntoView {
                                         state.scan(db.connection, true);
                                     }
                                 }
-                            >"Reintentar"</button>
+                            >{move || t("common.retry")}</button>
                         </p>
                     })}
 
@@ -761,7 +773,7 @@ pub fn RedisView() -> impl IntoView {
                             && state.list.with(|list| list.keys.is_empty())
                             && state.list_error.get().is_none()
                     }>
-                        <p class="redis-empty" role="status">"Buscando claves…"</p>
+                        <p class="redis-empty" role="status">{move || t("redis.searching")}</p>
                     </Show>
 
                     <Show when=move || {
@@ -770,21 +782,21 @@ pub fn RedisView() -> impl IntoView {
                             && state.list.with(|list| list.keys.is_empty())
                     }>
                         <p class="redis-empty">
-                            "No hay claves para este patrón. Prueba con * o cambia el filtro."
+                            {move || t("redis.no_keys")}
                         </p>
                     </Show>
 
                     <div class="redis-keys__head" aria-hidden="true">
-                        <span>"Clave"</span>
-                        <span>"Tipo"</span>
+                        <span>{move || t("redis.key")}</span>
+                        <span>{move || t("migration.filter.kind")}</span>
                         <span>"TTL"</span>
-                        <span>"Tamaño"</span>
+                        <span>{move || t("health.size")}</span>
                     </div>
 
                     <div
                         class="redis-key-list"
                         role="listbox"
-                        aria-label="Claves de Redis"
+                        aria-label=move || t("redis.keys_aria")
                         tabindex="0"
                         aria-activedescendant=move || {
                             state
@@ -843,14 +855,14 @@ pub fn RedisView() -> impl IntoView {
                                         state.scan(db.connection, false);
                                     }
                                 }
-                            >"Cargar más"</button>
+                            >{move || t("redis.load_more")}</button>
                         </div>
                     </Show>
                 </section>
 
                 <section
                     class=move || pane_class(state.pane, Pane::Inspector)
-                    aria-label="Inspector de la clave"
+                    aria-label=move || t("redis.inspector_aria")
                 >
                     {move || {
                         if let Some(message) = state.value_error.get() {
@@ -860,19 +872,19 @@ pub fn RedisView() -> impl IntoView {
                         }
                         if state.value_loading.get() {
                             return view! {
-                                <p class="redis-inspector__empty" role="status">"Leyendo la clave…"</p>
+                                <p class="redis-inspector__empty" role="status">{move || t("redis.reading_key")}</p>
                             }.into_any();
                         }
                         let Some(selected) = state.selected.get() else {
                             return view! {
                                 <div class="redis-inspector__empty">
-                                    <p>"Selecciona una clave para ver su tipo, TTL y valor."</p>
+                                    <p>{move || t("redis.select_key")}</p>
                                 </div>
                             }.into_any();
                         };
                         let Some(value) = state.value.get() else {
                             return view! {
-                                <p class="redis-inspector__empty">"Sin valor cargado."</p>
+                                <p class="redis-inspector__empty">{move || t("redis.no_value")}</p>
                             }.into_any();
                         };
                         let meta = selected_meta();
@@ -891,9 +903,9 @@ pub fn RedisView() -> impl IntoView {
                                 </span>
                             </header>
                             <dl class="redis-meta">
-                                <div><dt>"Tipo"</dt><dd>{kind_label(&kind)}</dd></div>
+                                <div><dt>{move || t("migration.filter.kind")}</dt><dd>{kind_label(&kind)}</dd></div>
                                 <div><dt>"TTL"</dt><dd>{format_ttl(ttl)}</dd></div>
-                                <div><dt>"Tamaño"</dt><dd>{format_size(size)}</dd></div>
+                                <div><dt>{move || t("health.size")}</dt><dd>{format_size(size)}</dd></div>
                                 <div>
                                     <dt>"Encoding"</dt>
                                     <dd class="arka-mono">{encoding.unwrap_or_else(|| "—".to_owned())}</dd>
@@ -907,7 +919,7 @@ pub fn RedisView() -> impl IntoView {
 
                 <section
                     class=move || pane_class(state.pane, Pane::Console)
-                    aria-label="Consola de Redis"
+                    aria-label=move || t("redis.console_aria")
                 >
                     <Show when=move || read_only.get()>
                         <p class="redis-banner" role="status">
@@ -921,11 +933,11 @@ pub fn RedisView() -> impl IntoView {
                                 <path d="M7 11V8a5 5 0 0 1 10 0v3" />
                                 <rect x="5" y="11" width="14" height="9" rx="2" />
                             </svg>
-                            <span>"Perfil de solo lectura: solo se envían comandos de lectura."</span>
+                            <span>{move || t("redis.read_only_profile")}</span>
                         </p>
                     </Show>
 
-                    <div class="redis-console__history" aria-label="Historial de comandos">
+                    <div class="redis-console__history" aria-label=move || t("redis.command_history")>
                         {history}
                     </div>
 
@@ -946,8 +958,8 @@ pub fn RedisView() -> impl IntoView {
                             <input
                                 type="text"
                                 class="redis-input arka-mono"
-                                aria-label="Comando Redis"
-                                placeholder="GET clave"
+                                aria-label=move || t("redis.command")
+                                placeholder=move || t("redis.command_placeholder")
                                 autocomplete="off"
                                 spellcheck="false"
                                 prop:value=move || state.command.get()
@@ -973,7 +985,7 @@ pub fn RedisView() -> impl IntoView {
                                             && !command_is_read_only(&state.command.get()))
                                         || (requires_confirm.get() && !state.confirmed.get())
                                 }
-                            >"Ejecutar"</button>
+                            >{move || t("query.execute")}</button>
                         </div>
                         <Show when=move || {
                             read_only.get()
@@ -981,7 +993,7 @@ pub fn RedisView() -> impl IntoView {
                                 && !command_is_read_only(&state.command.get())
                         }>
                             <p class="redis-console__hint redis-console__hint--warn" role="status">
-                                "Solo lectura: este comando no se puede enviar."
+                                {move || t("redis.read_only_command")}
                             </p>
                         </Show>
                         <Show when=move || requires_confirm.get()>
@@ -994,12 +1006,12 @@ pub fn RedisView() -> impl IntoView {
                                     }
                                 />
                                 <span>
-                                    "Confirmo que este comando es destructivo y quiero ejecutarlo."
+                                    {move || t("redis.confirm_destructive")}
                                 </span>
                             </label>
                             <Show when=move || production.get()>
                                 <label class="redis-confirm">
-                                    <span>"Escribe el nombre de la conexión para confirmar:"</span>
+                                    <span>{move || t("redis.type_name")}</span>
                                     <input
                                         type="text"
                                         prop:value=move || state.confirm_typed.get()
@@ -1012,14 +1024,14 @@ pub fn RedisView() -> impl IntoView {
                         </Show>
                         <div class="redis-console__footer">
                             <span class="redis-console__hint">
-                                "Enter ejecuta · Esc limpia la selección"
+                                {move || t("redis.console_hint")}
                             </span>
                             <button
                                 type="button"
                                 class="button button--ghost"
                                 disabled=move || state.history.with(Vec::is_empty)
                                 on:click=move |_| state.history.set(Vec::new())
-                            >"Limpiar historial"</button>
+                            >{move || t("history.clear")}</button>
                         </div>
                     </form>
                 </section>

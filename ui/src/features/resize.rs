@@ -10,6 +10,8 @@
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
+use crate::i18n::t;
+
 /// Borde del panel donde vive el separador. De él depende el signo del arrastre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Edge {
@@ -180,7 +182,7 @@ pub fn PanelResizer(
     /// Clave de `localStorage` para recordar el tamaño entre sesiones.
     #[prop(optional)]
     storage_key: Option<&'static str>,
-    /// Nombre accesible del separador.
+    /// Clave i18n del nombre accesible del separador.
     #[prop(optional)]
     label: Option<&'static str>,
 ) -> impl IntoView {
@@ -297,11 +299,11 @@ pub fn PanelResizer(
             role="separator"
             tabindex="0"
             aria-orientation=move || if edge.get().is_horizontal() { "horizontal" } else { "vertical" }
-            aria-label=label.unwrap_or("Redimensionar el panel")
+            aria-label=move || t(label.unwrap_or("resize.panel"))
             aria-valuemin=move || format!("{:.0}", limits.min(edge.get()))
             aria-valuemax=move || format!("{:.0}", limits.max(edge.get(), limit(edge.get())))
             aria-valuenow=move || format!("{:.0}", size.get())
-            title="Arrastra o usa las flechas para cambiar el tamaño · doble clic para restablecer"
+            title=move || t("resize.hint")
             on:pointerdown=start_resize
             on:pointermove=resize
             on:pointerup=end_resize

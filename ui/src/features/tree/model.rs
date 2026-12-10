@@ -11,6 +11,7 @@ use arka_db_contract::connection::{
 use arka_db_contract::map::{ServerNodeDto, ServerStatusDto};
 
 use crate::features::map::plate::server_code;
+use crate::i18n::t;
 
 const SEP: char = '\u{1f}';
 
@@ -86,9 +87,9 @@ impl RowStatus {
     /// Texto del estado; acompaña siempre a la marca visual.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Online => "En línea",
-            Self::Error => "Con error",
-            Self::Offline => "Sin conexión",
+            Self::Online => t("map.status.online"),
+            Self::Error => t("map.status.error"),
+            Self::Offline => t("map.status.offline"),
         }
     }
 
@@ -205,7 +206,8 @@ pub fn format_size(bytes: u64) -> String {
     if unit == "K" || value >= 100.0 {
         format!("{value:.0}{unit}")
     } else {
-        format!("{value:.1}{unit}").replace('.', ",")
+        let text = format!("{value:.1}{unit}");
+        crate::i18n::decimal_separator(&text)
     }
 }
 
@@ -325,7 +327,7 @@ impl Builder<'_> {
             folder,
             2,
             RowKind::Folder,
-            "Bases de datos",
+            t("tree.databases"),
             "",
             true,
             production,
@@ -342,8 +344,8 @@ impl Builder<'_> {
             let kind = RowKind::Database(db.clone());
             if self.push(id, 3, kind, &database.name, "", true, production) {
                 for (folder, title, wanted) in [
-                    ("tables", "Tablas", TableKindDto::Table),
-                    ("views", "Vistas", TableKindDto::View),
+                    ("tables", t("tree.tables"), TableKindDto::Table),
+                    ("views", t("tree.views"), TableKindDto::View),
                 ] {
                     let tables: Vec<_> = database
                         .schemas
@@ -546,9 +548,11 @@ pub fn rows(
                         None if !builder.filter.is_empty() => {}
                         None => {
                             let text = match (server.status, &server.last_error) {
-                                (ServerStatusDto::Online, _) => "Leyendo catálogo…".to_owned(),
-                                (_, Some(error)) => error.clone(),
-                                _ => "Sin conexión".to_owned(),
+                                (ServerStatusDto::Online, _) => {
+                                    crate::features::map::sky::reading_catalog().to_owned()
+                                }
+                                (_, Some(error)) => crate::features::map::sky::display_error(error),
+                                _ => t("map.status.offline").to_owned(),
                             };
                             builder.push(note, 2, RowKind::Note, text, "", false, production);
                         }

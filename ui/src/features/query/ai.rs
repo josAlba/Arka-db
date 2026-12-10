@@ -8,6 +8,7 @@
 use arka_db_contract::assistant::SqlRewriteSuggestionDto;
 
 use super::model::{utf16_len, utf16_to_byte};
+use crate::i18n::t;
 
 /// Línea del diff entre el SQL actual y la propuesta.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,9 +31,9 @@ impl DiffLine {
     /// Etiqueta para lectores de pantalla.
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Context(_) => "Igual",
-            Self::Added(_) => "Añadida",
-            Self::Removed(_) => "Eliminada",
+            Self::Context(_) => t("ai.diff.same"),
+            Self::Added(_) => t("ai.diff.added"),
+            Self::Removed(_) => t("ai.diff.removed"),
         }
     }
 
@@ -232,10 +233,7 @@ pub fn summarize(suggestion: &SqlRewriteSuggestionDto) -> SuggestionSummary {
 
 /// Aviso fijo para propuestas destructivas. Aplicar nunca ejecuta.
 pub fn destructive_notice(destructive: bool) -> Option<&'static str> {
-    destructive.then_some(
-        "La propuesta contiene operaciones destructivas. Aplicarla solo cambia el editor; al \
-         ejecutar se pedirá la confirmación firmada.",
-    )
+    destructive.then(|| t("ai.destructive_notice"))
 }
 
 /// Error visible de la caja de IA.

@@ -183,7 +183,7 @@ pub fn MapScreen() -> impl IntoView {
                     size=workspace.sidebar_width
                     limits=SIDEBAR_LIMITS
                     storage_key="arka.layout.sidebar-width"
-                    label="Redimensionar la columna de servidores"
+                    label="resize.sidebar"
                 />
             </Show>
             <div

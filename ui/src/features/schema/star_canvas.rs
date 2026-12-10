@@ -631,7 +631,10 @@ fn draw_cards(ctx: &CanvasRenderingContext2d, frame: &Frame, palette: &Palette, 
                 ctx.set_fill_style_str(&palette.fg3);
                 ctx.set_text_align("left");
                 let _ = ctx.fill_text(
-                    &format!("+{} columnas", columns.len() - shown + 1),
+                    &crate::i18n::tf(
+                        "erd.card.more_columns",
+                        &[("count", &(columns.len() - shown + 1).to_string())],
+                    ),
                     card.x0 + 12.0,
                     y,
                 );

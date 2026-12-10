@@ -12,6 +12,8 @@ use arka_db_contract::schema::{
     SchemaDiffDto, SchemaTargetDto,
 };
 
+use crate::i18n::{t, tf};
+
 /// Filtro por tipo de objeto del diff.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KindFilter {
@@ -35,10 +37,10 @@ impl KindFilter {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::All => "Todos los tipos",
-            Self::Added => "Añadidos",
-            Self::Removed => "Eliminados",
-            Self::Modified => "Modificados",
+            Self::All => t("migration.kind.all"),
+            Self::Added => t("migration.kind.added"),
+            Self::Removed => t("migration.kind.removed"),
+            Self::Modified => t("migration.kind.modified"),
         }
     }
 
@@ -85,10 +87,10 @@ impl RiskFilter {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::All => "Todos los riesgos",
-            Self::Safe => "Seguros",
-            Self::Warning => "Con aviso",
-            Self::Breaking => "Destructivos",
+            Self::All => t("migration.risk.all"),
+            Self::Safe => t("migration.risk.safe_plural"),
+            Self::Warning => t("migration.risk.warning_plural"),
+            Self::Breaking => t("migration.risk.breaking_plural"),
         }
     }
 
@@ -216,9 +218,9 @@ pub fn kind_symbol(kind: ChangeKindDto) -> &'static str {
 
 pub fn kind_label(kind: ChangeKindDto) -> &'static str {
     match kind {
-        ChangeKindDto::Added => "Añadido",
-        ChangeKindDto::Removed => "Eliminado",
-        ChangeKindDto::Modified => "Modificado",
+        ChangeKindDto::Added => t("migration.change.added"),
+        ChangeKindDto::Removed => t("migration.change.removed"),
+        ChangeKindDto::Modified => t("migration.change.modified"),
     }
 }
 
@@ -236,10 +238,10 @@ pub fn validate_targets(
     right: &SchemaTargetDto,
 ) -> Result<(), &'static str> {
     if left.connection.trim().is_empty() || right.connection.trim().is_empty() {
-        return Err("Elige una conexión para cada lado de la comparación.");
+        return Err(t("migration.error.connection"));
     }
     if left.database.trim().is_empty() || right.database.trim().is_empty() {
-        return Err("Indica la base de datos de cada lado; el esquema puede quedar vacío.");
+        return Err(t("migration.error.database"));
     }
     Ok(())
 }
@@ -255,9 +257,9 @@ pub fn risk_symbol(risk: RiskDto) -> &'static str {
 
 pub fn risk_label(risk: RiskDto) -> &'static str {
     match risk {
-        RiskDto::Safe => "Seguro",
-        RiskDto::Warning => "Atención",
-        RiskDto::Breaking => "Destructivo",
+        RiskDto::Safe => t("migration.risk.safe"),
+        RiskDto::Warning => t("migration.risk.warning"),
+        RiskDto::Breaking => t("migration.risk.breaking"),
     }
 }
 
@@ -291,16 +293,13 @@ pub fn manual_step_orders(plan: &MigrationPlanDto) -> Vec<u32> {
 /// medio migrar y el `down` ya no representaría el estado real.
 pub fn apply_blocker(plan: &MigrationPlanDto) -> Option<&'static str> {
     if plan.steps.is_empty() {
-        return Some("El plan no tiene pasos que aplicar.");
+        return Some(t("migration.blocker.no_steps"));
     }
     if plan.script.trim().is_empty() {
-        return Some("El plan no incluye un script ejecutable.");
+        return Some(t("migration.blocker.no_script"));
     }
     if plan.steps.iter().any(|step| step.manual) {
-        return Some(
-            "El plan contiene pasos manuales que el motor no puede automatizar. \
-             Ejecútalos a mano y vuelve a comparar los esquemas.",
-        );
+        return Some(t("migration.blocker.manual"));
     }
     None
 }
@@ -367,7 +366,7 @@ pub fn prepare_apply(
     let typed_value = if typed_required {
         let expected = expected_confirmation_name(&plan.target);
         if !typed_confirmation_matches(expected, typed) {
-            return Err("Escribe el nombre exacto del esquema de destino para confirmar.");
+            return Err(t("migration.error.typed"));
         }
         Some(typed.trim().to_owned())
     } else {
@@ -381,7 +380,7 @@ pub fn prepare_apply(
             .token
             .clone()
             .filter(|token| !token.trim().is_empty())
-            .ok_or("El token de confirmación caducó; vuelve a revisar el plan.")?;
+            .ok_or(t("migration.error.token"))?;
         Some(QueryConfirmationDto {
             token,
             typed: typed_value.clone(),
@@ -417,18 +416,28 @@ pub fn failed_step(plan: &MigrationPlanDto, order: u32) -> Option<&MigrationStep
 pub fn plan_summary(plan: &MigrationPlanDto) -> String {
     let steps = plan.steps.len();
     let manual = manual_step_orders(plan).len();
-    let mut summary = format!(
-        "{steps} {} · riesgo {}",
-        if steps == 1 { "paso" } else { "pasos" },
-        risk_label(plan.risk)
+    let mut summary = tf(
+        if steps == 1 {
+            "migration.summary.one"
+        } else {
+            "migration.summary.many"
+        },
+        &[
+            ("steps", &steps.to_string()),
+            ("risk", risk_label(plan.risk)),
+        ],
     );
     if plan_is_destructive(plan) {
-        summary.push_str(" · destructivo");
+        summary.push_str(t("migration.summary.destructive"));
     }
     if manual > 0 {
-        summary.push_str(&format!(
-            " · {manual} manual{}",
-            if manual == 1 { "" } else { "es" }
+        summary.push_str(&tf(
+            if manual == 1 {
+                "migration.summary.manual_one"
+            } else {
+                "migration.summary.manual_many"
+            },
+            &[("manual", &manual.to_string())],
         ));
     }
     summary

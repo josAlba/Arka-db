@@ -11,6 +11,7 @@ use arka_db_contract::catalog::{ColumnDto, TableDto};
 use arka_db_contract::schema::{CardinalityDto, SchemaGraphDto};
 
 use crate::features::download::build_filename;
+use crate::i18n::tf;
 
 pub use crate::features::download::download;
 
@@ -166,13 +167,16 @@ pub fn to_dbml(graph: &SchemaGraphDto) -> String {
                 dbml_string(&to_column),
             ));
         } else {
-            out.push_str(&format!(
-                "// relación {} entre {} y {}: {}\n",
-                edge.cardinality.label(),
-                from.table.name,
-                to.table.name,
-                edge.label.replace(['\n', '\r'], " "),
-            ));
+            let comment = tf(
+                "erd.dbml.relation_comment",
+                &[
+                    ("cardinality", edge.cardinality.label()),
+                    ("from", &from.table.name),
+                    ("to", &to.table.name),
+                    ("label", &edge.label.replace(['\n', '\r'], " ")),
+                ],
+            );
+            out.push_str(&format!("// {comment}\n"));
         }
     }
 
@@ -231,16 +235,18 @@ pub fn to_svg(graph: &SchemaGraphDto, palette: &SvgPalette) -> String {
     out.push_str(&format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" \
          viewBox=\"0 0 {width} {height}\" role=\"img\" \
-         aria-label=\"Diagrama entidad-relación de {}\">\n",
-        xml_escape(&graph.database),
+         aria-label=\"{}\">\n",
+        xml_escape(&tf("erd.svg.aria", &[("database", &graph.database)])),
     ));
     out.push_str(&format!(
         "  <title>{}</title>\n",
-        xml_escape(&format!(
-            "ERD de {} · {} tablas · {} relaciones",
-            graph.database,
-            graph.nodes.len(),
-            graph.edges.len(),
+        xml_escape(&tf(
+            "erd.svg.title",
+            &[
+                ("database", &graph.database),
+                ("tables", &graph.nodes.len().to_string()),
+                ("relations", &graph.edges.len().to_string()),
+            ],
         ))
     ));
     out.push_str(&format!(
@@ -278,7 +284,7 @@ pub fn to_svg(graph: &SchemaGraphDto, palette: &SvgPalette) -> String {
     for node in &graph.nodes {
         out.push_str(&format!(
             "  <g>\n    <title>{}</title>\n",
-            xml_escape(&format!("Tabla {}", node.table.name))
+            xml_escape(&tf("erd.svg.table", &[("name", &node.table.name)]))
         ));
         out.push_str(&format!(
             "    <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"8\" \

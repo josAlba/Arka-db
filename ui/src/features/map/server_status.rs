@@ -2,6 +2,8 @@
 
 //! Estados del mapa de inicio (F-03.4). El estado nunca depende solo del color.
 
+use crate::i18n::t;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ServerStatus {
     Online,
@@ -30,29 +32,29 @@ impl ServerStatus {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Online => "En línea",
-            Self::Connecting => "Conectando",
-            Self::Querying => "Consultando",
-            Self::Idle => "Inactivo",
-            Self::Slow => "Lenta",
-            Self::ReadOnly => "Solo lectura",
-            Self::Error => "Con error",
-            Self::Offline => "Sin conexión",
-            Self::Disabled => "Deshabilitado",
+            Self::Online => t("server_status.label.online"),
+            Self::Connecting => t("server_status.label.connecting"),
+            Self::Querying => t("server_status.label.querying"),
+            Self::Idle => t("server_status.label.idle"),
+            Self::Slow => t("server_status.label.slow"),
+            Self::ReadOnly => t("server_status.label.read_only"),
+            Self::Error => t("server_status.label.error"),
+            Self::Offline => t("server_status.label.offline"),
+            Self::Disabled => t("server_status.label.disabled"),
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::Online => "Responde y acepta consultas",
-            Self::Connecting => "Estableciendo la conexión",
-            Self::Querying => "Hay una consulta en curso",
-            Self::Idle => "Conectado, sin actividad reciente",
-            Self::Slow => "La latencia supera el umbral",
-            Self::ReadOnly => "Las escrituras están bloqueadas",
-            Self::Error => "La última operación falló",
-            Self::Offline => "No se puede alcanzar el servidor",
-            Self::Disabled => "La conexión está pausada",
+            Self::Online => t("server_status.description.online"),
+            Self::Connecting => t("server_status.description.connecting"),
+            Self::Querying => t("server_status.description.querying"),
+            Self::Idle => t("server_status.description.idle"),
+            Self::Slow => t("server_status.description.slow"),
+            Self::ReadOnly => t("server_status.description.read_only"),
+            Self::Error => t("server_status.description.error"),
+            Self::Offline => t("server_status.description.offline"),
+            Self::Disabled => t("server_status.description.disabled"),
         }
     }
 

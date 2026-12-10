@@ -16,22 +16,15 @@ use crate::features::map::Workspace;
 use crate::features::query::editor::highlight::highlight;
 use crate::features::query::editor::SqlDialect;
 use crate::features::tree::model::TableRef;
+use crate::i18n::{t, tf};
 use crate::ipc;
 
 /// Explicación de un error de DDL conocido. `None` si el código no es de esta pantalla.
 pub fn ddl_issue(code: &str) -> Option<&'static str> {
     match code {
-        "schema.ddl-unsupported" => Some(
-            "El catálogo no guarda la definición de la vista, así que no hay DDL que mostrar. \
-             Abre su definición en el editor o consulta la vista en la base de datos.",
-        ),
-        "schema.dialect-unsupported" => Some(
-            "Este motor todavía no tiene generador de DDL. Puedes consultar su esquema, pero no \
-             pedirle el CREATE TABLE a Arka DB.",
-        ),
-        "schema.object-not-found" => {
-            Some("La tabla o vista ya no existe en el catálogo. Actualiza el esquema y reintenta.")
-        }
+        "schema.ddl-unsupported" => Some(t("ddl.issue.ddl_unsupported")),
+        "schema.dialect-unsupported" => Some(t("ddl.issue.dialect_unsupported")),
+        "schema.object-not-found" => Some(t("ddl.issue.object_not_found")),
         _ => None,
     }
 }
@@ -139,9 +132,9 @@ pub fn DdlDialog(table: TableRef, on_close: Callback<()>) -> impl IntoView {
                 <div class="schema-sql-view">
                     <div class="schema-sql-view__meta">
                         <span class="schema-chip">{format!("DDL · {dialect}")}</span>
-                        <span class="schema-hint">"SQL generado por el dialecto del motor."</span>
+                        <span class="schema-hint">{move || t("ddl.hint")}</span>
                     </div>
-                    <pre class="schema-sql" aria-label="DDL de la tabla" tabindex="0">
+                    <pre class="schema-sql" aria-label=move || t("ddl.title") tabindex="0">
                         {segments
                             .into_iter()
                             .map(|segment| {
@@ -162,7 +155,7 @@ pub fn DdlDialog(table: TableRef, on_close: Callback<()>) -> impl IntoView {
             view! {
                 <div class="schema-problem" role="alert">
                     <strong>{message}</strong>
-                    <span class="schema-problem__code">{format!("Código: {code}")}</span>
+                    <span class="schema-problem__code">{move || tf("ddl.code", &[("code", &code)])}</span>
                     {explanation.map(|text| view! { <p>{text}</p> })}
                 </div>
             }
@@ -184,7 +177,7 @@ pub fn DdlDialog(table: TableRef, on_close: Callback<()>) -> impl IntoView {
             >
                 <header class="schema-dialog__header">
                     <div>
-                        <h2 id="ddl-title">"DDL de la tabla"</h2>
+                        <h2 id="ddl-title">{move || t("ddl.title")}</h2>
                         <p class="schema-dialog__subtitle">
                             {format!(
                                 "{} · {} · {}",
@@ -195,7 +188,7 @@ pub fn DdlDialog(table: TableRef, on_close: Callback<()>) -> impl IntoView {
                     <button
                         type="button"
                         class="icon-button"
-                        aria-label="Cerrar DDL"
+                        aria-label=move || t("ddl.close")
                         on:click=move |_| close()
                     >
                         {crate::features::wizard::dialog::close_icon()}
@@ -204,7 +197,7 @@ pub fn DdlDialog(table: TableRef, on_close: Callback<()>) -> impl IntoView {
 
                 <div class="schema-dialog__body">
                     {move || loading.get().then(|| view! {
-                        <p class="schema-state" role="status">"Leyendo el DDL…"</p>
+                        <p class="schema-state" role="status">{move || t("ddl.loading")}</p>
                     })}
                     {failure}
                     {highlighted}
@@ -212,7 +205,7 @@ pub fn DdlDialog(table: TableRef, on_close: Callback<()>) -> impl IntoView {
 
                 <footer class="schema-dialog__footer">
                     <span class="schema-hint" role="status">
-                        {move || copied.get().then_some("DDL copiado al portapapeles.")}
+                        {move || copied.get().then(|| t("ddl.copied"))}
                     </span>
                     <button
                         type="button"
@@ -220,7 +213,7 @@ pub fn DdlDialog(table: TableRef, on_close: Callback<()>) -> impl IntoView {
                         disabled=move || ddl.get().is_none()
                         on:click=save
                     >
-                        "Guardar .sql"
+                        {move || t("ddl.save")}
                     </button>
                     <button
                         type="button"
@@ -236,7 +229,7 @@ pub fn DdlDialog(table: TableRef, on_close: Callback<()>) -> impl IntoView {
                             copied.set(true);
                         }
                     >
-                        "Copiar"
+                        {move || t("common.copy")}
                     </button>
                     <button
                         type="button"
@@ -244,7 +237,7 @@ pub fn DdlDialog(table: TableRef, on_close: Callback<()>) -> impl IntoView {
                         disabled=move || ddl.get().is_none()
                         on:click=open_editor
                     >
-                        "Abrir en el editor"
+                        {move || t("ddl.open_editor")}
                     </button>
                 </footer>
             </div>

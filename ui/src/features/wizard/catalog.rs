@@ -5,6 +5,7 @@
 //! Solo `available` y `beta` se pueden elegir. Los `planned` se muestran para transparencia,
 //! pero no son seleccionables ni habilitan el paso siguiente.
 
+use crate::i18n::t;
 use arka_db_contract::connection::EngineKindDto;
 use arka_db_contract::driver::{
     DriverDescriptorDto, DriverStatusDto, EngineCapabilitiesDto, EngineFamilyDto,
@@ -25,14 +26,14 @@ pub const FAMILIES: [EngineFamilyDto; 8] = [
 /// Etiqueta visible de una familia.
 pub fn family_label(family: EngineFamilyDto) -> &'static str {
     match family {
-        EngineFamilyDto::Relational => "Relacional",
-        EngineFamilyDto::Document => "Documento",
-        EngineFamilyDto::KeyValue => "Clave-valor",
-        EngineFamilyDto::Analytics => "Analítica",
-        EngineFamilyDto::TimeSeries => "Series temporales",
-        EngineFamilyDto::File => "Archivo",
-        EngineFamilyDto::Search => "Búsqueda",
-        EngineFamilyDto::Graph => "Grafo",
+        EngineFamilyDto::Relational => t("wizard.family.relational"),
+        EngineFamilyDto::Document => t("wizard.family.document"),
+        EngineFamilyDto::KeyValue => t("wizard.family.key_value"),
+        EngineFamilyDto::Analytics => t("wizard.family.analytics"),
+        EngineFamilyDto::TimeSeries => t("wizard.family.time_series"),
+        EngineFamilyDto::File => t("wizard.family.file"),
+        EngineFamilyDto::Search => t("wizard.family.search"),
+        EngineFamilyDto::Graph => t("wizard.family.graph"),
     }
 }
 
@@ -60,9 +61,9 @@ pub fn family_from_key(key: &str) -> Option<EngineFamilyDto> {
 /// Etiqueta visible del estado de madurez.
 pub fn status_label(status: DriverStatusDto) -> &'static str {
     match status {
-        DriverStatusDto::Available => "Disponible",
+        DriverStatusDto::Available => t("wizard.status.available"),
         DriverStatusDto::Beta => "Beta",
-        DriverStatusDto::Planned => "Previsto",
+        DriverStatusDto::Planned => t("wizard.status.planned"),
     }
 }
 
@@ -70,7 +71,7 @@ pub fn status_label(status: DriverStatusDto) -> &'static str {
 /// (buckets): la insignia lo dice para no prometer consultas ni datos que no existen (#77).
 pub fn driver_status_label(driver: &DriverDescriptorDto) -> &'static str {
     if driver.status == DriverStatusDto::Beta && !driver.capabilities.sql {
-        "Beta · solo catálogo"
+        t("wizard.status.beta_catalog")
     } else {
         status_label(driver.status)
     }
@@ -150,28 +151,38 @@ pub fn initials(name: &str) -> String {
     initials.to_uppercase()
 }
 
-/// Matriz de capacidades que se pinta como chips Sí/No en la ficha del motor.
+/// Matriz de capacidades que se pinta como chips Sí/No en la ficha del motor (claves i18n).
 type CapabilityCheck = fn(EngineCapabilitiesDto) -> bool;
 pub const CAPABILITY_MATRIX: [(&str, CapabilityCheck); 15] = [
-    ("SQL", |capabilities| capabilities.sql),
-    ("Esquemas", |capabilities| capabilities.schemas),
-    ("Varias bases", |capabilities| {
+    ("wizard.cap.sql", |capabilities| capabilities.sql),
+    ("wizard.cap.schemas", |capabilities| capabilities.schemas),
+    ("wizard.cap.multiple_databases", |capabilities| {
         capabilities.multiple_databases
     }),
-    ("Vistas materializadas", |capabilities| {
+    ("wizard.cap.materialized_views", |capabilities| {
         capabilities.materialized_views
     }),
-    ("Rutinas", |capabilities| capabilities.routines),
-    ("Disparadores", |capabilities| capabilities.triggers),
-    ("Secuencias", |capabilities| capabilities.sequences),
-    ("Tipos de usuario", |capabilities| capabilities.user_types),
-    ("EXPLAIN", |capabilities| capabilities.explain),
-    ("Cancelación", |capabilities| capabilities.cancellation),
-    ("Transacciones", |capabilities| capabilities.transactions),
-    ("RETURNING", |capabilities| capabilities.returning),
-    ("DDL", |capabilities| capabilities.ddl),
-    ("Copias", |capabilities| capabilities.backup),
-    ("Keyspace", |capabilities| capabilities.keyspace),
+    ("wizard.cap.routines", |capabilities| capabilities.routines),
+    ("wizard.cap.triggers", |capabilities| capabilities.triggers),
+    ("wizard.cap.sequences", |capabilities| {
+        capabilities.sequences
+    }),
+    ("wizard.cap.user_types", |capabilities| {
+        capabilities.user_types
+    }),
+    ("wizard.cap.explain", |capabilities| capabilities.explain),
+    ("wizard.cap.cancellation", |capabilities| {
+        capabilities.cancellation
+    }),
+    ("wizard.cap.transactions", |capabilities| {
+        capabilities.transactions
+    }),
+    ("wizard.cap.returning", |capabilities| {
+        capabilities.returning
+    }),
+    ("wizard.cap.ddl", |capabilities| capabilities.ddl),
+    ("wizard.cap.backup", |capabilities| capabilities.backup),
+    ("wizard.cap.keyspace", |capabilities| capabilities.keyspace),
 ];
 
 #[cfg(test)]
@@ -328,7 +339,7 @@ mod tests {
         };
         let states = CAPABILITY_MATRIX
             .iter()
-            .map(|(label, supported)| (*label, supported(capabilities)))
+            .map(|(label, supported)| (crate::i18n::t(label), supported(capabilities)))
             .collect::<Vec<_>>();
 
         assert_eq!(states.len(), 15);

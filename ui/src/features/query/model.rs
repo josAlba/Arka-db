@@ -9,6 +9,8 @@ use arka_db_contract::query::{
 };
 use arka_db_contract::ErrorDto;
 
+use crate::i18n::{t, tf};
+
 /// Alto fijo de una fila del grid, en píxeles. Debe coincidir con `.query-grid tbody td` en
 /// `styles/query.css`: la virtualización calcula el rango visible con este valor.
 pub const ROW_HEIGHT: f64 = 24.0;
@@ -405,24 +407,24 @@ pub fn statement_state_symbol(state: QueryStatementStateDto) -> &'static str {
 /// Nombre del estado de la sentencia; se muestra junto al icono, nunca solo con color.
 pub fn statement_state_label(state: QueryStatementStateDto) -> &'static str {
     match state {
-        QueryStatementStateDto::Pending => "pendiente",
-        QueryStatementStateDto::Running => "ejecutando",
-        QueryStatementStateDto::Ok => "correcta",
-        QueryStatementStateDto::Error => "error",
-        QueryStatementStateDto::Skipped => "omitida",
-        QueryStatementStateDto::Cancelled => "cancelada",
+        QueryStatementStateDto::Pending => t("query.statement_state.pending"),
+        QueryStatementStateDto::Running => t("query.statement_state.running"),
+        QueryStatementStateDto::Ok => t("query.statement_state.ok"),
+        QueryStatementStateDto::Error => t("query.statement_state.error"),
+        QueryStatementStateDto::Skipped => t("query.statement_state.skipped"),
+        QueryStatementStateDto::Cancelled => t("query.statement_state.cancelled"),
     }
 }
 
 /// Nombre legible de la clase de sentencia para el panel de confirmación.
 pub fn statement_kind_label(kind: StatementKindDto) -> &'static str {
     match kind {
-        StatementKindDto::Select => "consulta",
-        StatementKindDto::Insert => "inserción",
-        StatementKindDto::Update => "actualización",
-        StatementKindDto::Delete => "borrado",
-        StatementKindDto::Ddl => "DDL",
-        StatementKindDto::Other => "otra",
+        StatementKindDto::Select => t("query.statement_kind.select"),
+        StatementKindDto::Insert => t("query.statement_kind.insert"),
+        StatementKindDto::Update => t("query.statement_kind.update"),
+        StatementKindDto::Delete => t("query.statement_kind.delete"),
+        StatementKindDto::Ddl => t("query.statement_kind.ddl"),
+        StatementKindDto::Other => t("query.statement_kind.other"),
     }
 }
 
@@ -499,14 +501,16 @@ pub fn statement_status(statements: &[QueryStatementDto]) -> Option<String> {
             .error
             .as_ref()
             .map(|error| error.message.clone())
-            .unwrap_or_else(|| "la sentencia falló".to_owned());
-        return Some(format!(
-            "Sentencia {} de {}: {} · bytes {}–{}",
-            failed.index.saturating_add(1),
-            total,
-            detail,
-            failed.start,
-            failed.end,
+            .unwrap_or_else(|| t("query.statement.failed_detail").to_owned());
+        return Some(tf(
+            "query.statement.failed",
+            &[
+                ("number", &failed.index.saturating_add(1).to_string()),
+                ("total", &total.to_string()),
+                ("detail", &detail),
+                ("start", &failed.start.to_string()),
+                ("end", &failed.end.to_string()),
+            ],
         ));
     }
 
@@ -514,10 +518,12 @@ pub fn statement_status(statements: &[QueryStatementDto]) -> Option<String> {
         .iter()
         .find(|statement| statement.state == QueryStatementStateDto::Running)
     {
-        return Some(format!(
-            "Sentencia {} de {}",
-            running.index.saturating_add(1),
-            total,
+        return Some(tf(
+            "query.statement.running",
+            &[
+                ("number", &running.index.saturating_add(1).to_string()),
+                ("total", &total.to_string()),
+            ],
         ));
     }
 
@@ -525,14 +531,19 @@ pub fn statement_status(statements: &[QueryStatementDto]) -> Option<String> {
         .iter()
         .find(|statement| statement.state == QueryStatementStateDto::Cancelled)
     {
-        return Some(format!(
-            "Sentencia {} de {} cancelada",
-            cancelled.index.saturating_add(1),
-            total,
+        return Some(tf(
+            "query.statement.cancelled",
+            &[
+                ("number", &cancelled.index.saturating_add(1).to_string()),
+                ("total", &total.to_string()),
+            ],
         ));
     }
 
-    Some(format!("{total} sentencias"))
+    Some(tf(
+        "query.statement.total",
+        &[("total", &total.to_string())],
+    ))
 }
 
 /// Construye la confirmación firmada que viaja en `ExecuteQuery` (F-07.8).
@@ -546,14 +557,14 @@ pub fn confirmation_for(
     typed: &str,
 ) -> Result<QueryConfirmationDto, &'static str> {
     if !preview.requires_confirmation {
-        return Err("La consulta no requiere confirmación");
+        return Err(t("query.confirm.not_required"));
     }
 
     let token = preview
         .token
         .clone()
         .filter(|token| !token.is_empty())
-        .ok_or("El token de confirmación caducó; analiza el SQL otra vez")?;
+        .ok_or(t("query.confirm.token_expired"))?;
 
     let typed = if preview.requires_typed_confirmation {
         unlock_confirmation(connection_name, typed)?;
@@ -565,15 +576,21 @@ pub fn confirmation_for(
     Ok(QueryConfirmationDto { token, typed })
 }
 
-/// SQL que se ejecuta y ámbito que se anuncia en la barra de estado.
+/// SQL que se ejecuta y ámbito que se anuncia en la barra de estado (clave i18n:
+/// [`SCOPE_SELECTION`] o [`SCOPE_SCRIPT`]).
 ///
 /// `all` gana siempre; sin él, una selección con contenido real sustituye a la consulta
 /// completa. Una selección de solo espacios se ignora.
+/// Ámbito «selección» (clave i18n).
+pub const SCOPE_SELECTION: &str = "query.scope.selection";
+/// Ámbito «script entero» (clave i18n).
+pub const SCOPE_SCRIPT: &str = "query.scope.script";
+
 pub fn execution_sql<'a>(sql: &'a str, selection: &'a str, all: bool) -> (&'a str, &'static str) {
     if !all && !selection.trim().is_empty() {
-        (selection, "Selección")
+        (selection, SCOPE_SELECTION)
     } else {
-        (sql, "Script entero")
+        (sql, SCOPE_SCRIPT)
     }
 }
 
@@ -583,10 +600,10 @@ pub fn execution_sql<'a>(sql: &'a str, selection: &'a str, all: bool) -> (&'a st
 pub fn unlock_confirmation(connection_name: &str, input: &str) -> Result<(), &'static str> {
     let input = input.trim();
     if input.is_empty() {
-        return Err("Escribe el nombre exacto de la conexión");
+        return Err(t("query.confirm.type_name"));
     }
     if input != connection_name {
-        return Err("El nombre no coincide exactamente con el de la conexión");
+        return Err(t("query.confirm.name_mismatch"));
     }
     Ok(())
 }
@@ -688,15 +705,15 @@ mod tests {
         let sql = "select 1; select 2";
         let (text, scope) = execution_sql(sql, "select 2", false);
         assert_eq!(text, "select 2");
-        assert_eq!(scope, "Selección");
+        assert_eq!(scope, SCOPE_SELECTION);
 
         let (text, scope) = execution_sql(sql, "  \n\t ", false);
         assert_eq!(text, sql);
-        assert_eq!(scope, "Script entero");
+        assert_eq!(scope, SCOPE_SCRIPT);
 
         let (text, scope) = execution_sql(sql, "select 2", true);
         assert_eq!(text, sql);
-        assert_eq!(scope, "Script entero");
+        assert_eq!(scope, SCOPE_SCRIPT);
     }
 
     #[test]

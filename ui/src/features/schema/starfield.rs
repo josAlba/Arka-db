@@ -20,6 +20,7 @@ pub use crate::features::starmap::geometry::{
     ease_out, grid_step, label_width, star_radius, Camera, LabelGrid, Rect, MAX_SCALE, MIN_SCALE,
 };
 use crate::features::tree::model::format_size;
+use crate::i18n::{t, tf};
 
 /// Umbrales de nivel de detalle (LOD).
 const NAMES_FROM: f64 = 0.3;
@@ -60,20 +61,20 @@ impl Basis {
                 "< 64 KB",
             ],
             Self::Columns => [
-                "≥ 40 col",
-                "≥ 24 col",
-                "≥ 14 col",
-                "≥ 8 col",
-                "≥ 4 col",
-                "< 4 col",
+                t("erd.legend.col40"),
+                t("erd.legend.col24"),
+                t("erd.legend.col14"),
+                t("erd.legend.col8"),
+                t("erd.legend.col4"),
+                t("erd.legend.col_less4"),
             ],
         }
     }
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Size => "Magnitud · tamaño",
-            Self::Columns => "Magnitud · columnas",
+            Self::Size => t("erd.legend.title_size"),
+            Self::Columns => t("erd.legend.title_columns"),
         }
     }
 }
@@ -105,7 +106,7 @@ pub fn magnitude(basis: Basis, size_bytes: Option<u64>, columns: usize) -> u8 {
 pub fn volume_label(basis: Basis, size_bytes: Option<u64>, columns: usize) -> String {
     match (basis, size_bytes) {
         (Basis::Size, Some(bytes)) => format_size(bytes),
-        _ => format!("{columns} col"),
+        _ => tf("erd.columns_short", &[("count", &columns.to_string())]),
     }
 }
 
@@ -160,9 +161,9 @@ impl Layout {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Chart => "Carta",
-            Self::Grid => "Rejilla",
-            Self::Radial => "Radial",
+            Self::Chart => t("erd.layout.chart"),
+            Self::Grid => t("erd.layout.grid"),
+            Self::Radial => t("erd.layout.radial"),
         }
     }
 
@@ -530,9 +531,9 @@ impl KindFilter {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::All => "Tablas y vistas",
-            Self::Tables => "Solo tablas",
-            Self::Views => "Solo vistas",
+            Self::All => t("erd.kind.all"),
+            Self::Tables => t("erd.kind.tables"),
+            Self::Views => t("erd.kind.views"),
         }
     }
 
@@ -688,23 +689,35 @@ pub fn describe(
         return String::new();
     };
     let star = index.stars[table];
-    let kind = if star.view { "vista" } else { "tabla" };
+    let kind = if star.view {
+        t("erd.describe.view")
+    } else {
+        t("erd.describe.table")
+    };
     let state = match focus.of(table) {
-        Focus::Selected => ", seleccionada",
-        Focus::Related => ", relacionada",
+        Focus::Selected => t("erd.describe.selected"),
+        Focus::Related => t("erd.describe.related"),
         Focus::Unrelated | Focus::Neutral => "",
     };
     let relations = index.adjacency[table].len();
     let relations = match relations {
-        0 => "sin relaciones".to_owned(),
-        1 => "1 relación".to_owned(),
-        count => format!("{count} relaciones"),
+        0 => t("erd.relations.none").to_owned(),
+        1 => t("erd.relations.one").to_owned(),
+        count => tf("erd.relations.many", &[("count", &count.to_string())]),
     };
-    format!(
-        "{}, {kind}{state}, magnitud {}, {}, {relations}",
-        node.table.name,
-        star.magnitude,
-        volume_label(index.basis, node.table.size_bytes, node.table.columns.len()),
+    tf(
+        "erd.describe",
+        &[
+            ("name", &node.table.name),
+            ("kind", kind),
+            ("state", state),
+            ("magnitude", &star.magnitude.to_string()),
+            (
+                "volume",
+                &volume_label(index.basis, node.table.size_bytes, node.table.columns.len()),
+            ),
+            ("relations", &relations),
+        ],
     )
 }
 
@@ -727,7 +740,7 @@ pub fn neighbourhood_summary(graph: &SchemaGraphDto, focus: &FocusMap) -> Option
         })
         .collect();
     Some(if relations.is_empty() {
-        format!("{name} · sin relaciones")
+        format!("{name} · {}", t("erd.relations.none"))
     } else {
         format!("{name} · {}", relations.join(" · "))
     })

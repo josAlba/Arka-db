@@ -28,6 +28,7 @@ use crate::features::schema::migration::{
     RiskFilter,
 };
 use crate::features::tree::model::DbRef;
+use crate::i18n::{t, tf};
 use crate::ipc;
 
 /// Formulario de un lado de la comparación. El esquema puede quedar vacío en MySQL/MariaDB.
@@ -226,6 +227,7 @@ fn format_duration(ms: u64) -> String {
 fn TargetFields(
     form: RwSignal<TargetForm>,
     prefix: &'static str,
+    /// Clave i18n del título del grupo.
     legend: &'static str,
 ) -> impl IntoView {
     let workspace = expect_context::<Workspace>();
@@ -241,9 +243,9 @@ fn TargetFields(
 
     view! {
         <fieldset class="schema-target">
-            <legend>{legend}</legend>
+            <legend>{move || t(legend)}</legend>
             <label class="schema-field">
-                <span>"Conexión"</span>
+                <span>{move || t("topbar.hit.connection")}</span>
                 <select
                     class="field"
                     prop:value=move || form.get().connection
@@ -255,7 +257,7 @@ fn TargetFields(
                 </select>
             </label>
             <label class="schema-field">
-                <span>"Base de datos"</span>
+                <span>{move || t("migration.field.database")}</span>
                 <input
                     class="field"
                     type="text"
@@ -271,13 +273,13 @@ fn TargetFields(
                 </datalist>
             </label>
             <label class="schema-field">
-                <span>"Esquema"</span>
+                <span>{move || t("schema.tab.schema")}</span>
                 <input
                     class="field"
                     type="text"
                     list=schema_list.clone()
                     autocomplete="off"
-                    placeholder="Vacío = usar la base"
+                    placeholder=move || t("migration.field.schema_hint")
                     prop:value=move || form.get().schema
                     on:input=move |event| form.update(|form| form.schema = event_target_value(&event))
                 />
@@ -365,29 +367,31 @@ pub fn DiffDialog(on_close: Callback<()>, on_plan: Callback<MigrationPlanDto>) -
         if result.changes.is_empty() {
             return view! {
                 <div class="schema-empty" role="status">
-                    <strong>"Sin cambios"</strong>
-                    <p>"Los dos esquemas son idénticos."</p>
+                    <strong>{move || t("migration.no_changes")}</strong>
+                    <p>{move || t("migration.identical")}</p>
                 </div>
             }
             .into_any();
         }
 
         let objects = diff_objects(&result, kind_filter.get(), risk_filter.get());
-        let summary = format!(
-            "{} objetos · {} añadidos · {} eliminados · {} modificados · {} seguros · {} avisos · {} destructivos",
-            counts.objects,
-            counts.added,
-            counts.removed,
-            counts.modified,
-            counts.safe,
-            counts.warning,
-            counts.breaking,
+        let summary = tf(
+            "migration.diff.summary",
+            &[
+                ("objects", &counts.objects.to_string()),
+                ("added", &counts.added.to_string()),
+                ("removed", &counts.removed.to_string()),
+                ("modified", &counts.modified.to_string()),
+                ("safe", &counts.safe.to_string()),
+                ("warning", &counts.warning.to_string()),
+                ("breaking", &counts.breaking.to_string()),
+            ],
         );
         let kind_options = KindFilter::ALL
             .into_iter()
             .map(|filter| {
                 view! {
-                    <option value=filter.key()>{filter.label()}</option>
+                    <option value=filter.key()>{move || filter.label()}</option>
                 }
             })
             .collect_view();
@@ -395,14 +399,14 @@ pub fn DiffDialog(on_close: Callback<()>, on_plan: Callback<MigrationPlanDto>) -
             .into_iter()
             .map(|filter| {
                 view! {
-                    <option value=filter.key()>{filter.label()}</option>
+                    <option value=filter.key()>{move || filter.label()}</option>
                 }
             })
             .collect_view();
         let list = if objects.is_empty() {
             view! {
                 <p class="schema-empty" role="status">
-                    "Ningún cambio coincide con los filtros."
+                    {move || t("migration.no_match")}
                 </p>
             }
             .into_any()
@@ -422,11 +426,11 @@ pub fn DiffDialog(on_close: Callback<()>, on_plan: Callback<MigrationPlanDto>) -
                                         {risk_badge(detail.risk)}
                                         <p class="schema-change__description">{detail.description}</p>
                                         {detail.manual.then(|| view! {
-                                            <span class="schema-chip schema-chip--manual">"Manual"</span>
+                                            <span class="schema-chip schema-chip--manual">{move || t("migration.manual")}</span>
                                         })}
                                     </div>
                                     {(!impact.is_empty()).then(|| view! {
-                                        <ul class="schema-impact" aria-label="Impacto">
+                                        <ul class="schema-impact" aria-label=move || t("migration.impact")>
                                             {impact.into_iter().map(|item| view! {
                                                 <li class="schema-impact__item">{item}</li>
                                             }).collect_view()}
@@ -455,11 +459,11 @@ pub fn DiffDialog(on_close: Callback<()>, on_plan: Callback<MigrationPlanDto>) -
         };
 
         view! {
-            <section class="schema-diff" aria-label="Diferencias entre esquemas">
+            <section class="schema-diff" aria-label=move || t("migration.diff.aria")>
                 <p class="schema-diff__summary" role="status">{summary}</p>
                 <div class="schema-filters">
                     <label class="schema-field schema-field--inline">
-                        <span>"Tipo"</span>
+                        <span>{move || t("migration.filter.kind")}</span>
                         <select
                             class="field"
                             prop:value=move || kind_filter.get().key()
@@ -471,7 +475,7 @@ pub fn DiffDialog(on_close: Callback<()>, on_plan: Callback<MigrationPlanDto>) -
                         </select>
                     </label>
                     <label class="schema-field schema-field--inline">
-                        <span>"Riesgo"</span>
+                        <span>{move || t("migration.filter.risk")}</span>
                         <select
                             class="field"
                             prop:value=move || risk_filter.get().key()
@@ -483,7 +487,7 @@ pub fn DiffDialog(on_close: Callback<()>, on_plan: Callback<MigrationPlanDto>) -
                         </select>
                     </label>
                 </div>
-                <ul class="schema-changes" aria-label="Objetos con cambios">{list}</ul>
+                <ul class="schema-changes" aria-label=move || t("migration.diff.objects")>{list}</ul>
             </section>
         }
         .into_any()
@@ -506,15 +510,15 @@ pub fn DiffDialog(on_close: Callback<()>, on_plan: Callback<MigrationPlanDto>) -
             >
                 <header class="schema-dialog__header">
                     <div>
-                        <h2 id="schema-diff-title">"Comparar esquemas"</h2>
+                        <h2 id="schema-diff-title">{move || t("migration.diff.title")}</h2>
                         <p class="schema-dialog__subtitle">
-                            "La derecha es el destino: el plan lleva ese esquema al estado de la izquierda."
+                            {move || t("migration.diff.subtitle")}
                         </p>
                     </div>
                     <button
                         type="button"
                         class="icon-button"
-                        aria-label="Cerrar comparación"
+                        aria-label=move || t("migration.diff.close")
                         on:click=move |_| close()
                     >
                         {crate::features::wizard::dialog::close_icon()}
@@ -530,9 +534,9 @@ pub fn DiffDialog(on_close: Callback<()>, on_plan: Callback<MigrationPlanDto>) -
                         }
                     >
                         <div class="schema-targets">
-                            <TargetFields form=left prefix="diff-left" legend="Izquierda · referencia" />
+                            <TargetFields form=left prefix="diff-left" legend="migration.diff.left" />
                             <span class="schema-targets__arrow" aria-hidden="true">"→"</span>
-                            <TargetFields form=right prefix="diff-right" legend="Derecha · destino" />
+                            <TargetFields form=right prefix="diff-right" legend="migration.diff.right" />
                         </div>
                         <div class="schema-actions">
                             <button
@@ -540,26 +544,26 @@ pub fn DiffDialog(on_close: Callback<()>, on_plan: Callback<MigrationPlanDto>) -
                                 class="button button--primary"
                                 disabled=move || loading.get()
                             >
-                                {move || if loading.get() { "Comparando…" } else { "Comparar" }}
+                                {move || if loading.get() { t("migration.diff.comparing") } else { t("schema.compare") }}
                             </button>
                         </div>
                     </form>
 
                     {move || error.get().map(|message| view! {
                         <div class="schema-problem" role="alert">
-                            <strong>"No se pudo comparar"</strong>
+                            <strong>{move || t("migration.diff.failed")}</strong>
                             <p>{message}</p>
                         </div>
                     })}
                     {move || loading.get().then(|| view! {
-                        <p class="schema-state" role="status">"Leyendo y comparando los esquemas…"</p>
+                        <p class="schema-state" role="status">{move || t("migration.diff.loading")}</p>
                     })}
                     {results}
                 </div>
 
                 <footer class="schema-dialog__footer">
                     <span class="schema-hint">
-                        "El plan no se ejecuta aquí: primero se revisa y se confirma."
+                        {move || t("migration.diff.plan_hint")}
                     </span>
                     <button
                         type="button"
@@ -567,10 +571,10 @@ pub fn DiffDialog(on_close: Callback<()>, on_plan: Callback<MigrationPlanDto>) -
                         disabled=move || plan_busy.get() || !can_plan()
                         on:click=generate_plan
                     >
-                        {move || if plan_busy.get() { "Generando plan…" } else { "Plan de migración" }}
+                        {move || if plan_busy.get() { t("migration.plan.generating") } else { t("migration.plan.title") }}
                     </button>
                     <button type="button" class="button" on:click=move |_| close()>
-                        "Cerrar"
+                        {move || t("common.close")}
                     </button>
                 </footer>
                 {move || plan_error.get().map(|message| view! {
@@ -595,7 +599,7 @@ fn step_risk(step: &MigrationStepDto) -> impl IntoView {
         <div class="schema-step__badges">
             {risk_badge(step.risk)}
             {step.manual.then(|| view! {
-                <span class="schema-chip schema-chip--manual">"Manual"</span>
+                <span class="schema-chip schema-chip--manual">{move || t("migration.manual")}</span>
             })}
         </div>
     }
@@ -742,10 +746,10 @@ pub fn PlanDialog(plan: MigrationPlanDto, on_close: Callback<()>) -> impl IntoVi
     let steps_view = {
         let ordered = ordered_steps(&plan);
         if ordered.is_empty() {
-            view! { <p class="schema-empty">"El plan no tiene pasos."</p> }.into_any()
+            view! { <p class="schema-empty">{move || t("migration.plan.no_steps")}</p> }.into_any()
         } else {
             view! {
-                <ol class="schema-steps" aria-label="Pasos del plan">
+                <ol class="schema-steps" aria-label=move || t("migration.plan.steps")>
                     {ordered.into_iter().map(|step| {
                         let up = display_sql(&step.up_sql).to_owned();
                         let down = step.down_sql.as_ref().map(|sql| display_sql(sql).to_owned());
@@ -754,18 +758,18 @@ pub fn PlanDialog(plan: MigrationPlanDto, on_close: Callback<()>) -> impl IntoVi
                         view! {
                             <li class=format!("schema-step schema-step--{}", risk_class(step.risk))>
                                 <header class="schema-step__head">
-                                    <span class="schema-step__order">{format!("Paso {}", step.order)}</span>
+                                    <span class="schema-step__order">{tf("migration.step.title", &[("order", &step.order.to_string())])}</span>
                                     {step_risk(step)}
                                 </header>
                                 {(!impact.is_empty()).then(|| view! {
                                     <p class="schema-step__impact">
-                                        <span>"Impacto: "</span>
+                                        <span>{move || t("migration.step.impact")}</span>
                                         {impact.join(", ")}
                                     </p>
                                 })}
                                 {step.manual.then(|| view! {
                                     <p class="schema-step__manual" role="note">
-                                        "Este paso no se puede automatizar: el motor exige hacerlo a mano."
+                                        {move || t("migration.step.manual")}
                                     </p>
                                 })}
                                 {(!up.is_empty()).then(|| view! {
@@ -773,12 +777,12 @@ pub fn PlanDialog(plan: MigrationPlanDto, on_close: Callback<()>) -> impl IntoVi
                                 })}
                                 {down.map(|sql| view! {
                                     <details class="schema-step__down">
-                                        <summary>"Down"</summary>
+                                        <summary>{move || t("migration.step.down")}</summary>
                                         <pre class="schema-sql schema-sql--compact">{sql}</pre>
                                     </details>
                                 })}
                                 {(!has_down).then(|| view! {
-                                    <p class="schema-hint">"Sin `down` automático para este paso."</p>
+                                    <p class="schema-hint">{move || t("migration.step.no_down")}</p>
                                 })}
                             </li>
                         }
@@ -811,14 +815,14 @@ pub fn PlanDialog(plan: MigrationPlanDto, on_close: Callback<()>) -> impl IntoVi
             >
                 <header class="schema-dialog__header">
                     <div>
-                        <h2 id="schema-plan-title">"Plan de migración"</h2>
+                        <h2 id="schema-plan-title">{move || t("migration.plan.title")}</h2>
                         <p class="schema-dialog__subtitle">
                             {format!(
                                 "{} · {} · {}",
                                 target_connection,
                                 plan.target.database,
                                 if plan.target.schema.trim().is_empty() {
-                                    "(base)"
+                                    t("migration.plan.base")
                                 } else {
                                     plan.target.schema.as_str()
                                 }
@@ -828,7 +832,7 @@ pub fn PlanDialog(plan: MigrationPlanDto, on_close: Callback<()>) -> impl IntoVi
                     <button
                         type="button"
                         class="icon-button"
-                        aria-label="Cerrar plan"
+                        aria-label=move || t("migration.plan.close")
                         on:click=move |_| close()
                     >
                         {crate::features::wizard::dialog::close_icon()}
@@ -839,35 +843,33 @@ pub fn PlanDialog(plan: MigrationPlanDto, on_close: Callback<()>) -> impl IntoVi
                     <div class="schema-plan-summary">
                         {risk_badge(plan.risk)}
                         {destructive.then(|| view! {
-                            <span class="schema-chip schema-chip--danger">"Destructivo"</span>
+                            <span class="schema-chip schema-chip--danger">{move || t("migration.risk.breaking")}</span>
                         })}
                         <span class="schema-hint" role="status">{move || summary.get()}</span>
                     </div>
 
                     {destructive.then(|| view! {
                         <div class="schema-warning" role="alert">
-                            <strong>"Este plan puede perder datos"</strong>
+                            <strong>{move || t("migration.plan.data_loss")}</strong>
                             <p>
-                                "Revisa el SQL y el impacto. En producción se exige el nombre exacto del \
-                                 esquema de destino y la sesión desbloqueada para escritura; el backend \
-                                 vuelve a comprobar la política de solo lectura."
+                                {move || t("migration.plan.data_loss_hint")}
                             </p>
                         </div>
                     })}
 
                     {move || blocker.get().map(|reason| view! {
                         <div class="schema-warning" role="alert">
-                            <strong>"No se puede aplicar automáticamente"</strong>
+                            <strong>{move || t("migration.plan.cannot_apply")}</strong>
                             <p>{reason}</p>
                             {(!manual_orders.is_empty()).then(|| view! {
                                 <p class="schema-hint">
-                                    {format!(
-                                        "Pasos manuales: {}.",
-                                        manual_orders
+                                    {tf(
+                                        "migration.plan.manual_steps",
+                                        &[("steps", &manual_orders
                                             .iter()
                                             .map(|order| order.to_string())
                                             .collect::<Vec<_>>()
-                                            .join(", ")
+                                            .join(", "))]
                                     )}
                                 </p>
                             })}
@@ -876,17 +878,17 @@ pub fn PlanDialog(plan: MigrationPlanDto, on_close: Callback<()>) -> impl IntoVi
 
                     {steps_view}
 
-                    <section class="schema-script" aria-label="Script completo">
+                    <section class="schema-script" aria-label=move || t("migration.plan.script")>
                         <div class="schema-script__head">
-                            <strong>"Script completo"</strong>
+                            <strong>{move || t("migration.plan.script")}</strong>
                             <span class="schema-hint">
-                                "Es el texto exacto que se confirma; el token está ligado a él."
+                                {move || t("migration.plan.script_hint")}
                             </span>
                         </div>
                         <pre class="schema-sql">{script_for_display(&plan).to_owned()}</pre>
                     </section>
 
-                    <section class="schema-apply" aria-label="Aplicar migración">
+                    <section class="schema-apply" aria-label=move || t("migration.apply")>
                         {move || match stage.get() {
                             ApplyStage::Idle => view! {
                                 <div class="schema-apply__idle">
@@ -896,34 +898,37 @@ pub fn PlanDialog(plan: MigrationPlanDto, on_close: Callback<()>) -> impl IntoVi
                                         disabled=move || blocker.get().is_some()
                                         on:click=start_review.clone()
                                     >
-                                        "Aplicar migración…"
+                                        {move || t("migration.apply_ellipsis")}
                                     </button>
                                     <span class="schema-hint">
-                                        "Primero se genera la vista previa firmada; no se ejecuta nada sin confirmar."
+                                        {move || t("migration.apply_hint")}
                                     </span>
                                 </div>
                             }.into_any(),
                             ApplyStage::Previewing => view! {
-                                <p class="schema-state" role="status">"Preparando la confirmación firmada…"</p>
+                                <p class="schema-state" role="status">{move || t("migration.preparing")}</p>
                             }.into_any(),
                             ApplyStage::Confirm => {
                                 let preview_value = preview.get();
                                 let confirmed = typed_ok.get();
                                 view! {
                                     <div class="schema-apply__confirm">
-                                        <h3>"Confirmar aplicación"</h3>
+                                        <h3>{move || t("migration.confirm")}</h3>
                                         <p class="schema-hint">
-                                            {preview_value.as_ref().map(|preview| format!(
-                                                "Vista previa: {} sentencias · token válido {}.",
-                                                preview.statements.len(),
-                                                format_duration(preview.expires_in_ms),
+                                            {preview_value.as_ref().map(|preview| tf(
+                                                "migration.preview",
+                                                &[
+                                                    ("statements", &preview.statements.len().to_string()),
+                                                    ("expires", &format_duration(preview.expires_in_ms)),
+                                                ],
                                             )).unwrap_or_default()}
                                         </p>
                                         {typed_required.get().then(|| view! {
                                             <label class="schema-field schema-field--typed">
                                                 <span>
-                                                    {format!(
-                                                        "Producción: escribe «{expected_name}» para confirmar",
+                                                    {tf(
+                                                        "migration.typed_prompt",
+                                                        &[("name", &expected_name)],
                                                     )}
                                                 </span>
                                                 <input
@@ -939,9 +944,9 @@ pub fn PlanDialog(plan: MigrationPlanDto, on_close: Callback<()>) -> impl IntoVi
                                                     "schema-typed schema-typed--pending"
                                                 }>
                                                     {if confirmed {
-                                                        "Confirmación válida"
+                                                        t("migration.confirm_valid")
                                                     } else {
-                                                        "Falta la confirmación exacta"
+                                                        t("migration.confirm_missing")
                                                     }}
                                                 </span>
                                             </label>
@@ -952,7 +957,7 @@ pub fn PlanDialog(plan: MigrationPlanDto, on_close: Callback<()>) -> impl IntoVi
                                                 class="button button--ghost"
                                                 on:click=reset_apply
                                             >
-                                                "Cancelar"
+                                                {move || t("common.cancel")}
                                             </button>
                                             <button
                                                 type="button"
@@ -964,19 +969,19 @@ pub fn PlanDialog(plan: MigrationPlanDto, on_close: Callback<()>) -> impl IntoVi
                                                 disabled=move || !typed_ok.get()
                                                 on:click=confirm_apply.clone()
                                             >
-                                                "Aplicar migración"
+                                                {move || t("migration.apply")}
                                             </button>
                                         </div>
                                     </div>
                                 }.into_any()
                             }
                             ApplyStage::Applying => view! {
-                                <p class="schema-state" role="status">"Aplicando el plan…"</p>
+                                <p class="schema-state" role="status">{move || t("migration.applying")}</p>
                             }.into_any(),
                             ApplyStage::Done(outcome) if outcome.applied => view! {
                                 <div class="schema-actions">
                                     <button type="button" class="button" on:click=move |_| close()>
-                                        "Cerrar"
+                                        {move || t("common.close")}
                                     </button>
                                 </div>
                             }.into_any(),
@@ -987,17 +992,17 @@ pub fn PlanDialog(plan: MigrationPlanDto, on_close: Callback<()>) -> impl IntoVi
                                         class="button button--ghost"
                                         on:click=reset_apply
                                     >
-                                        "Volver a revisar"
+                                        {move || t("migration.review_again")}
                                     </button>
                                     <button type="button" class="button" on:click=move |_| close()>
-                                        "Cerrar"
+                                        {move || t("common.close")}
                                     </button>
                                 </div>
                             }.into_any(),
                         }}
                         {move || apply_error.get().map(|message| view! {
                             <div class="schema-problem" role="alert">
-                                <strong>"No se pudo aplicar"</strong>
+                                <strong>{move || t("migration.apply_failed")}</strong>
                                 <p>{message}</p>
                             </div>
                         })}
@@ -1007,16 +1012,16 @@ pub fn PlanDialog(plan: MigrationPlanDto, on_close: Callback<()>) -> impl IntoVi
 
                 <footer class="schema-dialog__footer">
                     <span class="schema-hint">
-                        "El paso manual y el `down` ausente se muestran tal como los devuelve el núcleo."
+                        {move || t("migration.plan.core_note")}
                     </span>
                     <button type="button" class="button button--ghost" on:click=save_script>
-                        "Guardar .sql"
+                        {move || t("ddl.save")}
                     </button>
                     <button type="button" class="button button--ghost" on:click=copy_script>
-                        "Copiar script"
+                        {move || t("migration.copy_script")}
                     </button>
                     <button type="button" class="button" on:click=move |_| close()>
-                        "Cerrar"
+                        {move || t("common.close")}
                     </button>
                 </footer>
             </div>
@@ -1030,8 +1035,8 @@ fn outcome_view(plan: &MigrationPlanDto, outcome: &MigrationOutcomeDto) -> AnyVi
             <div class="schema-outcome schema-outcome--applied" role="status">
                 <span class="schema-outcome__symbol" aria-hidden="true">"✓"</span>
                 <div>
-                    <strong>"Migración aplicada"</strong>
-                    <p>"El esquema destino ya tiene los cambios del plan."</p>
+                    <strong>{move || t("migration.applied")}</strong>
+                    <p>{move || t("migration.applied_hint")}</p>
                 </div>
             </div>
         }
@@ -1045,7 +1050,7 @@ fn outcome_view(plan: &MigrationPlanDto, outcome: &MigrationOutcomeDto) -> AnyVi
         || {
             view! {
                 <p class="schema-outcome__error">
-                    "El motor no confirmó la transacción y no devolvió un mensaje."
+                    {move || t("migration.no_message")}
                 </p>
             }
             .into_any()
@@ -1066,7 +1071,7 @@ fn outcome_view(plan: &MigrationPlanDto, outcome: &MigrationOutcomeDto) -> AnyVi
         view! {
             <div class="schema-outcome__step">
                 <p>
-                    <strong>{format!("Falló el paso {}.", step.order)}</strong>
+                    <strong>{tf("migration.step.failed", &[("order", &step.order.to_string())])}</strong>
                     {" "}
                     {risk_badge(step.risk)}
                 </p>
@@ -1076,13 +1081,13 @@ fn outcome_view(plan: &MigrationPlanDto, outcome: &MigrationOutcomeDto) -> AnyVi
                 {match down {
                     Some(sql) => view! {
                         <details class="schema-step__down">
-                            <summary>"Down disponible"</summary>
+                            <summary>{move || t("migration.down_available")}</summary>
                             <pre class="schema-sql schema-sql--compact">{sql}</pre>
                         </details>
                     }.into_any(),
                     None => view! {
                         <p class="schema-hint">
-                            "No hay `down` automático para este paso; revisa el estado antes de reintentar."
+                            {move || t("migration.no_down_retry")}
                         </p>
                     }.into_any(),
                 }}
@@ -1094,12 +1099,11 @@ fn outcome_view(plan: &MigrationPlanDto, outcome: &MigrationOutcomeDto) -> AnyVi
         <div class="schema-outcome schema-outcome--failed" role="alert">
             <span class="schema-outcome__symbol" aria-hidden="true">"✕"</span>
             <div>
-                <strong>"La migración no se aplicó completa"</strong>
+                <strong>{move || t("migration.partial")}</strong>
                 {error}
                 {step}
                 <p class="schema-hint">
-                    "En MySQL/MariaDB el DDL no es transaccional: los pasos anteriores pueden \
-                     haberse aplicado. Revisa el estado real antes de reintentar."
+                    {move || t("migration.partial_hint")}
                 </p>
             </div>
         </div>

@@ -277,7 +277,7 @@ fn row_aria_label(row: &Row) -> String {
         parts.push(status.label().to_owned());
     }
     if row.read_only {
-        parts.push("solo lectura".to_owned());
+        parts.push(t("tree.read_only").to_owned());
     }
     if !row.detail.is_empty() {
         parts.push(row.detail.clone());
@@ -475,7 +475,7 @@ fn row_view(workspace: Workspace, roving: Roving, row: Row) -> impl IntoView {
                         .as_ref()
                         .is_some_and(|db| workspace.is_graph_loading(db))
                         .then(|| view! {
-                            <span class="tree-row__spinner" role="status" aria-label="Cargando esquema"></span>
+                            <span class="tree-row__spinner" role="status" aria-label=move || t("tree.loading_schema")></span>
                         })
                 }}
                 {row.read_only.then(|| view! {
@@ -492,7 +492,12 @@ fn row_view(workspace: Workspace, roving: Roving, row: Row) -> impl IntoView {
                         .map(|percent| format!("--size-fill:{percent}%"))
                         .unwrap_or_default();
                     let title = size_percent
-                        .map(|percent| format!("{size} · {percent} % del mayor de la carpeta"))
+                        .map(|percent| {
+                            tf(
+                                "tree.size_title",
+                                &[("size", &size), ("percent", &percent.to_string())],
+                            )
+                        })
                         .unwrap_or_else(|| size.clone());
                     view! {
                         <span class="tree-row__size arka-mono" style=fill title=title aria-hidden="true">{size}</span>
@@ -709,8 +714,8 @@ pub fn TreeView() -> impl IntoView {
             {move || {
                 rows.with(Vec::is_empty).then(|| view! {
                     <div class="column-empty">
-                        <p class="column-empty__title">{t("sidebar.empty_title")}</p>
-                        <p class="column-empty__text">{t("sidebar.empty_text")}</p>
+                        <p class="column-empty__title">{move || t("sidebar.empty_title")}</p>
+                        <p class="column-empty__text">{move || t("sidebar.empty_text")}</p>
                     </div>
                 })
             }}

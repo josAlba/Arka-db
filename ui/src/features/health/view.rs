@@ -22,7 +22,7 @@ use super::model::{
     METRIC_LOCKS, METRIC_SIZES, METRIC_UPTIME, ORDERS,
 };
 use crate::features::map::Workspace;
-use crate::i18n::t;
+use crate::i18n::{t, tf};
 use crate::ipc;
 
 /// Cadencia del refresco automático de salud.
@@ -59,9 +59,7 @@ impl HealthState {
     /// Lee `health.snapshot` y acumula una muestra para las sparklines.
     fn load(self, workspace: Workspace, connection: String) {
         if !ipc::is_tauri() {
-            self.error.set(Some(
-                "La salud del motor solo está disponible dentro de la app Tauri.".to_owned(),
-            ));
+            self.error.set(Some(t("health.tauri_only").to_owned()));
             self.loading.set(false);
             return;
         }
@@ -117,9 +115,8 @@ impl QueryList {
 
     fn load(self, workspace: Workspace) {
         if !ipc::is_tauri() {
-            self.error.set(Some(
-                "Las consultas del motor solo están disponibles dentro de la app Tauri.".to_owned(),
-            ));
+            self.error
+                .set(Some(t("health.queries.tauri_only").to_owned()));
             self.loading.set(false);
             return;
         }
@@ -163,7 +160,7 @@ fn metric(label: &'static str, value: String, title: String) -> impl IntoView {
 
 fn spark_label(label: &str, values: &[f64], format: impl Fn(f64) -> String) -> String {
     let Some(first) = values.first() else {
-        return format!("{label}: sin muestras todavía");
+        return tf("health.spark.empty", &[("label", label)]);
     };
     let mut min = *first;
     let mut max = *first;
@@ -172,12 +169,15 @@ fn spark_label(label: &str, values: &[f64], format: impl Fn(f64) -> String) -> S
         max = max.max(*value);
     }
     let last = values.last().copied().unwrap_or(*first);
-    format!(
-        "{label}: {} muestras, mínimo {}, máximo {}, última {}",
-        values.len(),
-        format(min),
-        format(max),
-        format(last)
+    tf(
+        "health.spark.summary",
+        &[
+            ("label", label),
+            ("count", &values.len().to_string()),
+            ("min", &format(min)),
+            ("max", &format(max)),
+            ("last", &format(last)),
+        ],
     )
 }
 
@@ -272,7 +272,7 @@ pub fn HealthDialog() -> impl IntoView {
 
     let connection_name = move || {
         let Some(db) = workspace.open.get() else {
-            return "Conexión".to_owned();
+            return t("topbar.hit.connection").to_owned();
         };
         workspace
             .targets
@@ -362,9 +362,9 @@ pub fn HealthDialog() -> impl IntoView {
                 </span>
                 <span class="health-subtitle__item">{snapshot.server_version}</span>
                 <span class="health-subtitle__item" title=metric_title(&raw_uptime, uptime_gap)>
-                    {format!("uptime {uptime}")}
+                    {tf("health.uptime", &[("uptime", &uptime)])}
                 </span>
-                <span class="health-subtitle__item">{format!("{latency} de latencia")}</span>
+                <span class="health-subtitle__item">{tf("health.latency", &[("latency", &latency)])}</span>
             </div>
         }
         .into_any()
@@ -434,9 +434,9 @@ pub fn HealthDialog() -> impl IntoView {
             .map(|lock| {
                 let relation = lock.relation.clone().unwrap_or_else(|| GAP.to_owned());
                 let blocking = match (lock.granted, lock.blocking_pid) {
-                    (_, Some(pid)) => format!("espera a {pid}"),
-                    (true, None) => "concedido".to_owned(),
-                    (false, None) => "en espera".to_owned(),
+                    (_, Some(pid)) => tf("health.lock.waits_for", &[("pid", &pid.to_string())]),
+                    (true, None) => t("health.lock.granted").to_owned(),
+                    (false, None) => t("health.lock.waiting").to_owned(),
                 };
                 let wait = lock
                     .wait_ms
@@ -459,10 +459,12 @@ pub fn HealthDialog() -> impl IntoView {
         } else {
             cache
                 .map(|cache| {
-                    format!(
-                        "{} aciertos · {} lecturas",
-                        format_count(cache.blocks_hit),
-                        format_count(cache.blocks_read)
+                    tf(
+                        "health.cache.blocks",
+                        &[
+                            ("hits", &format_count(cache.blocks_hit)),
+                            ("reads", &format_count(cache.blocks_read)),
+                        ],
                     )
                 })
                 .unwrap_or_else(|| GAP.to_owned())
@@ -472,18 +474,20 @@ pub fn HealthDialog() -> impl IntoView {
         let latency_samples = history.latency();
         let connection_samples = history.connections();
         let active_samples = history.active();
-        let latency_aria = spark_label("Latencia", &latency_samples, format_millis);
-        let connection_aria = spark_label("Conexiones", &connection_samples, |value| {
+        let latency_aria = spark_label(t("health.metric.latency"), &latency_samples, format_millis);
+        let connection_aria = spark_label(t("sidebar.connections"), &connection_samples, |value| {
             format_count(value as u64)
         });
-        let active_aria = spark_label("Consultas activas", &active_samples, |value| {
-            format_count(value as u64)
-        });
+        let active_aria = spark_label(
+            t("health.metric.active_queries"),
+            &active_samples,
+            |value| format_count(value as u64),
+        );
 
         view! {
             <div class="health-grid">
                 <section class="health-card" aria-labelledby="health-connections">
-                    <h3 class="health-card__title" id="health-connections">"Conexiones"</h3>
+                    <h3 class="health-card__title" id="health-connections">{move || t("sidebar.connections")}</h3>
                     <p
                         class="health-card__value arka-mono"
                         title=format!("{current_title} · {maximum_title}")
@@ -491,46 +495,46 @@ pub fn HealthDialog() -> impl IntoView {
                         {format!("{current} / {maximum}")}
                     </p>
                     <p class="health-card__meta" title=maximum_title>
-                        {format!("máximo {maximum}")}
+                        {tf("health.maximum", &[("maximum", &maximum)])}
                     </p>
                     <div class="health-metrics">
-                        {metric("Activas", active, active_title)}
-                        {metric("Inactivas", idle, idle_title)}
-                        {metric("Inactivas en tx", idle_tx, idle_tx_title)}
-                        {metric("Rechazadas", rejected, rejected_title)}
-                        {metric("Abortadas", aborted, aborted_title)}
+                        {metric(t("health.metric.active"), active, active_title)}
+                        {metric(t("health.metric.idle"), idle, idle_title)}
+                        {metric(t("health.metric.idle_tx"), idle_tx, idle_tx_title)}
+                        {metric(t("health.metric.rejected"), rejected, rejected_title)}
+                        {metric(t("health.metric.aborted"), aborted, aborted_title)}
                     </div>
                 </section>
 
                 <section class="health-card" aria-labelledby="health-activity">
-                    <h3 class="health-card__title" id="health-activity">"Actividad"</h3>
+                    <h3 class="health-card__title" id="health-activity">{move || t("health.source.activity")}</h3>
                     <p
                         class="health-card__value arka-mono"
                         title=format!("{running_title} · {slow_title}")
                     >
-                        {format!("{running} activas · {slow} lentas")}
+                        {tf("health.activity.value", &[("running", &running), ("slow", &slow)])}
                     </p>
                     <div class="health-metrics">
-                        {metric("Transacciones", transactions, transactions_title)}
+                        {metric(t("wizard.cap.transactions"), transactions, transactions_title)}
                         {metric("Commits", commits, commits_title)}
                         {metric("Rollbacks", rollbacks, rollbacks_title)}
                         {metric("Deadlocks", deadlocks, deadlocks_title)}
-                        {metric("Filas leídas", rows_read, rows_read_title)}
-                        {metric("Filas escritas", rows_written, rows_written_title)}
+                        {metric(t("health.metric.rows_read"), rows_read, rows_read_title)}
+                        {metric(t("health.metric.rows_written"), rows_written, rows_written_title)}
                     </div>
                 </section>
 
                 <section class="health-card" aria-labelledby="health-size">
-                    <h3 class="health-card__title" id="health-size">"Tamaño"</h3>
+                    <h3 class="health-card__title" id="health-size">{move || t("health.size")}</h3>
                     <p class="health-card__value arka-mono" title=size_title>{size_value}</p>
-                    <p class="health-card__meta">"Base de datos"</p>
+                    <p class="health-card__meta">{move || t("migration.field.database")}</p>
                     {if let Some(gap) = sizes_gap {
                         view! {
                             <p class="health-card__meta">{gap.message.clone()}</p>
                         }.into_any()
                     } else if tables.is_empty() {
                         view! {
-                            <p class="health-gap">"Sin datos de tablas"</p>
+                            <p class="health-gap">{move || t("health.no_tables")}</p>
                         }.into_any()
                     } else {
                         view! {
@@ -547,7 +551,7 @@ pub fn HealthDialog() -> impl IntoView {
                 </section>
 
                 <section class="health-card" aria-labelledby="health-locks">
-                    <h3 class="health-card__title" id="health-locks">"Bloqueos"</h3>
+                    <h3 class="health-card__title" id="health-locks">{move || t("health.locks")}</h3>
                     <p class=format!(
                         "health-card__value arka-mono{}",
                         if locks_gap.is_some() { " health-card__value--gap" } else { "" },
@@ -557,7 +561,7 @@ pub fn HealthDialog() -> impl IntoView {
                     {if let Some(gap) = locks_gap {
                         view! { <p class="health-card__meta">{gap.message.clone()}</p> }.into_any()
                     } else if locks.is_empty() {
-                        view! { <p class="health-card__meta">"Sin bloqueos visibles"</p> }.into_any()
+                        view! { <p class="health-card__meta">{move || t("health.no_locks")}</p> }.into_any()
                     } else {
                         view! {
                             <ul class="health-list health-list--locks">
@@ -577,12 +581,12 @@ pub fn HealthDialog() -> impl IntoView {
 
                 <section class="health-card health-card--wide" aria-labelledby="health-trends">
                     <h3 class="health-card__title" id="health-trends">
-                        {format!("Tendencias · últimas {} muestras", history.len())}
+                        {tf("health.trends", &[("count", &history.len().to_string())])}
                     </h3>
                     <div class="health-sparks">
-                        {spark_block("Latencia", latency_samples, latency_aria)}
-                        {spark_block("Conexiones", connection_samples, connection_aria)}
-                        {spark_block("Consultas activas", active_samples, active_aria)}
+                        {spark_block(t("health.metric.latency"), latency_samples, latency_aria)}
+                        {spark_block(t("sidebar.connections"), connection_samples, connection_aria)}
+                        {spark_block(t("health.metric.active_queries"), active_samples, active_aria)}
                     </div>
                 </section>
             </div>
@@ -629,18 +633,18 @@ pub fn HealthDialog() -> impl IntoView {
         let total = page.total;
         view! {
             <div class="health-table__wrap">
-                <p class="health-card__meta">{format!("{total} consultas en la ventana")}</p>
+                <p class="health-card__meta">{tf("health.queries.total", &[("total", &total.to_string())])}</p>
                 <div class="health-table__scroll">
                     <table class="health-table">
                         <thead>
                             <tr>
-                                <th scope="col">"SQL (redactado)"</th>
-                                <th scope="col">"Llam."</th>
-                                <th scope="col">"Medio"</th>
-                                <th scope="col">"Máx."</th>
-                                <th scope="col">"Filas"</th>
-                                <th scope="col">"Última"</th>
-                                <th scope="col"><span class="arka-sr-only">"Acciones"</span></th>
+                                <th scope="col">{move || t("health.col.sql")}</th>
+                                <th scope="col">{move || t("health.col.calls")}</th>
+                                <th scope="col">{move || t("health.col.mean")}</th>
+                                <th scope="col">{move || t("health.col.max")}</th>
+                                <th scope="col">{move || t("health.order.rows")}</th>
+                                <th scope="col">{move || t("health.col.last")}</th>
+                                <th scope="col"><span class="arka-sr-only">{move || t("common.actions")}</span></th>
                             </tr>
                         </thead>
                         <tbody>
@@ -655,7 +659,7 @@ pub fn HealthDialog() -> impl IntoView {
                                 let rows = format_count(stat.rows);
                                 let last = last_seen_text(stat.last_seen, now);
                                 let sql_for_editor = stat.sql_redacted.clone();
-                                let open_label = format!("Abrir en el editor: {}", truncate_chars(&full, 40));
+                                let open_label = tf("health.queries.open", &[("sql", &truncate_chars(&full, 40))]);
                                 view! {
                                     <tr>
                                         <td class="health-table__sql" title=format!("{full}\n{meta}")>
@@ -676,7 +680,7 @@ pub fn HealthDialog() -> impl IntoView {
                                                     workspace.health_open.set(false);
                                                 }
                                             >
-                                                "Abrir"
+                                                {move || t("health.open")}
                                             </button>
                                         </td>
                                     </tr>
@@ -785,7 +789,7 @@ pub fn HealthDialog() -> impl IntoView {
                             <div class="health-queries">
                                 <div class="health-query-controls">
                                     <label class="health-window">
-                                        <span class="health-window__label">"Ventana"</span>
+                                        <span class="health-window__label">{move || t("health.window")}</span>
                                         <select
                                             class="field health-window__select"
                                             prop:value=move || queries.window.get().minutes().to_string()
@@ -801,7 +805,7 @@ pub fn HealthDialog() -> impl IntoView {
                                     <div
                                         class="settings-tabs health-order-tabs"
                                         role="group"
-                                        aria-label="Ordenar consultas"
+                                        aria-label=move || t("health.sort")
                                         on:keydown=order_keys
                                     >
                                         {ORDERS.into_iter().map(|order| view! {
@@ -822,7 +826,7 @@ pub fn HealthDialog() -> impl IntoView {
                                         class="button button--ghost"
                                         on:click=move |_| queries.load(workspace)
                                     >
-                                        "Refrescar"
+                                        {move || t("advisor.refresh")}
                                     </button>
                                 </div>
                                 {query_page}

@@ -13,6 +13,7 @@ use crate::features::icons::{engine, ConnectionIcon, CUSTOM};
 use crate::features::logos::{self, Logo};
 use crate::features::map::{Dialog, Workspace};
 use crate::features::tree::model::display_environment_label;
+use crate::i18n::{t, tf};
 use crate::ipc;
 use wasm_bindgen_futures::spawn_local;
 
@@ -68,7 +69,7 @@ fn choice<T: Copy + PartialEq + Send + Sync + 'static>(
                             class:is-on=on
                             on:click=move |_| form.update(|form| set(form, value))
                         >
-                            {label}
+                            {move || t(label)}
                         </button>
                     }
                 })
@@ -78,10 +79,10 @@ fn choice<T: Copy + PartialEq + Send + Sync + 'static>(
 }
 
 const STATUS_FILTERS: [(&str, Option<DriverStatusDto>); 4] = [
-    ("Todos", None),
-    ("Disponibles", Some(DriverStatusDto::Available)),
-    ("Beta", Some(DriverStatusDto::Beta)),
-    ("Previstos", Some(DriverStatusDto::Planned)),
+    ("wizard.filter.all", None),
+    ("wizard.filter.available", Some(DriverStatusDto::Available)),
+    ("wizard.status.beta", Some(DriverStatusDto::Beta)),
+    ("wizard.filter.planned", Some(DriverStatusDto::Planned)),
 ];
 
 fn driver_status_key(status: DriverStatusDto) -> &'static str {
@@ -139,15 +140,15 @@ fn driver_card(
     let family = catalog::family_label(driver.family);
     let protocol = driver.protocol.clone();
     let transports = if driver.transports.is_empty() {
-        "sin transporte declarado".to_owned()
+        t("wizard.driver.no_transport").to_owned()
     } else {
         driver.transports.join(", ")
     };
     let version = driver
         .min_version
         .clone()
-        .map(|version| format!("v{version} o superior"))
-        .unwrap_or_else(|| "versión sin declarar".to_owned());
+        .map(|version| tf("wizard.driver.min_version", &[("version", &version)]))
+        .unwrap_or_else(|| t("wizard.driver.no_version").to_owned());
     let clickable = driver.clone();
 
     view! {
@@ -160,9 +161,9 @@ fn driver_card(
             aria-pressed=move || selected_aria().to_string()
             aria-disabled=move || planned.to_string()
             title=if selectable {
-                "Elegir este motor"
+                t("wizard.driver.choose")
             } else {
-                "Previsto: aún no se puede conectar"
+                t("wizard.driver.planned_title")
             }
             on:click=move |_| choose(clickable.clone())
         >
@@ -174,11 +175,14 @@ fn driver_card(
                         {status}
                     </span>
                 </span>
-                <span class="wz-driver__meta" title=format!("Transporte: {transports} · Requiere {version}")>
+                <span class="wz-driver__meta" title=tf(
+                    "wizard.driver.meta_title",
+                    &[("transports", &transports), ("version", &version)],
+                )>
                     {format!("{family} · {protocol}")}
                 </span>
                 {planned.then(|| view! {
-                    <span class="wz-driver__roadmap">"Hoja de ruta · aún no conectable"</span>
+                    <span class="wz-driver__roadmap">{move || t("wizard.driver.roadmap")}</span>
                 })}
             </span>
         </button>
@@ -193,18 +197,18 @@ fn driver_detail(driver: DriverDescriptorDto) -> impl IntoView {
     let port = driver
         .default_port
         .map(|port| port.to_string())
-        .unwrap_or_else(|| "No usa puerto".to_owned());
+        .unwrap_or_else(|| t("wizard.driver.no_port").to_owned());
     let version = driver
         .min_version
         .clone()
-        .unwrap_or_else(|| "Sin declarar".to_owned());
+        .unwrap_or_else(|| t("wizard.driver.undeclared").to_owned());
     let transports = if driver.transports.is_empty() {
-        "Sin declarar".to_owned()
+        t("wizard.driver.undeclared").to_owned()
     } else {
         driver.transports.join(", ")
     };
     let auth = if driver.auth.is_empty() {
-        "Sin declarar".to_owned()
+        t("wizard.driver.undeclared").to_owned()
     } else {
         driver.auth.join(", ")
     };
@@ -213,7 +217,7 @@ fn driver_detail(driver: DriverDescriptorDto) -> impl IntoView {
     let name = driver.name.clone();
 
     view! {
-        <aside class="wz-driver-detail" aria-label="Ficha del motor">
+        <aside class="wz-driver-detail" aria-label=move || t("wizard.driver.detail")>
             <div class="wz-driver-detail__head">
                 {driver_icon(&driver)}
                 <div class="wz-driver-detail__title">
@@ -225,12 +229,12 @@ fn driver_detail(driver: DriverDescriptorDto) -> impl IntoView {
                 </div>
             </div>
             <dl class="wz-driver-facts">
-                <div><dt>"Puerto"</dt><dd>{port}</dd></div>
-                <div><dt>"Versión mínima"</dt><dd>{version}</dd></div>
-                <div><dt>"Transporte"</dt><dd>{transports}</dd></div>
-                <div><dt>"Autenticación"</dt><dd>{auth}</dd></div>
+                <div><dt>{move || t("wizard.field.port")}</dt><dd>{port}</dd></div>
+                <div><dt>{move || t("wizard.driver.min_version_label")}</dt><dd>{version}</dd></div>
+                <div><dt>{move || t("wizard.driver.transport")}</dt><dd>{transports}</dd></div>
+                <div><dt>{move || t("wizard.driver.auth")}</dt><dd>{auth}</dd></div>
             </dl>
-            <ul class="wz-caps" aria-label="Capacidades declaradas">
+            <ul class="wz-caps" aria-label=move || t("wizard.driver.capabilities")>
                 {catalog::CAPABILITY_MATRIX
                     .iter()
                     .map(|(label, supported)| {
@@ -240,8 +244,8 @@ fn driver_detail(driver: DriverDescriptorDto) -> impl IntoView {
                                 <span class="wz-cap__dot" aria-hidden="true">
                                     {if on { "✓" } else { "—" }}
                                 </span>
-                                <span>{*label}</span>
-                                <span class="wz-cap__state">{if on { "Sí" } else { "No" }}</span>
+                                <span>{move || t(label)}</span>
+                                <span class="wz-cap__state">{move || if on { t("common.yes") } else { t("common.no") }}</span>
                             </li>
                         }
                     })
@@ -249,7 +253,7 @@ fn driver_detail(driver: DriverDescriptorDto) -> impl IntoView {
             </ul>
             {(!selectable).then(|| view! {
                 <p class="wz-hint wz-hint--warn">
-                    "Previsto: aparece en la hoja de ruta, pero aún no se puede elegir para una conexión."
+                    {move || t("wizard.driver.planned_hint")}
                 </p>
             })}
         </aside>
@@ -275,9 +279,7 @@ fn EngineCatalogStep(form: RwSignal<Form>) -> impl IntoView {
         load_error.set(None);
         if !ipc::is_tauri() {
             loading.set(false);
-            load_error.set(Some(
-                "El catálogo solo está disponible dentro de la app Tauri.".to_owned(),
-            ));
+            load_error.set(Some(t("wizard.catalog.tauri_only").to_owned()));
             return;
         }
         spawn_local(async move {
@@ -342,14 +344,14 @@ fn EngineCatalogStep(form: RwSignal<Form>) -> impl IntoView {
                 <input
                     class="field wz-catalog__search"
                     type="search"
-                    placeholder="Buscar por nombre o protocolo"
-                    aria-label="Buscar motor"
+                    placeholder=move || t("wizard.search.placeholder")
+                    aria-label=move || t("wizard.search.aria")
                     prop:value=move || query.get()
                     on:input=move |event| query.set(event_target_value(&event))
                 />
                 <select
                     class="field wz-catalog__family"
-                    aria-label="Filtrar por familia"
+                    aria-label=move || t("wizard.filter.family")
                     prop:value=move || {
                         family
                             .get()
@@ -360,7 +362,7 @@ fn EngineCatalogStep(form: RwSignal<Form>) -> impl IntoView {
                         family.set(catalog::family_from_key(&event_target_value(&event)));
                     }
                 >
-                    <option value="">"Todas las familias"</option>
+                    <option value="">{move || t("wizard.filter.all_families")}</option>
                     {catalog::FAMILIES
                         .iter()
                         .map(|family| {
@@ -372,7 +374,7 @@ fn EngineCatalogStep(form: RwSignal<Form>) -> impl IntoView {
                         })
                         .collect_view()}
                 </select>
-                <div class="wz-status-filter" role="group" aria-label="Filtrar por estado">
+                <div class="wz-status-filter" role="group" aria-label=move || t("wizard.filter.status")>
                     {STATUS_FILTERS
                         .iter()
                         .map(|(label, value)| {
@@ -386,7 +388,7 @@ fn EngineCatalogStep(form: RwSignal<Form>) -> impl IntoView {
                                     aria-pressed=move || on().to_string()
                                     on:click=move |_| status.set(value)
                                 >
-                                    {*label}
+                                    {let label = *label; move || t(label)}
                                 </button>
                             }
                         })
@@ -395,18 +397,18 @@ fn EngineCatalogStep(form: RwSignal<Form>) -> impl IntoView {
             </div>
 
             <Show when=move || loading.get()>
-                <p class="wz-status" role="status">"Cargando catálogo de motores…"</p>
+                <p class="wz-status" role="status">{move || t("wizard.catalog.loading")}</p>
             </Show>
             {move || load_error.get().map(|message| view! {
                 <div class="wz-status wz-status--bad" role="alert">
                     <span>{message}</span>
                     <button type="button" class="button button--ghost" on:click=retry>
-                        "Reintentar"
+                        {move || t("common.retry")}
                     </button>
                 </div>
             })}
 
-            <div class="wz-driver-grid" role="group" aria-label="Catálogo de motores">
+            <div class="wz-driver-grid" role="group" aria-label=move || t("wizard.catalog.aria")>
                 {move || visible.get().into_iter().map(|driver| driver_card(
                     form,
                     inspected,
@@ -420,7 +422,7 @@ fn EngineCatalogStep(form: RwSignal<Form>) -> impl IntoView {
                     && load_error.get().is_none()
                     && visible.get().is_empty()
             }>
-                <p class="wz-hint">"Ningún motor coincide con la búsqueda o los filtros."</p>
+                <p class="wz-hint">{move || t("wizard.catalog.empty")}</p>
             </Show>
 
             {move || detail.get().map(driver_detail)}
@@ -429,16 +431,16 @@ fn EngineCatalogStep(form: RwSignal<Form>) -> impl IntoView {
 }
 
 const TLS: &[(TlsModeDto, &str)] = &[
-    (TlsModeDto::Disable, "Sin cifrar"),
-    (TlsModeDto::Prefer, "Si se puede"),
-    (TlsModeDto::Require, "Obligatorio"),
-    (TlsModeDto::VerifyFull, "Verificar certificado"),
+    (TlsModeDto::Disable, "wizard.tls.disabled"),
+    (TlsModeDto::Prefer, "wizard.tls.prefer"),
+    (TlsModeDto::Require, "wizard.tls.require"),
+    (TlsModeDto::VerifyFull, "wizard.tls.verify"),
 ];
 
 const METHODS: &[(SshMethod, &str)] = &[
-    (SshMethod::Agent, "Agente SSH"),
-    (SshMethod::Key, "Clave privada"),
-    (SshMethod::Password, "Contraseña"),
+    (SshMethod::Agent, "wizard.ssh.agent"),
+    (SshMethod::Key, "wizard.ssh.key"),
+    (SshMethod::Password, "wizard.field.password"),
 ];
 
 fn server_step(form: RwSignal<Form>) -> AnyView {
@@ -448,7 +450,7 @@ fn server_step(form: RwSignal<Form>) -> AnyView {
     if kind == Kind::Sqlite {
         return input(
             form,
-            "Archivo de la base de datos",
+            t("wizard.field.file"),
             "text",
             "/ruta/a/mi-base.db",
             |form| &form.path,
@@ -457,19 +459,19 @@ fn server_step(form: RwSignal<Form>) -> AnyView {
         .into_any();
     }
     let user_label = if kind == Kind::Redis {
-        "Usuario (opcional)"
+        t("wizard.field.user_optional")
     } else {
-        "Usuario"
+        t("wizard.field.user")
     };
     let password_label = if kind == Kind::Influxdb {
-        "Token de API"
+        t("wizard.field.token")
     } else {
-        "Contraseña"
+        t("wizard.field.password")
     };
     let database_label = match kind {
-        Kind::Redis => "Número de base (opcional)",
-        Kind::Influxdb => "Bucket (opcional)",
-        _ => "Base de datos (opcional)",
+        Kind::Redis => t("wizard.field.db_number"),
+        Kind::Influxdb => t("wizard.field.bucket"),
+        _ => t("wizard.field.database_optional"),
     };
     // «Si se puede» solo tiene sentido donde el protocolo lo negocia.
     let negotiates = matches!(kind, Kind::Mysql | Kind::Mariadb | Kind::Postgres);
@@ -479,8 +481,8 @@ fn server_step(form: RwSignal<Form>) -> AnyView {
 
     view! {
         <div class="wz-row wz-row--host">
-            {input(form, "Servidor", "text", "db.ejemplo.com", |f| &f.host, |f, v| f.host = v)}
-            {input(form, "Puerto", "text", "", |f| &f.port, |f, v| f.port = v)}
+            {input(form, t("wizard.field.host"), "text", "db.ejemplo.com", |f| &f.host, |f, v| f.host = v)}
+            {input(form, t("wizard.field.port"), "text", "", |f| &f.port, |f, v| f.port = v)}
         </div>
         <div class="wz-row">
             {(kind != Kind::Influxdb).then(|| {
@@ -492,7 +494,7 @@ fn server_step(form: RwSignal<Form>) -> AnyView {
         </div>
         {input(form, database_label, "text", "", |f| &f.database, |f, v| f.database = v)}
         <div class="wz-field" class:wz-no-prefer=!negotiates>
-            <span>"Cifrado TLS"</span>
+            <span>{move || t("wizard.field.tls")}</span>
             {choice(form, TLS, |f| f.tls, |f, v| f.tls = v)}
         </div>
         <label class="wz-toggle">
@@ -504,33 +506,33 @@ fn server_step(form: RwSignal<Form>) -> AnyView {
                     form.update(|form| form.ssh = on);
                 }
             />
-            <span>"Conectar a través de un túnel SSH"</span>
+            <span>{move || t("wizard.ssh.enable")}</span>
         </label>
         <Show when=move || form.with(|form| form.ssh)>
             <div class="wz-ssh">
                 <p class="wz-hint">
-                    "El «Servidor» de arriba es el que ve la máquina SSH (a menudo 127.0.0.1)."
+                    {move || t("wizard.ssh.hint")}
                 </p>
                 <div class="wz-row wz-row--host">
-                    {input(form, "Servidor SSH", "text", "", |f| &f.ssh_host, |f, v| f.ssh_host = v)}
-                    {input(form, "Puerto SSH", "text", "", |f| &f.ssh_port, |f, v| f.ssh_port = v)}
+                    {input(form, t("wizard.ssh.host"), "text", "", |f| &f.ssh_host, |f, v| f.ssh_host = v)}
+                    {input(form, t("wizard.ssh.port"), "text", "", |f| &f.ssh_port, |f, v| f.ssh_port = v)}
                 </div>
-                {input(form, "Usuario SSH", "text", "", |f| &f.ssh_user, |f, v| f.ssh_user = v)}
+                {input(form, t("wizard.ssh.user"), "text", "", |f| &f.ssh_user, |f, v| f.ssh_user = v)}
                 {choice(form, METHODS, |f| f.ssh_method, |f, v| {
                     f.ssh_method = v;
                     f.ssh_secret = Secret::default();
                 })}
                 {move || match method.get() {
                     SshMethod::Agent => view! {
-                        <p class="wz-hint">"Se usan tu agente SSH y tus claves habituales."</p>
+                        <p class="wz-hint">{move || t("wizard.ssh.agent_hint")}</p>
                     }
                     .into_any(),
                     SshMethod::Key => view! {
                         <div class="wz-row">
-                            {input(form, "Ruta de la clave", "text", "~/.ssh/id_ed25519", |f| &f.ssh_key, |f, v| {
+                            {input(form, t("wizard.ssh.key_path"), "text", "~/.ssh/id_ed25519", |f| &f.ssh_key, |f, v| {
                                 f.ssh_key = v;
                             })}
-                            {input(form, "Frase de la clave (si tiene)", "password", "", |f| &f.ssh_secret.0, |f, v| {
+                            {input(form, t("wizard.ssh.passphrase"), "password", "", |f| &f.ssh_secret.0, |f, v| {
                                 f.ssh_secret = Secret(v);
                             })}
                         </div>
@@ -538,7 +540,7 @@ fn server_step(form: RwSignal<Form>) -> AnyView {
                     .into_any(),
                     SshMethod::Password => input(
                         form,
-                        "Contraseña SSH",
+                        t("wizard.ssh.password"),
                         "password",
                         "",
                         |f| &f.ssh_secret.0,
@@ -556,16 +558,16 @@ fn server_step(form: RwSignal<Form>) -> AnyView {
 fn look_fields(form: RwSignal<Form>) -> impl IntoView {
     view! {
         <div class="wz-field">
-            <span>"Color"</span>
+            <span>{move || t("wizard.field.color")}</span>
             <div class="wz-swatches">
                 <button
                     type="button"
                     class="wz-swatch wz-swatch--auto"
                     class:is-on=move || form.with(|form| form.color.is_none())
-                    title="El del motor"
+                    title=move || t("wizard.engine_default")
                     on:click=move |_| form.update(|form| form.color = None)
                 >
-                    "Auto"
+                    {move || t("wizard.color_auto")}
                 </button>
                 {COLORS
                     .into_iter()
@@ -575,7 +577,7 @@ fn look_fields(form: RwSignal<Form>) -> impl IntoView {
                             class="wz-swatch"
                             class:is-on=move || form.with(|form| form.color.as_deref() == Some(color))
                             style=format!("background:{color}")
-                            aria-label=format!("Color {color}")
+                            aria-label=move || tf("wizard.color_aria", &[("color", color)])
                             on:click=move |_| form.update(|form| form.color = Some(color.to_owned()))
                         ></button>
                     })
@@ -583,7 +585,7 @@ fn look_fields(form: RwSignal<Form>) -> impl IntoView {
                 <input
                     type="color"
                     class="wz-picker"
-                    aria-label="Otro color"
+                    aria-label=move || t("wizard.color_other")
                     prop:value=move || form.with(|form| form.color.clone().unwrap_or_else(|| "#ff7a18".to_owned()))
                     on:input=move |event| {
                         let value = event_target_value(&event);
@@ -593,13 +595,13 @@ fn look_fields(form: RwSignal<Form>) -> impl IntoView {
             </div>
         </div>
         <div class="wz-field">
-            <span>"Icono"</span>
+            <span>{move || t("wizard.field.icon")}</span>
             <div class="wz-swatches">
                 {std::iter::once(None)
                     .chain(CUSTOM.iter().map(Some))
                     .map(|option| {
                         let key = option.map(|(key, _, _)| (*key).to_owned());
-                        let name = option.map_or("El del motor", |(_, name, _)| *name);
+                        let name = option.map_or("wizard.engine_default", |(_, name, _)| *name);
                         let selected = key.clone();
                         let shown = key.clone();
                         view! {
@@ -607,7 +609,7 @@ fn look_fields(form: RwSignal<Form>) -> impl IntoView {
                                 type="button"
                                 class="wz-icon"
                                 class:is-on=move || form.with(|form| form.icon == selected)
-                                title=name
+                                title=move || t(name)
                                 on:click=move |_| form.update(|form| form.icon = key.clone())
                             >
                                 {move || {
@@ -626,22 +628,22 @@ fn look_fields(form: RwSignal<Form>) -> impl IntoView {
 }
 
 const ENVIRONMENTS: &[(EnvironmentDto, &str)] = &[
-    (EnvironmentDto::Dev, "Development"),
-    (EnvironmentDto::Test, "Test"),
-    (EnvironmentDto::Staging, "Staging"),
-    (EnvironmentDto::Prod, "Production"),
+    (EnvironmentDto::Dev, "wizard.env.dev"),
+    (EnvironmentDto::Test, "wizard.env.test"),
+    (EnvironmentDto::Staging, "wizard.env.staging"),
+    (EnvironmentDto::Prod, "wizard.env.prod"),
 ];
 
 fn look_step(form: RwSignal<Form>) -> impl IntoView {
     let locked = Memo::new(move |_| form.with(|form| form.locked_by_environment()));
     view! {
-        {input(form, "Nombre", "text", "Mi tienda", |f| &f.name, |f, v| f.name = v)}
+        {input(form, t("settings.profile.name"), "text", t("wizard.field.name_placeholder"), |f| &f.name, |f, v| f.name = v)}
         <div class="wz-row">
             <div class="wz-field">
-                <span>"Entorno"</span>
+                <span>{move || t("wizard.field.environment")}</span>
                 {choice(form, ENVIRONMENTS, |f| f.environment, |f, v| f.set_environment(v))}
             </div>
-            {input(form, "Etiqueta personalizada (opcional)", "text", "p. ej. Preproducción", |f| {
+            {input(form, t("wizard.field.label"), "text", t("wizard.field.label_placeholder"), |f| {
                 &f.environment_label
             }, |f, v| f.environment_label = v)}
         </div>
@@ -655,19 +657,19 @@ fn look_step(form: RwSignal<Form>) -> impl IntoView {
                     form.update(|form| form.set_read_only(on));
                 }
             />
-            <span>"Solo lectura"</span>
+            <span>{move || t("sidebar.read_only")}</span>
         </label>
         <Show when=move || locked.get()>
             <p class="wz-hint wz-hint--warn">
-                "Producción siempre es de solo lectura. El desbloqueo pide confirmación tipada por sesión."
+                {move || t("wizard.read_only.prod_hint")}
             </p>
         </Show>
         <Show when=move || !locked.get()>
             <p class="wz-hint">
-                "Con solo lectura se puede consultar, pero no modificar datos. Puedes cambiarlo cuando quieras."
+                {move || t("wizard.read_only.hint")}
             </p>
         </Show>
-        {input(form, "Grupo (opcional)", "text", "Equipo, proyecto…", |f| &f.group, |f, v| {
+        {input(form, t("wizard.field.group"), "text", t("wizard.field.group_placeholder"), |f| &f.group, |f, v| {
             f.group = v;
         })}
         <label class="wz-toggle">
@@ -679,7 +681,7 @@ fn look_step(form: RwSignal<Form>) -> impl IntoView {
                     form.update(|form| form.favorite = on);
                 }
             />
-            <span>"Marcar como favorito"</span>
+            <span>{move || t("sidebar.favorite_add")}</span>
         </label>
         {look_fields(form)}
     }
@@ -710,9 +712,9 @@ fn summary_step(form: RwSignal<Form>) -> impl IntoView {
                     <span class="wz-summary__target">{target}</span>
                 </p>
                 <p>{display_environment_label(draft.environment, draft.environment_label.as_deref())}</p>
-                {draft.read_only.unwrap_or(false).then(|| view! { <p>{lock_icon()}"Solo lectura"</p> })}
-                {tunnel.map(|tunnel| view! { <p>{format!("Túnel SSH: {tunnel}")}</p> })}
-                {has_secret.then(|| view! { <p>"Las contraseñas se guardan en el llavero del sistema."</p> })}
+                {draft.read_only.unwrap_or(false).then(|| view! { <p>{lock_icon()}t("sidebar.read_only")</p> })}
+                {tunnel.map(|tunnel| view! { <p>{tf("wizard.summary.tunnel", &[("tunnel", &tunnel)])}</p> })}
+                {has_secret.then(|| view! { <p>{move || t("wizard.summary.keychain")}</p> })}
             </div>
         </div>
     }
@@ -791,13 +793,18 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
 
     let test = move |_| {
         let draft = form.with_untracked(Form::draft);
-        outcome.set(Some(Outcome::Busy("Probando…")));
+        outcome.set(Some(Outcome::Busy(t("wizard.testing"))));
         wasm_bindgen_futures::spawn_local(async move {
             let engine_name = engine(draft.engine).1;
             let result = match ipc::test_connection(draft).await {
-                Ok(test) => Outcome::Good(format!(
-                    "Conectado en {} ms · {engine_name} {} · {} bases",
-                    test.latency_ms, test.server_version, test.databases
+                Ok(test) => Outcome::Good(tf(
+                    "wizard.test.ok",
+                    &[
+                        ("latency", &test.latency_ms.to_string()),
+                        ("engine", engine_name),
+                        ("version", &test.server_version),
+                        ("databases", &test.databases.to_string()),
+                    ],
                 )),
                 Err(error) => Outcome::Bad(error.message().to_owned()),
             };
@@ -814,7 +821,7 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
             let editing = editing.clone();
             let draft = form.with_untracked(Form::draft);
             let creating = appearance.is_none() && editing.is_none();
-            outcome.set(Some(Outcome::Busy("Guardando…")));
+            outcome.set(Some(Outcome::Busy(t("wizard.saving"))));
             wasm_bindgen_futures::spawn_local(async move {
                 let result = match (appearance, editing) {
                     (Some(id), _) => ipc::update_appearance(id, draft.color, draft.icon)
@@ -859,7 +866,10 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
     let busy = move || loading.get() || matches!(outcome.get(), Some(Outcome::Busy(_)));
     let status = move || {
         if loading.get() {
-            return Some(view! { <p class="wz-status">"Cargando conexión…"</p> }.into_any());
+            return Some(
+                view! { <p class="wz-status">{move || t("wizard.loading_connection")}</p> }
+                    .into_any(),
+            );
         }
         outcome.get().map(|outcome| match outcome {
             Outcome::Busy(text) => view! { <p class="wz-status">{text}</p> }.into_any(),
@@ -875,13 +885,13 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
     let body = if appearance.is_some() {
         view! {
             <header class="wz-header">
-                <h2>{move || format!("Color e icono de {}", form.with(|f| f.name.clone()))}</h2>
-                <p class="wz-hint">"El color y el icono identifican la placa; nunca indican su estado."</p>
+                <h2>{move || tf("wizard.look_title", &[("name", &form.with(|f| f.name.clone()))])}</h2>
+                <p class="wz-hint">{move || t("wizard.look_hint")}</p>
             </header>
             <div class="wz-body">{look_fields(form)} {status}</div>
             <footer class="wz-footer">
-                <button type="button" class="button button--ghost" on:click=move |_| close()>"Cancelar"</button>
-                <button type="button" class="button button--primary" disabled=busy on:click=save>"Guardar"</button>
+                <button type="button" class="button button--ghost" on:click=move |_| close()>{move || t("common.cancel")}</button>
+                <button type="button" class="button button--primary" disabled=busy on:click=save>{move || t("common.save")}</button>
             </footer>
         }
         .into_any()
@@ -895,9 +905,9 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
         };
         view! {
             <header class="wz-header">
-                <h2>"Editar conexión"</h2>
+                <h2>{move || t("sidebar.edit")}</h2>
                 <p class="wz-hint">
-                    "Cambia cualquier ajuste y guarda. Las contraseñas guardadas se conservan si no escribes otra."
+                    {move || t("wizard.edit.lead")}
                 </p>
                 <p class="wz-hint">
                     {move || format!("Motor: {}", engine(form.with(|form| form.engine)).1)}
@@ -905,20 +915,20 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
             </header>
             <div class="wz-body">
                 <section class="wz-section">
-                    <h3>"Conexión"</h3>
+                    <h3>{move || t("topbar.hit.connection")}</h3>
                     {server_step(form)}
                 </section>
                 <section class="wz-section">
-                    <h3>"Apariencia y entorno"</h3>
+                    <h3>{move || t("wizard.edit.look")}</h3>
                     {look_step(form)}
                 </section>
                 {status}
             </div>
             <footer class="wz-footer">
-                <button type="button" class="button button--ghost" on:click=move |_| close()>"Cancelar"</button>
+                <button type="button" class="button button--ghost" on:click=move |_| close()>{move || t("common.cancel")}</button>
                 <span class="wz-footer__hint">{problem}</span>
                 <button type="button" class="button" disabled=busy on:click=test>
-                    "Probar conexión"
+                    {move || t("wizard.test")}
                 </button>
                 <button
                     type="button"
@@ -926,7 +936,7 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
                     disabled=move || busy() || !loaded.get() || problem().is_some()
                     on:click=save
                 >
-                    "Guardar cambios"
+                    {move || t("wizard.save_changes")}
                 </button>
             </footer>
         }
@@ -934,19 +944,19 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
     } else {
         let problem = move || form.with(|form| form.problem(step.get()));
         let title = if editing.is_some() {
-            "Editar conexión"
+            t("sidebar.edit")
         } else {
-            "Nueva conexión"
+            t("action.new_connection")
         };
         let save_label = if editing.is_some() {
-            "Guardar cambios"
+            t("wizard.save_changes")
         } else {
-            "Guardar"
+            t("common.save")
         };
         view! {
             <header class="wz-header">
                 <h2>{title}</h2>
-                <ol class="wz-steps" aria-label="Pasos">
+                <ol class="wz-steps" aria-label=move || t("wizard.steps")>
                     {Step::ALL
                         .into_iter()
                         .map(|item| view! {
@@ -972,19 +982,19 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
                 {status}
             </div>
             <footer class="wz-footer">
-                <button type="button" class="button button--ghost" on:click=move |_| close()>"Cancelar"</button>
+                <button type="button" class="button button--ghost" on:click=move |_| close()>{move || t("common.cancel")}</button>
                 <span class="wz-footer__hint">{problem}</span>
                 <Show when=move || step.get() != Step::Engine>
                     <button type="button" class="button" on:click=move |_| {
                         outcome.set(None);
                         step.set(Step::ALL[step.get_untracked().index() - 1]);
-                    }>"Atrás"</button>
+                    }>{move || t("wizard.back")}</button>
                 </Show>
                 {
                     let save = save.clone();
                     move || if step.get() == Step::Summary {
                         view! {
-                            <button type="button" class="button" disabled=move || busy() || !loaded.get() on:click=test>"Probar conexión"</button>
+                            <button type="button" class="button" disabled=move || busy() || !loaded.get() on:click=test>{move || t("wizard.test")}</button>
                             <button type="button" class="button button--primary" disabled=move || busy() || !loaded.get() || problem().is_some() on:click=save.clone()>{save_label}</button>
                         }
                         .into_any()
@@ -996,7 +1006,7 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
                                 disabled=move || problem().is_some() || !loaded.get()
                                 on:click=move |_| step.set(Step::ALL[step.get_untracked().index() + 1])
                             >
-                                "Siguiente →"
+                                {move || t("data.page.next")}
                             </button>
                         }
                         .into_any()
@@ -1026,17 +1036,16 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
                     <span class="wz-saved__mark">{check_icon()}</span>
                     <h3>{name}</h3>
                     <p>
-                        "Conexión guardada. Ya aparece en la carta y en la columna de servidores; "
-                        "las contraseñas quedan en el llavero del sistema."
+                        {move || t("wizard.saved")}
                     </p>
                 </section>
                 <footer class="wz-footer">
                     <button type="button" class="button button--ghost" on:click=add_another>
-                        "Añadir otra"
+                        {move || t("wizard.add_another")}
                     </button>
                     <button type="button" class="button button--primary" node_ref=done_ref
                         on:click=move |_| close()>
-                        "Ver en la carta"
+                        {move || t("wizard.view_on_chart")}
                     </button>
                 </footer>
             }
@@ -1061,7 +1070,7 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
                 class:wz--compact=compact
                 role="dialog"
                 aria-modal="true"
-                aria-label="Conexión"
+                aria-label=move || t("topbar.hit.connection")
                 tabindex="-1"
                 node_ref=dialog_ref
                 on:keydown=tab_trap(dialog_ref)

@@ -31,11 +31,14 @@ pub fn magnitude(objects: u64) -> u8 {
     }
 }
 
-/// Cifra corta del astro: `7`, `1,2k`, `12k`.
+/// Cifra corta del astro: `7`, `1,2k` (`1.2k` en inglés), `12k`.
 pub fn short_count(value: u64) -> String {
     match value {
         0..=999 => value.to_string(),
-        1_000..=9_999 => format!("{:.1}k", value as f64 / 1_000.0).replace('.', ","),
+        1_000..=9_999 => {
+            let text = format!("{:.1}k", value as f64 / 1_000.0);
+            crate::i18n::decimal_separator(&text)
+        }
         _ => format!("{}k", value / 1_000),
     }
 }

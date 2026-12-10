@@ -19,6 +19,7 @@ use crate::features::schema::migration_view::{DiffDialog, PlanDialog};
 use crate::features::schema::plate::plate_view;
 use crate::features::settings::Shell;
 use crate::features::tree::model::TableRef;
+use crate::i18n::{t, tf};
 
 /// Diálogo abierto sobre el ERD (F-09). Solo uno a la vez.
 #[derive(Debug, Clone)]
@@ -51,19 +52,20 @@ fn graph_state<'a>(graph: Option<&'a SchemaGraphDto>, error: Option<&'a str>) ->
 fn freshness_label(refreshed_at_unix_ms: i64, now_unix_ms: f64) -> String {
     let elapsed = now_unix_ms - refreshed_at_unix_ms as f64;
     if !elapsed.is_finite() || elapsed < 1_000.0 {
-        return "Actualizado ahora".to_owned();
+        return t("schema.fresh.now").to_owned();
     }
 
     let seconds = (elapsed / 1_000.0).floor() as u64;
-    if seconds < 60 {
-        format!("Actualizado hace {seconds} s")
+    let (key, value) = if seconds < 60 {
+        ("schema.fresh.seconds", seconds)
     } else if seconds < 3_600 {
-        format!("Actualizado hace {} min", seconds / 60)
+        ("schema.fresh.minutes", seconds / 60)
     } else if seconds < 86_400 {
-        format!("Actualizado hace {} h", seconds / 3_600)
+        ("schema.fresh.hours", seconds / 3_600)
     } else {
-        format!("Actualizado hace {} d", seconds / 86_400)
-    }
+        ("schema.fresh.days", seconds / 86_400)
+    };
+    tf(key, &[("value", &value.to_string())])
 }
 
 #[component]
@@ -133,7 +135,7 @@ fn ErdView() -> impl IntoView {
             return String::new();
         };
         if workspace.is_refreshing(&db.connection) {
-            return "Actualizando…".to_owned();
+            return t("common.refreshing").to_owned();
         }
         workspace.catalogs.with(|catalogs| {
             catalogs
@@ -169,9 +171,9 @@ fn ErdView() -> impl IntoView {
                     <svg class="er-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
                         <path d="M10 3 5 8l5 5" />
                     </svg>
-                    "Mapa"
+                    {move || t("schema.back_to_map")}
                 </button>
-                <nav class="er-crumbs" aria-label="Ruta">
+                <nav class="er-crumbs" aria-label=move || t("schema.crumbs")>
                     <ol>
                         <li class="er-crumbs__connection">{connection_name}</li>
                         <li aria-current="page">
@@ -184,7 +186,7 @@ fn ErdView() -> impl IntoView {
                         </li>
                     </ol>
                 </nav>
-                <div class="er-tabs" role="tablist" aria-label="Vistas de la base">
+                <div class="er-tabs" role="tablist" aria-label=move || t("schema.tabs")>
                     <button
                         type="button"
                         role="tab"
@@ -192,7 +194,7 @@ fn ErdView() -> impl IntoView {
                         aria-selected=move || (!data_open.get()).to_string()
                         on:click=move |_| data_open.set(false)
                     >
-                        "Esquema"
+                        {move || t("schema.tab.schema")}
                     </button>
                     <button
                         type="button"
@@ -202,7 +204,7 @@ fn ErdView() -> impl IntoView {
                         disabled=move || workspace.selected.get().is_none() || !workspace.queries_supported()
                         on:click=move |_| data_open.set(true)
                     >
-                        "Datos"
+                        {move || t("schema.tab.data")}
                     </button>
                 </div>
             </div>
@@ -215,7 +217,7 @@ fn ErdView() -> impl IntoView {
                     aria-expanded=move || {
                         matches!(schema_dialog.get(), Some(SchemaDialog::Ddl(_))).to_string()
                     }
-                    aria-label="Ver el DDL de la tabla seleccionada"
+                    aria-label=move || t("schema.ddl_aria")
                     on:click=move |_| {
                         if let Some(table) = workspace.selected.get_untracked() {
                             schema_dialog.set(Some(SchemaDialog::Ddl(table)));
@@ -229,7 +231,7 @@ fn ErdView() -> impl IntoView {
             <button
                 type="button"
                 class="button"
-                aria-label="Actualizar catálogo"
+                aria-label=move || t("schema.refresh_catalog")
                 disabled=move || {
                     workspace
                         .open
@@ -243,7 +245,7 @@ fn ErdView() -> impl IntoView {
                 }
             >
                 <svg class="er-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 1.5v3h-3" /></svg>
-                <span class="er-action__label">"Actualizar"</span>
+                <span class="er-action__label">{move || t("common.refresh")}</span>
             </button>
             <Show when=move || workspace.open.get().is_some() && workspace.queries_supported()>
                 <button
@@ -253,18 +255,18 @@ fn ErdView() -> impl IntoView {
                     aria-expanded=move || {
                         matches!(schema_dialog.get(), Some(SchemaDialog::Diff)).to_string()
                     }
-                    aria-label="Comparar dos esquemas"
+                    aria-label=move || t("schema.compare_aria")
                     on:click=move |_| schema_dialog.set(Some(SchemaDialog::Diff))
                 >
                     <svg class="er-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2 5h11M10 2l3 3-3 3M14 11H3M6 8l-3 3 3 3" /></svg>
-                    <span class="er-action__label">"Comparar"</span>
+                    <span class="er-action__label">{move || t("schema.compare")}</span>
                 </button>
             </Show>
             <button
                 type="button"
                 class="button"
                 aria-pressed=move || workspace.schema_expanded.get().to_string()
-                title=move || if workspace.schema_expanded.get() { "Volver a la vista normal" } else { "Ver el esquema en grande" }
+                title=move || if workspace.schema_expanded.get() { t("schema.collapse_title") } else { t("schema.expand_title") }
                 on:click=move |_| workspace.schema_expanded.update(|open| *open = !*open)
             >
                 {move || if workspace.schema_expanded.get() {
@@ -273,7 +275,7 @@ fn ErdView() -> impl IntoView {
                     view! { <svg class="er-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M9.5 1.5h5v5M6.5 14.5h-5v-5" /></svg> }.into_any()
                 }}
                 <span class="er-action__label">
-                    {move || if workspace.schema_expanded.get() { "Reducir" } else { "Ampliar" }}
+                    {move || if workspace.schema_expanded.get() { t("schema.collapse") } else { t("schema.expand") }}
                 </span>
             </button>
             <span class="er-status" role="status">{status}</span>
@@ -287,13 +289,13 @@ fn ErdView() -> impl IntoView {
                     GraphState::Loading => {
                         view! {
                             <p class="er-loader" role="status" aria-busy="true">
-                                "Leyendo esquema…"
+                                {move || t("schema.loading")}
                             </p>
                         }
                         .into_any()
                     }
                     GraphState::Empty => {
-                        view! { <p class="er-message">"Esta base no tiene tablas."</p> }.into_any()
+                        view! { <p class="er-message">{move || t("schema.empty")}</p> }.into_any()
                     }
                     GraphState::Error(message) => {
                         let retry = db.clone();
@@ -305,7 +307,7 @@ fn ErdView() -> impl IntoView {
                                     class="button"
                                     on:click=move |_| workspace.refresh_graph(retry.clone())
                                 >
-                                    "Reintentar"
+                                    {move || t("common.retry")}
                                 </button>
                             </div>
                         }

@@ -18,6 +18,7 @@ use crate::features::query::model::{
     statement_state_label, statement_state_symbol, utf16_to_byte, StatementMark,
 };
 pub use crate::features::query::model::{utf16_len, utf16_slice};
+use crate::i18n::t;
 
 /// Estado compartido entre el editor y el panel de consulta.
 #[derive(Clone, Copy)]
@@ -426,7 +427,7 @@ pub fn SqlEditor(
                         autocomplete="off"
                         wrap="off"
                         rows="8"
-                        aria-label="Editor de consultas SQL"
+                        aria-label=move || t("editor.aria")
                         aria-controls="sql-editor-suggestions"
                         aria-autocomplete="list"
                         aria-busy=move || running.get().to_string()
@@ -453,7 +454,7 @@ pub fn SqlEditor(
                     id="sql-editor-suggestions"
                     class="sql-editor__completion"
                     role="listbox"
-                    aria-label="Sugerencias SQL"
+                    aria-label=move || t("editor.suggestions")
                 >
                     {move || {
                         suggestions

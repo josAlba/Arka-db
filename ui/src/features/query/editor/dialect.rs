@@ -53,7 +53,7 @@ impl SqlDialect {
             Self::MariaDb => "MariaDB",
             Self::Sqlite => "SQLite",
             Self::Redis => "Redis",
-            Self::Generic => "SQL genérico",
+            Self::Generic => crate::i18n::t("editor.dialect.generic"),
         }
     }
 

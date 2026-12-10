@@ -24,6 +24,7 @@ use crate::features::schema::starfield::{
 };
 use crate::features::settings::Shell;
 use crate::features::tree::model::{DbRef, TableRef};
+use crate::i18n::{t, tf};
 
 const ROW_HEIGHT: f64 = 30.0;
 const OVERSCAN: usize = 8;
@@ -31,9 +32,8 @@ const FADE_MS: f64 = 320.0;
 const DAWN_MS: f64 = 1100.0;
 const CAMERA_MS: f64 = 420.0;
 const LAYOUT_KEY: &str = "arka-db.erd.layout";
-const KEYS_HELP: &str = "Flechas: moverse entre tablas. Intro o Espacio: seleccionar; Intro sobre \
-la seleccionada abre sus datos. Corchetes: saltar entre relacionadas. Más y menos: zoom. \
-Mayúsculas y flechas: desplazar. Cero: ajustar. Escape: limpiar la selección.";
+/// Ayuda de teclado de la carta (clave i18n).
+const KEYS_HELP: &str = "erd.keys_help";
 
 fn now() -> f64 {
     js_sys::Date::now()
@@ -359,6 +359,8 @@ pub fn plate_view(
         hover_edge.track();
         index_version.track();
         tick.track();
+        // Los rótulos del lienzo se traducen al pintar: cambiar de idioma repinta.
+        let _ = crate::i18n::language();
         if pending.get_value() {
             return;
         }
@@ -517,7 +519,10 @@ pub fn plate_view(
                 let summary = graph.with_value(|graph| {
                     focus.with_value(|focus| neighbourhood_summary(graph, focus))
                 });
-                live.set(format!("Seleccionada: {}", summary.unwrap_or_default()));
+                live.set(tf(
+                    "erd.live.selected",
+                    &[("summary", &summary.unwrap_or_default())],
+                ));
                 let (width, height, _) = size.get_value();
                 if width > 0.0 {
                     let rect = focus.with_value(|focus| {
@@ -536,7 +541,7 @@ pub fn plate_view(
                     isolate.set(false);
                 }
                 if previous_run.is_some() {
-                    live.set("Sin selección".to_owned());
+                    live.set(t("erd.live.no_selection").to_owned());
                 }
             }
         }
@@ -654,7 +659,7 @@ pub fn plate_view(
                     <span class="er-row__name">
                         {multi_schema.then(|| view! { <span class="er-row__schema">{format!("{schema}.")}</span> })}
                         <span class="arka-name">{name}</span>
-                        {view.then(|| view! { <span class="arka-sr-only">", vista"</span> })}
+                        {view.then(|| view! { <span class="arka-sr-only">{move || t("erd.row.view_suffix")}</span> })}
                     </span>
                     <span class="er-row__mark">
                         {move || match state() {
@@ -782,9 +787,20 @@ pub fn plate_view(
                     let magnitude = index.with_value(|index| index.stars[table].magnitude);
                     (
                         node.table.name.clone(),
-                        format!(
-                            "m{magnitude} · {} · {relations} rel.",
-                            volume_label(basis, node.table.size_bytes, node.table.columns.len()),
+                        tf(
+                            "erd.tip.detail",
+                            &[
+                                ("magnitude", &magnitude.to_string()),
+                                (
+                                    "volume",
+                                    &volume_label(
+                                        basis,
+                                        node.table.size_bytes,
+                                        node.table.columns.len(),
+                                    ),
+                                ),
+                                ("relations", &relations.to_string()),
+                            ],
                         ),
                     )
                 })
@@ -831,7 +847,7 @@ pub fn plate_view(
                 };
                 match next {
                     Some(table) => set_active(table),
-                    None => live.set("No hay más tablas en esa dirección".to_owned()),
+                    None => live.set(t("erd.live.no_more").to_owned()),
                 }
                 return;
             }
@@ -844,7 +860,7 @@ pub fn plate_view(
                 }
                 "Enter" | " " => {
                     let Some(table) = current else {
-                        live.set("Ninguna tabla activa: usa las flechas".to_owned());
+                        live.set(t("erd.live.no_active").to_owned());
                         event.prevent_default();
                         return;
                     };
@@ -858,7 +874,7 @@ pub fn plate_view(
                     let next = focus.with_value(|focus| cycle_related(focus, current, key == "]"));
                     match next {
                         Some(table) => set_active(table),
-                        None => live.set("La selección no tiene relacionadas".to_owned()),
+                        None => live.set(t("erd.live.no_related").to_owned()),
                     }
                 }
                 "Home" | "End" => {
@@ -1004,21 +1020,44 @@ pub fn plate_view(
         graph.with_value(|graph| {
             focus.with_value(|focus| {
                 neighbourhood_summary(graph, focus).map_or_else(
-                    || format!("{total_tables} tablas · {total_edges} relaciones"),
-                    |summary| format!("{summary} · {total_tables} tablas"),
+                    || {
+                        tf(
+                            "erd.summary",
+                            &[
+                                ("tables", &total_tables.to_string()),
+                                ("relations", &total_edges.to_string()),
+                            ],
+                        )
+                    },
+                    |summary| {
+                        tf(
+                            "erd.summary.selected",
+                            &[("summary", &summary), ("tables", &total_tables.to_string())],
+                        )
+                    },
                 )
             })
         })
     };
-    let sky_label = format!("Carta del esquema {database}: {total_tables} tablas. {KEYS_HELP}");
-    let list_label = format!("Tablas de {database}");
-    let legend = basis.legend();
+    let sky_database = database.clone();
+    let sky_label = move || {
+        tf(
+            "erd.sky_label",
+            &[
+                ("database", &sky_database),
+                ("tables", &total_tables.to_string()),
+                ("keys", t(KEYS_HELP)),
+            ],
+        )
+    };
+    let list_database = database.clone();
+    let list_label = move || tf("erd.list_label", &[("database", &list_database)]);
 
     view! {
         <div class="er-plate">
-            <aside class="er-index" aria-label="Tablas del esquema">
+            <aside class="er-index" aria-label=move || t("erd.index_aria")>
                 <div class="column-header">
-                    <h2>"Tablas"</h2>
+                    <h2>{move || t("tree.tables")}</h2>
                     <span class="count-badge">
                         {move || {
                             let shown = order.with(Vec::len);
@@ -1034,8 +1073,8 @@ pub fn plate_view(
                     <input
                         class="field"
                         type="search"
-                        placeholder="Buscar tabla"
-                        aria-label="Buscar tabla"
+                        placeholder=move || t("erd.search")
+                        aria-label=move || t("erd.search")
                         aria-controls="er-index-list"
                         prop:value=move || search.get()
                         on:input=move |event| {
@@ -1103,22 +1142,22 @@ pub fn plate_view(
                         {move || {
                             let needle = search.get();
                             if needle.trim().is_empty() {
-                                "Ninguna tabla con este filtro.".to_owned()
+                                t("erd.empty_filter").to_owned()
                             } else {
-                                format!("Ninguna tabla coincide con «{}».", needle.trim())
+                                tf("erd.empty_search", &[("search", needle.trim())])
                             }
                         }}
                     </p>
                 </Show>
             </aside>
 
-            <section class="er-stage" aria-label="Carta del esquema">
-                <div class="er-toolbar" role="toolbar" aria-label="Herramientas del esquema">
-                    <div class="er-toolbar__group" role="group" aria-label="Zoom">
+            <section class="er-stage" aria-label=move || t("erd.stage")>
+                <div class="er-toolbar" role="toolbar" aria-label=move || t("erd.toolbar")>
+                    <div class="er-toolbar__group" role="group" aria-label=move || t("erd.zoom_group")>
                         <button
                             type="button"
                             class="button button--ghost er-tool"
-                            aria-label="Ajustar la carta a la ventana"
+                            aria-label=move || t("erd.fit_aria")
                             on:click=move |_| {
                                 user_moved.set_value(false);
                                 fit_all(true);
@@ -1127,19 +1166,19 @@ pub fn plate_view(
                             <svg class="er-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
                                 <path d="M1.5 5.5v-4h4M10.5 1.5h4v4M14.5 10.5v4h-4M5.5 14.5h-4v-4" />
                             </svg>
-                            <span class="er-tool__label">"Ajustar"</span>
+                            <span class="er-tool__label">{move || t("map.fit")}</span>
                         </button>
-                        <button type="button" class="button button--ghost er-tool er-tool--icon" aria-label="Alejar" on:click=move |_| zoom_center(0.8)>
+                        <button type="button" class="button button--ghost er-tool er-tool--icon" aria-label=move || t("map.zoom_out") on:click=move |_| zoom_center(0.8)>
                             <svg class="er-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 8h10" /></svg>
                         </button>
-                        <output class="er-zoom arka-mono" aria-label="Nivel de zoom">
+                        <output class="er-zoom arka-mono" aria-label=move || t("map.zoom_level")>
                             {move || format!("{:.0} %", camera.get().scale * 100.0)}
                         </output>
-                        <button type="button" class="button button--ghost er-tool er-tool--icon" aria-label="Acercar" on:click=move |_| zoom_center(1.25)>
+                        <button type="button" class="button button--ghost er-tool er-tool--icon" aria-label=move || t("map.zoom_in") on:click=move |_| zoom_center(1.25)>
                             <svg class="er-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 8h10M8 3v10" /></svg>
                         </button>
                     </div>
-                    <div class="er-toolbar__group er-segmented" role="group" aria-label="Disposición">
+                    <div class="er-toolbar__group er-segmented" role="group" aria-label=move || t("erd.layout")>
                         {Layout::ALL.into_iter().map(|option| view! {
                             <button
                                 type="button"
@@ -1147,19 +1186,19 @@ pub fn plate_view(
                                 aria-pressed=move || (layout.get() == option).to_string()
                                 on:click=move |_| set_layout(option)
                             >
-                                {option.label()}
+                                {move || option.label()}
                             </button>
                         }).collect_view()}
                     </div>
                     <div class="er-toolbar__group">
                         <select
                             class="field er-select"
-                            aria-label="Filtrar por tipo"
+                            aria-label=move || t("erd.kind_filter")
                             on:change=move |event| kind_filter.set(KindFilter::from_key(&event_target_value(&event)))
                         >
                             {KindFilter::ALL.into_iter().map(|option| view! {
                                 <option value=option.key() prop:selected=move || kind_filter.get() == option>
-                                    {option.label()}
+                                    {move || option.label()}
                                 </option>
                             }).collect_view()}
                         </select>
@@ -1168,12 +1207,12 @@ pub fn plate_view(
                             class="button button--ghost er-tool"
                             aria-pressed=move || isolate.get().to_string()
                             disabled=move || selected.get().is_none()
-                            aria-label="Aislar la selección y sus relacionadas"
-                            title="Mostrar solo la selección y sus relacionadas"
+                            aria-label=move || t("erd.isolate_aria")
+                            title=move || t("erd.isolate_title")
                             on:click=move |_| isolate.update(|on| *on = !*on)
                         >
                             {reticle_icon()}
-                            <span class="er-tool__label">"Aislar"</span>
+                            <span class="er-tool__label">{move || t("erd.isolate")}</span>
                         </button>
                     </div>
                     <div class="er-toolbar__group er-toolbar__group--end">
@@ -1182,7 +1221,7 @@ pub fn plate_view(
                             class="button button--ghost er-tool"
                             aria-expanded=move || legend_open.get().to_string()
                             aria-controls="er-legend"
-                            aria-label="Leyenda de magnitudes"
+                            aria-label=move || t("erd.legend_aria")
                             on:click=move |_| legend_open.update(|open| *open = !*open)
                         >
                             <svg class="er-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
@@ -1190,14 +1229,14 @@ pub fn plate_view(
                                 <circle cx="4" cy="11.5" r="1.2" />
                                 <path d="M9 4.5h5.5M9 11.5h5.5" />
                             </svg>
-                            <span class="er-tool__label">"Leyenda"</span>
+                            <span class="er-tool__label">{move || t("map.legend")}</span>
                         </button>
                         <div class="er-menu">
                             <button
                                 type="button"
                                 class="button er-tool"
                                 aria-haspopup="menu"
-                                aria-label="Exportar el ERD"
+                                aria-label=move || t("erd.export_aria")
                                 aria-expanded=move || export_open.get().to_string()
                                 on:click=move |event| {
                                     event.stop_propagation();
@@ -1207,13 +1246,13 @@ pub fn plate_view(
                                 <svg class="er-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
                                     <path d="M8 1.5v9M4.5 7 8 10.5 11.5 7M2 14.5h12" />
                                 </svg>
-                                <span class="er-tool__label">"Exportar"</span>
+                                <span class="er-tool__label">{move || t("erd.export")}</span>
                             </button>
                             {move || {
                                 let export_png = export_png.clone();
                                 let export_text = export_text.clone();
                                 export_open.get().then(move || view! {
-                                    <div class="er-menu__list" role="menu" aria-label="Formato del ERD">
+                                    <div class="er-menu__list" role="menu" aria-label=move || t("erd.export_format")>
                                         <button
                                             type="button"
                                             role="menuitem"
@@ -1224,7 +1263,7 @@ pub fn plate_view(
                                             }
                                         >
                                             <span>"PNG"</span>
-                                            <span class="er-menu__hint">"placa tal como se ve"</span>
+                                            <span class="er-menu__hint">{move || t("erd.export.png_hint")}</span>
                                         </button>
                                         {ErdFormat::ALL.into_iter().map(|format| {
                                             let export_text = export_text.clone();
@@ -1240,8 +1279,8 @@ pub fn plate_view(
                                                 >
                                                     <span>{format.label()}</span>
                                                     <span class="er-menu__hint">
-                                                        {match format {
-                                                            ErdFormat::Svg => "fichas con columnas",
+                                                        {move || match format {
+                                                            ErdFormat::Svg => t("erd.export.svg_hint"),
                                                             ErdFormat::Mermaid => "erDiagram",
                                                             ErdFormat::Dbml => "dbdiagram.io",
                                                         }}
@@ -1261,7 +1300,7 @@ pub fn plate_view(
                     node_ref=sky
                     tabindex="0"
                     role="application"
-                    aria-roledescription="carta del esquema"
+                    aria-roledescription=move || t("erd.roledescription")
                     aria-label=sky_label
                     aria-describedby="er-live"
                     on:keydown=sky_keydown
@@ -1326,9 +1365,9 @@ pub fn plate_view(
 
                 <Show when=move || legend_open.get()>
                     <div class="er-legend" id="er-legend">
-                        <p class="arka-label">{basis.title()}</p>
+                        <p class="arka-label">{move || basis.title()}</p>
                         <ul class="er-legend__mags">
-                            {legend.into_iter().enumerate().map(|(level, text)| view! {
+                            {move || basis.legend().into_iter().enumerate().map(|(level, text)| view! {
                                 <li>
                                     <span class="er-legend__star" data-mag=level.to_string() aria-hidden="true"></span>
                                     <span class="arka-mono">{text}</span>
@@ -1336,18 +1375,18 @@ pub fn plate_view(
                             }).collect_view()}
                         </ul>
                         <ul class="er-legend__keys">
-                            <li><span class="er-legend__glyph er-legend__glyph--selected">{reticle_icon()}</span>"Seleccionada"</li>
-                            <li><span class="er-legend__glyph er-legend__glyph--related" aria-hidden="true"></span>"Relacionada"</li>
-                            <li><span class="er-legend__glyph er-legend__glyph--rest" aria-hidden="true"></span>"Resto"</li>
-                            <li><span class="er-legend__glyph er-legend__glyph--view" aria-hidden="true"></span>"Vista"</li>
+                            <li><span class="er-legend__glyph er-legend__glyph--selected">{reticle_icon()}</span>{move || t("erd.legend.selected")}</li>
+                            <li><span class="er-legend__glyph er-legend__glyph--related" aria-hidden="true"></span>{move || t("erd.legend.related")}</li>
+                            <li><span class="er-legend__glyph er-legend__glyph--rest" aria-hidden="true"></span>{move || t("erd.legend.rest")}</li>
+                            <li><span class="er-legend__glyph er-legend__glyph--view" aria-hidden="true"></span>{move || t("erd.legend.view")}</li>
                         </ul>
-                        <p class="er-legend__cards">"Cardinalidad en las líneas: " <span class="arka-mono">"1:1 · 1:N · N:M"</span></p>
+                        <p class="er-legend__cards">{move || t("erd.legend.cardinality")} <span class="arka-mono">"1:1 · 1:N · N:M"</span></p>
                     </div>
                 </Show>
 
                 <p class="er-summary">
                     <span class="er-summary__text">{summary}</span>
-                    <span class="er-summary__keys">"↑↓←→ mover · Intro seleccionar · [ ] relacionadas · Esc limpiar"</span>
+                    <span class="er-summary__keys">{move || t("erd.keys_short")}</span>
                 </p>
                 <p id="er-live" class="arka-sr-only" role="status" aria-live="polite">{move || live.get()}</p>
             </section>

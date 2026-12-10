@@ -335,7 +335,7 @@ pub fn Onboarding() -> impl IntoView {
                     {move || t("onboarding.profile.name_hint")}
                 </p>
                 {move || name_error.get().then(|| view! {
-                    <p class="form-error" role="alert">{t("onboarding.error.name")}</p>
+                    <p class="form-error" role="alert">{move || t("onboarding.error.name")}</p>
                 })}
                 <label class="form-field">
                     <span>{move || t("onboarding.profile.email")}</span>
@@ -367,7 +367,7 @@ pub fn Onboarding() -> impl IntoView {
                                     <input type="radio" name="onboarding-theme"
                                         prop:checked=move || theme.get() == value
                                         on:change=move |_| theme.set(value) />
-                                    <span>{t(key)}</span>
+                                    <span>{move || t(key)}</span>
                                 </label>
                             })
                             .collect_view()}
@@ -385,7 +385,7 @@ pub fn Onboarding() -> impl IntoView {
                                     <input type="radio" name="onboarding-density"
                                         prop:checked=move || density.get() == value
                                         on:change=move |_| density.set(value) />
-                                    <span>{t(key)}</span>
+                                    <span>{move || t(key)}</span>
                                 </label>
                             })
                             .collect_view()}
@@ -502,7 +502,7 @@ pub fn Onboarding() -> impl IntoView {
                 </Show>
                 {move || ai_status.get().map(|status| match status {
                     AiStatus::Busy => view! {
-                        <p class="onboarding-status" role="status">{t("common.loading")}</p>
+                        <p class="onboarding-status" role="status">{move || t("common.loading")}</p>
                     }
                     .into_any(),
                     AiStatus::Failed(message) => view! {

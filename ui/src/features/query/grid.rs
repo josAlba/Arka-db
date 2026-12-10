@@ -10,6 +10,8 @@ use std::cmp::Ordering;
 
 use arka_db_contract::query::{CellValueDto, QueryStatementDto, QueryStatementStateDto};
 
+use crate::i18n::{t, tf};
+
 /// Sentido del orden de una columna.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortDir {
@@ -163,11 +165,11 @@ pub enum RunOutcome {
 impl RunOutcome {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Idle => "Listo",
-            Self::Running => "Ejecutando",
-            Self::Ok => "Correcta",
-            Self::Failed => "Con errores",
-            Self::Cancelled => "Cancelada",
+            Self::Idle => t("grid.outcome.idle"),
+            Self::Running => t("grid.outcome.running"),
+            Self::Ok => t("grid.outcome.ok"),
+            Self::Failed => t("grid.outcome.failed"),
+            Self::Cancelled => t("grid.outcome.cancelled"),
         }
     }
 
@@ -306,10 +308,13 @@ pub fn statement_failure(statements: &[QueryStatementDto]) -> Option<String> {
         .error
         .as_ref()
         .map(|error| error.message.clone())
-        .unwrap_or_else(|| "el motor no dio detalle".to_owned());
-    Some(format!(
-        "Sentencia {}: {message}",
-        failed.index.saturating_add(1)
+        .unwrap_or_else(|| t("grid.no_detail").to_owned());
+    Some(tf(
+        "grid.statement_error",
+        &[
+            ("number", &failed.index.saturating_add(1).to_string()),
+            ("message", &message),
+        ],
     ))
 }
 

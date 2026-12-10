@@ -9,7 +9,7 @@ use super::model::{self, Target};
 use crate::features::map::Workspace;
 use crate::features::settings::{Avatar, Shell, Tab};
 use crate::features::tree::model as tree;
-use crate::i18n::t;
+use crate::i18n::{t, tf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Menu {
@@ -201,14 +201,14 @@ pub fn TopBar() -> impl IntoView {
                     class="icon-button"
                     title=move || {
                         if workspace.open.with(Option::is_none) {
-                            format!("{} · abre una base", t("topbar.health"))
+                            tf("topbar.needs_db", &[("action", t("topbar.health"))])
                         } else {
                             t("topbar.health").to_owned()
                         }
                     }
                     aria-label=move || {
                         if workspace.open.with(Option::is_none) {
-                            format!("{} · abre una base para usarla", t("topbar.health"))
+                            tf("topbar.needs_db_aria", &[("action", t("topbar.health"))])
                         } else {
                             t("topbar.health").to_owned()
                         }
@@ -225,14 +225,14 @@ pub fn TopBar() -> impl IntoView {
                     class="icon-button"
                     title=move || {
                         if workspace.open.with(Option::is_none) {
-                            format!("{} · abre una base", t("topbar.optimize"))
+                            tf("topbar.needs_db", &[("action", t("topbar.optimize"))])
                         } else {
                             t("topbar.optimize").to_owned()
                         }
                     }
                     aria-label=move || {
                         if workspace.open.with(Option::is_none) {
-                            format!("{} · abre una base para usarla", t("topbar.optimize"))
+                            tf("topbar.needs_db_aria", &[("action", t("topbar.optimize"))])
                         } else {
                             t("topbar.optimize").to_owned()
                         }
@@ -335,7 +335,7 @@ pub fn TopBar() -> impl IntoView {
                                         class="popover__back"
                                         on:click=move |_| detail.set(None)
                                     >
-                                        "← Avisos"
+                                        {move || t("topbar.back_to_notices")}
                                     </button>
                                     <h3>{notice.title.clone()}</h3>
                                     <p>{notice.detail.clone()}</p>
@@ -352,14 +352,14 @@ pub fn TopBar() -> impl IntoView {
                                                 open_hit(workspace, Target::Connection(open_id.clone()));
                                             }
                                         >
-                                            "Abrir conexión"
+                                            {move || t("topbar.open_connection")}
                                         </button>
                                         <button
                                             type="button"
                                             class="button"
                                             on:click=move |_| workspace.refresh()
                                         >
-                                            "Reintentar"
+                                            {move || t("common.retry")}
                                         </button>
                                         <button
                                             type="button"
@@ -371,7 +371,7 @@ pub fn TopBar() -> impl IntoView {
                                                 detail.set(None);
                                             }
                                         >
-                                            "Marcar leído"
+                                            {move || t("topbar.mark_read")}
                                         </button>
                                     </div>
                                 </div>

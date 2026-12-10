@@ -140,10 +140,6 @@ enum Status {
 /// Pantalla completa de la ventana independiente: solo el editor y sus resultados.
 #[component]
 pub fn DetachedScreen(query: DetachedQuery) -> impl IntoView {
-    // La señal de idioma nace en el primer acceso y queda ligada al dueño reactivo de ese
-    // momento. Se toca aquí, en la raíz de la ventana, para que no nazca dentro de la vista
-    // «Comprobando…» y se libere al pasar a «Lista» (pánico «already been disposed»).
-    let _ = crate::i18n::language();
     let workspace = Workspace::new();
     provide_context(workspace);
     let shell = Shell::new();
@@ -232,8 +228,8 @@ pub fn DetachedScreen(query: DetachedQuery) -> impl IntoView {
             {move || match status.get() {
                 Status::Checking => view! {
                     <div class="detached-query__status" role="status">
-                        <h1>{t("query.title")}</h1>
-                        <p>{t("common.loading")}</p>
+                        <h1>{move || t("query.title")}</h1>
+                        <p>{move || t("common.loading")}</p>
                     </div>
                 }
                 .into_any(),
@@ -252,10 +248,10 @@ pub fn DetachedScreen(query: DetachedQuery) -> impl IntoView {
 pub fn DetachedFailure(message: String) -> impl IntoView {
     view! {
         <div class="detached-query__status" role="alert">
-            <h1>{t("query.title")}</h1>
+            <h1>{move || t("query.title")}</h1>
             <p>{message}</p>
             <button type="button" class="button button--primary" on:click=move |_| close_window()>
-                {t("detached.close")}
+                {move || t("detached.close")}
             </button>
         </div>
     }

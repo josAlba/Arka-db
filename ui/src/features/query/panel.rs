@@ -30,7 +30,7 @@ use super::model::{
     fail_current_statement, measured_viewport, settle_cancelled_statements, statement_kind_label,
     statement_marks, statement_state_label, statement_state_symbol, statement_status,
     unlock_confirmation, upsert_statement, visible_range, ActiveRun, RowBuffer, StatementMark,
-    OVERSCAN_ROWS, ROW_HEIGHT,
+    OVERSCAN_ROWS, ROW_HEIGHT, SCOPE_SCRIPT, SCOPE_SELECTION,
 };
 use super::session::{SessionStore, MAX_QUERY_SESSIONS};
 use super::timeline::{
@@ -265,13 +265,11 @@ impl QueryState {
         }
 
         if !ipc::is_tauri() {
-            self.error.set(Some(
-                "La ejecución SQL solo está disponible dentro de la app Tauri.".to_owned(),
-            ));
+            self.error.set(Some(t("query.tauri_only").to_owned()));
             return;
         }
 
-        let offset = if scope == "Selección" {
+        let offset = if scope == SCOPE_SELECTION {
             self.selection_start
                 .get_untracked()
                 .min(whole.encode_utf16().count())
@@ -351,10 +349,7 @@ impl QueryState {
             return;
         };
         let database = self.pending_database.get_untracked();
-        let scope = self
-            .pending_scope
-            .get_untracked()
-            .unwrap_or("Script entero");
+        let scope = self.pending_scope.get_untracked().unwrap_or(SCOPE_SCRIPT);
         let offset = self.pending_offset_utf16.get_untracked();
 
         self.reset_results();
@@ -501,7 +496,7 @@ impl QueryState {
                         Some(message)
                     }
                     Err(_) => {
-                        let message = "La consulta falló".to_owned();
+                        let message = t("query.failed").to_owned();
                         self.error.set(Some(message.clone()));
                         Some(message)
                     }
@@ -588,9 +583,8 @@ impl QueryState {
             return;
         }
         if !ipc::is_tauri() {
-            self.ai_error.set(Some(AiIssue::Failed(
-                "La IA solo está disponible dentro de la app Tauri.".to_owned(),
-            )));
+            self.ai_error
+                .set(Some(AiIssue::Failed(t("query.ai.tauri_only").to_owned())));
             return;
         }
 
@@ -759,20 +753,28 @@ fn status_text(state: QueryState) -> String {
     let scope = state
         .scope
         .get()
-        .map(|scope| format!("{scope} · "))
+        .map(|scope| format!("{} · ", t(scope)))
         .unwrap_or_default();
     let statement = statement_status(&state.statements.get());
 
     if state.running.get() {
         let label = if state.cancelling.get() {
-            "Cancelando"
+            t("query.status.cancelling")
         } else {
-            "Ejecutando"
+            t("query.status.running")
         };
         let prefix = statement
             .map(|statement| format!("{statement} · "))
             .unwrap_or_default();
-        return format!("{prefix}{scope}{label}… · {received} filas recibidas");
+        return tf(
+            "query.status.progress",
+            &[
+                ("prefix", &prefix),
+                ("scope", &scope),
+                ("label", label),
+                ("received", &received.to_string()),
+            ],
+        );
     }
 
     if let Some(summary) = state.summary.get() {
@@ -780,13 +782,13 @@ fn status_text(state: QueryState) -> String {
         if let Some(statement) = statement {
             parts.push(statement);
         }
-        parts.push(format!("{} filas", summary.rows));
+        parts.push(tf("query.rows", &[("count", &summary.rows.to_string())]));
         if let Some(affected) = summary.affected_rows {
-            parts.push(format!("{affected} afectadas"));
+            parts.push(tf("query.affected", &[("count", &affected.to_string())]));
         }
         parts.push(format!("{} ms", summary.duration_ms));
         if summary.cancelled {
-            parts.push("Cancelada por el usuario".to_owned());
+            parts.push(t("query.status.cancelled_by_user").to_owned());
         }
         return format!("{scope}{}", parts.join(" · "));
     }
@@ -796,13 +798,17 @@ fn status_text(state: QueryState) -> String {
     }
 
     if state.error.get().is_some() {
-        format!("{scope}Error · {received} filas recibidas")
+        tf(
+            "query.status.error_received",
+            &[("scope", &scope), ("received", &received.to_string())],
+        )
     } else if received > 0 {
-        format!("{scope}{received} filas recibidas")
-    } else if !scope.is_empty() {
-        format!("{scope}Listo")
+        tf(
+            "query.status.received",
+            &[("scope", &scope), ("received", &received.to_string())],
+        )
     } else {
-        "Listo".to_owned()
+        format!("{scope}{}", t("grid.outcome.idle"))
     }
 }
 
@@ -1350,9 +1356,11 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
             .filter(|_| state.columns.with(Vec::is_empty))
             .and_then(|summary| summary.affected_rows);
         match affected {
-            Some(affected) => (affected, "afectadas"),
-            None if state.running.get() => (state.rows.with(Vec::len) as u64, "filas recibidas"),
-            None => (state.rows.with(Vec::len) as u64, "filas"),
+            Some(affected) => (affected, t("query.unit.affected")),
+            None if state.running.get() => {
+                (state.rows.with(Vec::len) as u64, t("query.unit.received"))
+            }
+            None => (state.rows.with(Vec::len) as u64, t("query.unit.rows")),
         }
     };
     let order = Memo::new(move |_| {
@@ -1580,9 +1588,9 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
     };
     let submit_ai = move || {
         let Some((connection, database, table)) = ai_target() else {
-            state.ai_error.set(Some(AiIssue::Failed(
-                "Abre una base de datos para pedir una reescritura.".to_owned(),
-            )));
+            state
+                .ai_error
+                .set(Some(AiIssue::Failed(t("query.ai.open_db").to_owned())));
             return;
         };
         state.request_ai(
@@ -1678,7 +1686,7 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                     size=workspace.query_width
                     limits=QUERY_LIMITS
                     storage_key="arka.layout.query-width"
-                    label="Redimensionar el panel de consulta"
+                    label="resize.query"
                 />
             </Show>
             <Show when=move || workspace.query_placement.get() == QueryPlacement::Top>
@@ -1687,7 +1695,7 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                     size=workspace.query_height
                     limits=QUERY_LIMITS
                     storage_key="arka.layout.query-height"
-                    label="Redimensionar el panel de consulta"
+                    label="resize.query"
                 />
             </Show>
             <header class="query-panel__header">
@@ -1697,13 +1705,13 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                         Some((database, connection)) => {
                             let title = format!("{connection} › {database}");
                             view! {
-                                <span class="arka-sr-only">{t("query.title")}": "</span>
+                                <span class="arka-sr-only">{move || t("query.title")}": "</span>
                                 <span class="query-panel__path arka-name" title=title>
                                     <span class="query-panel__conn">{connection}</span>
                                     <span class="query-panel__sep" aria-hidden="true">"›"</span>
                                     <span class="query-panel__base">{database}</span>
                                 </span>
-                                <code class="query-panel__code" title="Código de carta y dialecto del editor">
+                                <code class="query-panel__code" title=move || t("query.code_title")>
                                     {move || match chart_code.get() {
                                         Some(code) => format!("{code} · {}", dialect.get().key()),
                                         None => dialect.get().key().to_owned(),
@@ -1713,7 +1721,7 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                             .into_any()
                         }
                         None => view! {
-                            <span class="query-panel__path arka-name">{t("query.title")}</span>
+                            <span class="query-panel__path arka-name">{move || t("query.title")}</span>
                         }
                         .into_any(),
                     }}
@@ -1748,11 +1756,11 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                         aria-pressed=move || workspace.query_placement.get().is_center().to_string()
                         title=move || {
                             let label = if workspace.query_placement.get().is_center() {
-                                "Restaurar el acople"
+                                t("query.placement.restore")
                             } else {
                                 t(QueryPlacement::Center.label_key())
                             };
-                            format!("{label} ({})", shortcut("Mayús+M"))
+                            format!("{label} ({})", shortcut(t("query.key.shift_m")))
                         }
                         aria-label=move || t(QueryPlacement::Center.label_key())
                         aria-keyshortcuts="Control+Shift+M Meta+Shift+M"
@@ -1790,18 +1798,23 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                 </div>
                 </div>
 
-                <div class="query-panel__toolbar" role="toolbar" aria-label="Acciones de la consulta">
+                <div class="query-panel__toolbar" role="toolbar" aria-label=move || t("query.toolbar")>
                     <button
                         type="button"
                         class="button button--primary query-panel__run"
                         title=move || {
                             if can_run_selection() {
-                                format!("Ejecutar la selección ({})", shortcut("Intro"))
+                                tf(
+                                    "query.run_selection_title",
+                                    &[("keys", &shortcut(t("query.key.enter")))],
+                                )
                             } else {
-                                format!(
-                                    "Ejecutar ({}) · todo el script ({})",
-                                    shortcut("Intro"),
-                                    shortcut("Mayús+Intro"),
+                                tf(
+                                    "query.run_title",
+                                    &[
+                                        ("keys", &shortcut(t("query.key.enter"))),
+                                        ("all_keys", &shortcut(t("query.key.shift_enter"))),
+                                    ],
                                 )
                             }
                         }
@@ -1823,7 +1836,7 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                     <button
                         type="button"
                         class="button"
-                        title="Cancelar la consulta en curso (Esc)"
+                        title=move || t("query.cancel_title")
                         aria-keyshortcuts="Escape"
                         disabled=move || !state.running.get() || state.cancelling.get()
                         on:click=move |_| state.cancel()
@@ -1839,9 +1852,12 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                             title=move || {
                                 let rows = state.rows.with(Vec::len);
                                 if rows == 0 {
-                                    "Sin filas para exportar".to_owned()
+                                    t("query.export.no_rows").to_owned()
                                 } else {
-                                    format!("{} filas listas para exportar", format_count(rows as u64))
+                                    tf(
+                                        "query.export.ready",
+                                        &[("count", &format_count(rows as u64))],
+                                    )
                                 }
                             }
                             disabled=move || state.rows.with(Vec::is_empty)
@@ -1850,10 +1866,10 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                                 export_open.update(|open| *open = !*open);
                             }
                         >
-                            "Exportar"
+                            {move || t("erd.export")}
                         </button>
                         {move || export_open.get().then(move || view! {
-                            <div class="export-menu__list" role="menu" aria-label="Formato de exportación">
+                            <div class="export-menu__list" role="menu" aria-label=move || t("query.export.format")>
                                 {ExportFormat::ALL.into_iter().map(|format| view! {
                                     <button
                                         type="button"
@@ -1864,11 +1880,11 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                                             export_results(format);
                                         }
                                     >
-                                        {format.label()}
+                                        {move || format.label()}
                                     </button>
                                 }).collect_view()}
                                 <p class="export-menu__note" role="note">
-                                    "La exportación puede incluir datos sensibles."
+                                    {move || t("query.export.sensitive")}
                                 </p>
                             </div>
                         })}
@@ -1890,14 +1906,14 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                         class="button button--ghost query-panel__ai"
                         aria-expanded=move || state.ai_open.get().to_string()
                         aria-controls="query-ai"
-                        title="Reescribir la consulta con una instrucción (IA)"
+                        title=move || t("query.ai.title")
                         on:click=move |_| state.ai_open.update(|open| *open = !*open)
                     >
                         <span class="query-panel__ai-spark" aria-hidden="true">"✦"</span>
-                        "IA"
+                        {move || t("advisor.source.ai")}
                     </button>
-                    <label class="query-panel__language" title="Lenguaje del editor">
-                        <span class="arka-sr-only">"Lenguaje del editor"</span>
+                    <label class="query-panel__language" title=move || t("query.language")>
+                        <span class="arka-sr-only">{move || t("query.language")}</span>
                         <select
                             class="query-panel__select"
                             prop:value=move || editor_state.dialect.get().key()
@@ -1910,7 +1926,7 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                             {SqlDialect::all()
                                 .iter()
                                 .map(|dialect| view! {
-                                    <option value=dialect.key()>{dialect.label()}</option>
+                                    <option value=dialect.key()>{move || dialect.label()}</option>
                                 })
                                 .collect_view()}
                         </select>
@@ -2006,7 +2022,7 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                     size=workspace.editor_height
                     limits=EDITOR_LIMITS
                     storage_key="arka.layout.editor-height"
-                    label="Redimensionar el editor y los resultados"
+                    label="resize.editor"
                 />
                 <SqlEditor
                     state=editor_state
@@ -2028,19 +2044,19 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
             <section
                 id="query-ai"
                 class="query-ai"
-                aria-label="Asistente IA para reescribir la consulta"
+                aria-label=move || t("query.ai.aria")
                 style:display=move || if state.ai_open.get() { "" } else { "none" }
             >
                 <Show when=move || state.ai_open.get()>
                     <div class="query-ai__head">
                         <span class="query-ai__spark" aria-hidden="true">"✦"</span>
-                        <span class="query-ai__label">"IA"</span>
-                        <span class="query-ai__toggle-hint">"Reescribir con una instrucción"</span>
+                        <span class="query-ai__label">{move || t("advisor.source.ai")}</span>
+                        <span class="query-ai__toggle-hint">{move || t("query.ai.heading")}</span>
                         <button
                             type="button"
                             class="query-ai__close"
-                            aria-label="Cerrar la IA"
-                            title="Cerrar la IA"
+                            aria-label=move || t("query.ai.close")
+                            title=move || t("query.ai.close")
                             on:click=move |_| state.ai_open.set(false)
                         >
                             <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
@@ -2049,7 +2065,7 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                         </button>
                     </div>
                     <div id="query-ai-body" class="query-ai__body">
-                        <div class="query-ai__quick" role="group" aria-label="Acciones rápidas de IA">
+                        <div class="query-ai__quick" role="group" aria-label=move || t("query.ai.quick")>
                             <button
                                 type="button"
                                 class="query-ai__quick-item"
@@ -2057,9 +2073,9 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                                     state.ai_busy.get()
                                         || state.sql.with(|sql| sql.trim().is_empty())
                                 }
-                                on:click=move |_| run_quick_ai("Explica qué hace esta consulta y señala sus riesgos.")
+                                on:click=move |_| run_quick_ai(t("query.ai.prompt.explain"))
                             >
-                                "Explicar"
+                                {move || t("query.ai.explain")}
                             </button>
                             <button
                                 type="button"
@@ -2068,9 +2084,9 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                                     state.ai_busy.get()
                                         || state.sql.with(|sql| sql.trim().is_empty())
                                 }
-                                on:click=move |_| run_quick_ai("Optimiza esta consulta sin cambiar su resultado.")
+                                on:click=move |_| run_quick_ai(t("query.ai.prompt.optimize"))
                             >
-                                "Optimizar"
+                                {move || t("query.ai.optimize")}
                             </button>
                             <button
                                 type="button"
@@ -2079,9 +2095,9 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                                     state.ai_busy.get()
                                         || state.sql.with(|sql| sql.trim().is_empty())
                                 }
-                                on:click=move |_| run_quick_ai("Añade un filtro conservador a esta consulta.")
+                                on:click=move |_| run_quick_ai(t("query.ai.prompt.filter"))
                             >
-                                "Añadir filtro"
+                                {move || t("query.ai.filter")}
                             </button>
                             <button
                                 type="button"
@@ -2090,9 +2106,9 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                                     state.ai_busy.get()
                                         || state.sql.with(|sql| sql.trim().is_empty())
                                 }
-                                on:click=move |_| run_quick_ai("Formatea esta consulta sin cambiar su semántica.")
+                                on:click=move |_| run_quick_ai(t("query.ai.prompt.format"))
                             >
-                                "Formatear"
+                                {move || t("query.ai.format")}
                             </button>
                         </div>
 
@@ -2100,8 +2116,8 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                             <input
                                 class="field"
                                 type="text"
-                                aria-label="Instrucción para la IA"
-                                placeholder="p. ej. añade un filtro por fecha"
+                                aria-label=move || t("query.ai.instruction")
+                                placeholder=move || t("query.ai.placeholder")
                                 autocomplete="off"
                                 spellcheck="false"
                                 prop:value=move || state.ai_instruction.get()
@@ -2126,9 +2142,9 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                                 on:click=move |_| submit_ai()
                             >
                                 {move || if state.ai_busy.get() {
-                                    "Generando…"
+                                    t("query.ai.generating")
                                 } else {
-                                    "Generar"
+                                    t("query.ai.generate")
                                 }}
                             </button>
                         </div>
@@ -2138,26 +2154,26 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                                 && !state.selection.with(|selection| selection.trim().is_empty())
                         }>
                             <p class="query-ai__hint">
-                                "Se enviará el SQL completo y la selección como foco del cambio."
+                                {move || t("query.ai.send_hint")}
                             </p>
                         </Show>
 
                         <Show when=move || state.sql.with(|sql| sql.trim().is_empty())>
                             <p class="query-ai__hint">
-                                "Escribe una consulta antes de pedir una reescritura."
+                                {move || t("query.ai.need_sql")}
                             </p>
                         </Show>
 
                         <Show when=move || state.ai_busy.get()>
                             <div class="query-ai__busy" role="status">
                                 <span class="query-ai__spinner" aria-hidden="true"></span>
-                                <span>"Generando propuesta…"</span>
+                                <span>{move || t("query.ai.generating_proposal")}</span>
                                 <button
                                     type="button"
                                     class="button button--ghost"
                                     on:click=move |_| state.discard_ai()
                                 >
-                                    "Descartar"
+                                    {move || t("query.ai.discard")}
                                 </button>
                             </div>
                         </Show>
@@ -2167,7 +2183,7 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                                 <p class="query-ai__error" role="alert">
                                     {warn_icon()}
                                     <span>
-                                        "La IA no está configurada. "
+                                        {move || t("query.ai.not_configured")}
                                         <button
                                             type="button"
                                             class="link-button"
@@ -2175,7 +2191,7 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                                                 shell.dialog.set(Some(Tab::Assistant))
                                             }
                                         >
-                                            "Configuración › Asistente IA"
+                                            {move || t("query.ai.settings_link")}
                                         </button>
                                     </span>
                                 </p>
@@ -2204,10 +2220,10 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                             view! {
                                 <div class="query-ai__result">
                                     <div class="query-ai__result-head">
-                                        <strong>"Propuesta"</strong>
+                                        <strong>{move || t("query.ai.proposal")}</strong>
                                         {summary.estimated_tokens.map(|tokens| view! {
                                             <span class="query-ai__tokens">
-                                                {format!("~{tokens} tokens de prompt")}
+                                                {tf("query.ai.tokens", &[("tokens", &tokens.to_string())])}
                                             </span>
                                         })}
                                     </div>
@@ -2221,7 +2237,7 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                                     })}
 
                                     {(!summary.warnings.is_empty()).then(|| view! {
-                                        <ul class="query-ai__warnings" aria-label="Avisos de la propuesta">
+                                        <ul class="query-ai__warnings" aria-label=move || t("query.ai.warnings")>
                                             {summary.warnings.iter().map(|warning| view! {
                                                 <li>
                                                     <span aria-hidden="true">"•"</span>
@@ -2233,9 +2249,9 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
 
                                     <div class="query-ai__diff-wrap">
                                         <p class="query-ai__diff-title">
-                                            "Diff del SQL actual a la propuesta"
+                                            {move || t("query.ai.diff_aria")}
                                         </p>
-                                        <ol class="query-ai__diff" aria-label="Diferencias propuestas">
+                                        <ol class="query-ai__diff" aria-label=move || t("query.ai.diff_title")>
                                             {diff.into_iter().map(|line| {
                                                 let class = format!(
                                                     "query-ai__diff-line query-ai__diff-line--{}",
@@ -2258,7 +2274,7 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
 
                                     {(!changed).then(|| view! {
                                         <p class="query-ai__hint">
-                                            "La propuesta no cambia el SQL actual."
+                                            {move || t("query.ai.no_change")}
                                         </p>
                                     })}
 
@@ -2269,7 +2285,7 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                                             disabled=move || !ai_changed.get() || state.running.get()
                                             on:click=move |_| state.apply_ai(ApplyTarget::Editor)
                                         >
-                                            "Aplicar al editor"
+                                            {move || t("query.ai.apply")}
                                         </button>
                                         <button
                                             type="button"
@@ -2281,24 +2297,24 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                                             }
                                             on:click=move |_| state.apply_ai(ApplyTarget::Selection)
                                         >
-                                            "Reemplazar selección"
+                                            {move || t("query.ai.replace_selection")}
                                         </button>
                                         <button
                                             type="button"
                                             class="button"
                                             on:click=move |_| copy_ai(copy_sql.clone())
                                         >
-                                            "Copiar"
+                                            {move || t("common.copy")}
                                         </button>
                                         <button
                                             type="button"
                                             class="button button--ghost"
                                             on:click=move |_| state.discard_ai()
                                         >
-                                            "Descartar"
+                                            {move || t("query.ai.discard")}
                                         </button>
                                         <span class="query-ai__note">
-                                            "Aplicar solo cambia el editor; la ejecución pedirá la confirmación de siempre."
+                                            {move || t("query.ai.apply_hint")}
                                         </span>
                                     </div>
                                 </div>
@@ -2308,14 +2324,14 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                         <Show when=move || ai_can_undo.get()>
                             <p class="query-ai__undo" role="status">
                                 <span aria-hidden="true">"↶"</span>
-                                <span>"Cambios aplicados al editor."</span>
+                                <span>{move || t("query.ai.applied")}</span>
                                 <button
                                     type="button"
                                     class="button button--ghost"
                                     disabled=move || state.running.get()
                                     on:click=move |_| state.undo_ai()
                                 >
-                                    "Deshacer"
+                                    {move || t("common.undo")}
                                 </button>
                             </p>
                         </Show>
@@ -2345,10 +2361,12 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                         .statements
                         .iter()
                         .map(|statement| {
-                            let label = format!(
-                                "Sentencia {} · {}",
-                                statement.index.saturating_add(1),
-                                statement_kind_label(statement.kind),
+                            let label = tf(
+                                "query.confirm.statement",
+                                &[
+                                    ("number", &statement.index.saturating_add(1).to_string()),
+                                    ("kind", statement_kind_label(statement.kind)),
+                                ],
                             );
                             let range = format!("bytes {}–{}", statement.start, statement.end);
                             let sql = pending_sql
@@ -2380,7 +2398,7 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                                     {statement
                                         .destructive
                                         .then(|| view! {
-                                            <span class="query-warning__badge">"destructiva"</span>
+                                            <span class="query-warning__badge">{move || t("query.confirm.destructive_badge")}</span>
                                         })}
                                     <code class="query-warning__sql">{sql}</code>
                                 </li>
@@ -2397,14 +2415,15 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                             <p id="query-confirm-title" class="query-warning__title">
                                 {warn_icon()}
                                 {if destructive {
-                                    "Esta ejecución puede destruir datos. Revisa el SQL exacto."
+                                    t("query.confirm.destructive")
                                 } else {
-                                    "Esta ejecución requiere confirmación."
+                                    t("query.confirm.required")
                                 }}
                             </p>
                             <p class="query-warning__meta">
-                                {format!(
-                                    "{total} sentencia(s) · el token caduca en {expires} s",
+                                {tf(
+                                    "query.confirm.meta",
+                                    &[("total", &total.to_string()), ("expires", &expires.to_string())],
                                 )}
                             </p>
                             <ul class="query-warning__statements">{rows}</ul>
@@ -2460,9 +2479,9 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                 failure.map(|message| view! {
                 <div class="query-state query-state--error" role="alert">
                     <span class="query-state__icon">{state_icon("error")}</span>
-                    <p class="query-state__title">"La consulta falló"</p>
+                    <p class="query-state__title">{move || t("query.failed")}</p>
                     <p class="query-state__body">
-                        "Corrige el SQL o la conexión y vuelve a ejecutar. Las filas recibidas antes del error se conservan."
+                        {move || t("query.failed_body")}
                     </p>
                     <pre class="query-state__message">{message}</pre>
                 </div>
@@ -2473,11 +2492,11 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                 <Show when=move || state.summary.get().is_some_and(|summary| summary.cancelled)>
                     <div class="query-state query-state--cancelled" role="status">
                         <span class="query-state__icon">{state_icon("cancelled")}</span>
-                        <p class="query-state__title">"Consulta cancelada"</p>
+                        <p class="query-state__title">{move || t("query.cancelled")}</p>
                         <p class="query-state__body">
-                            {move || format!(
-                                "Se conservan las {} filas recibidas antes de cancelar. Vuelve a ejecutar para obtener el resultado completo.",
-                                format_count(state.rows.with(Vec::len) as u64),
+                            {move || tf(
+                                "query.cancelled_body",
+                                &[("count", &format_count(state.rows.with(Vec::len) as u64))],
                             )}
                         </p>
                     </div>
@@ -2488,16 +2507,16 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                 <Show when=has_run>
                 <div class="query-bar">
                 <Show when=move || !tabs.with(Vec::is_empty)>
-                    <div class="query-tabs" role="tablist" aria-label="Resultados por sentencia">
+                    <div class="query-tabs" role="tablist" aria-label=move || t("query.tabs")>
                         {move || tabs.get().into_iter().map(|tab| {
                             let index = tab.index;
                             let number = tab.number();
                             let meta = {
                                 let mut parts = Vec::new();
                                 if let Some(rows) = tab.rows {
-                                    parts.push(format!("{} filas", format_count(rows)));
+                                    parts.push(tf("query.rows", &[("count", &format_count(rows))]));
                                 } else if let Some(affected) = tab.affected {
-                                    parts.push(format!("{} afectadas", format_count(affected)));
+                                    parts.push(tf("query.affected", &[("count", &format_count(affected))]));
                                 } else {
                                     parts.push(statement_state_label(tab.state).to_owned());
                                 }
@@ -2513,13 +2532,19 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                                     role="tab"
                                     class=tone
                                     aria-selected=move || (shown_tab() == Some(index)).to_string()
-                                    title=format!("Sentencia {number}: {}", statement_state_label(tab.state))
+                                    title=tf(
+                                        "query.tab.title",
+                                        &[
+                                            ("number", &number.to_string()),
+                                            ("state", statement_state_label(tab.state)),
+                                        ],
+                                    )
                                     on:click=move |_| active_tab.set(Some(index))
                                 >
                                     <span class="query-tabs__icon" aria-hidden="true">
                                         {statement_state_symbol(tab.state)}
                                     </span>
-                                    <span class="query-tabs__name">{format!("Sentencia {number}")}</span>
+                                    <span class="query-tabs__name">{tf("query.tab.name", &[("number", &number.to_string())])}</span>
                                     <span class="query-tabs__meta">{meta}</span>
                                 </button>
                             }
@@ -2546,11 +2571,13 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                             let (start, end) = visible.get();
                             (total > 0 && !(start == 0 && end >= total)).then(|| view! {
                                 <span class="query-bar__range">
-                                    {format!(
-                                        "{}–{} de {}",
-                                        format_count(start.saturating_add(1) as u64),
-                                        format_count(end.min(total) as u64),
-                                        format_count(total as u64),
+                                    {tf(
+                                        "query.range",
+                                        &[
+                                            ("start", &format_count(start.saturating_add(1) as u64)),
+                                            ("end", &format_count(end.min(total) as u64)),
+                                            ("total", &format_count(total as u64)),
+                                        ],
                                     )}
                                 </span>
                             })
@@ -2562,10 +2589,10 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                                 (state.running.get() || state.timeline_open.get()).to_string()
                             }
                             disabled=move || state.running.get()
-                            title="Ver las fases de la ejecución"
+                            title=move || t("query.phases_title")
                             on:click=move |_| state.timeline_open.update(|open| *open = !*open)
                         >
-                            "fases"
+                            {move || t("query.phases")}
                         </button>
                     </div>
                     <p class="arka-sr-only" aria-live="polite">{move || status_text(state)}</p>
@@ -2581,23 +2608,35 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                         tab.map(|tab| {
                             let figure = tab
                                 .affected
-                                .map(|affected| format!("{} filas afectadas", format_count(affected)))
-                                .or_else(|| tab.rows.map(|rows| format!("{} filas", format_count(rows))))
-                                .unwrap_or_else(|| "Sin filas que mostrar".to_owned());
+                                .map(|affected| {
+                                    tf("query.rows_affected", &[("count", &format_count(affected))])
+                                })
+                                .or_else(|| {
+                                    tab.rows
+                                        .map(|rows| tf("query.rows", &[("count", &format_count(rows))]))
+                                })
+                                .unwrap_or_else(|| t("query.no_rows_to_show").to_owned());
                             let duration = tab
                                 .duration_ms
-                                .map(|ms| format!(" en {}", format_duration(ms)))
+                                .map(|ms| tf("query.duration_in", &[("duration", &format_duration(ms))]))
                                 .unwrap_or_default();
                             view! {
                                 <div class="query-state" role="tabpanel">
                                     <span class="query-state__icon">{statement_state_symbol(tab.state)}</span>
                                     <p class="query-state__title">
-                                        {format!("Sentencia {} · {}", tab.number(), statement_state_label(tab.state))}
+                                        {tf(
+                                            "query.tab.state_title",
+                                            &[
+                                                ("number", &tab.number().to_string()),
+                                                ("state", statement_state_label(tab.state)),
+                                            ],
+                                        )}
                                     </p>
                                     <p class="query-state__body">
                                         {format!("{figure}{duration}.")}
-                                        {grid_number.map(|number| format!(
-                                            " La tabla muestra la sentencia {number}, la última que devolvió filas."
+                                        {grid_number.map(|number| tf(
+                                            "query.grid_statement_note",
+                                            &[("number", &number.to_string())],
                                         ))}
                                     </p>
                                 </div>
@@ -2613,7 +2652,7 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                         node_ref=grid_ref
                         tabindex="0"
                         role="region"
-                        aria-label="Resultados de la consulta. Flechas para moverse por las celdas."
+                        aria-label=move || t("query.grid_aria")
                         on:scroll=move |_| measure_grid()
                         on:keydown=on_grid_key
                     >
@@ -2639,11 +2678,16 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                             <thead>
                                 <tr aria-rowindex="1">
                                     {move || state.columns.get().into_iter().enumerate().map(|(index, column)| {
-                                        let title = format!(
-                                            "{} · {}{} · clic para ordenar",
-                                            column.name,
-                                            column.data_type,
-                                            if column.nullable { " · nullable" } else { "" },
+                                        let title = tf(
+                                            "query.column_title",
+                                            &[
+                                                ("name", &column.name),
+                                                ("type", &column.data_type),
+                                                (
+                                                    "nullable",
+                                                    if column.nullable { " · nullable" } else { "" },
+                                                ),
+                                            ],
                                         );
                                         view! {
                                             <th
@@ -2674,7 +2718,7 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                                                 <span
                                                     class="query-grid__col-resize"
                                                     aria-hidden="true"
-                                                    title="Arrastra para cambiar el ancho · doble clic: automático"
+                                                    title=move || t("query.column_resize")
                                                     on:pointerdown=move |event: web_sys::PointerEvent| {
                                                         event.prevent_default();
                                                         event.stop_propagation();
@@ -2783,10 +2827,10 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                     <div class="query-state query-state--loading" role="status">
                         <span class="query-state__icon"></span>
                         <p class="query-state__title">
-                            {move || if state.cancelling.get() { "Cancelando…" } else { "Ejecutando…" }}
+                            {move || if state.cancelling.get() { t("query.cancelling") } else { t("query.running") }}
                         </p>
                         <p class="query-state__body">
-                            "Esperando la primera fila. Esc o Cancelar detienen la consulta sin perder lo recibido."
+                            {move || t("query.waiting_first_row")}
                         </p>
                     </div>
                 </Show>
@@ -2800,7 +2844,7 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                 }>
                     <div class="query-state query-state--empty">
                         <span class="query-state__icon">{state_icon("empty")}</span>
-                        <p class="query-state__title">"Sin resultados todavía"</p>
+                        <p class="query-state__title">{move || t("query.no_results_yet")}</p>
                         <p class="query-state__body">{move || t("query.empty")}</p>
                     </div>
                 </Show>
@@ -2822,13 +2866,11 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                                     .summary
                                     .get()
                                     .and_then(|summary| summary.affected_rows)
-                                    .map(|affected| format!(
-                                        "{} filas afectadas. Consulta los datos de la tabla para ver el cambio.",
-                                        format_count(affected),
+                                    .map(|affected| tf(
+                                        "query.affected_body",
+                                        &[("count", &format_count(affected))],
                                     ))
-                                    .unwrap_or_else(|| {
-                                        "La sentencia no devuelve filas. Escribe un SELECT para ver datos.".to_owned()
-                                    })
+                                    .unwrap_or_else(|| t("query.no_rows_body").to_owned())
                             }}
                         </p>
                     </div>

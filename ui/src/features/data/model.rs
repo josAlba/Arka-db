@@ -10,6 +10,8 @@ use arka_db_contract::connection::EnvironmentDto;
 use arka_db_contract::data::{ColumnChangeDto, RowChangeDto};
 use arka_db_contract::query::{CellValueDto, ColumnMetaDto};
 
+use crate::i18n::{t, tf};
+
 /// Filas por página del grid de datos. El dominio acota como máximo a 1000.
 pub const PAGE_SIZE: u32 = 100;
 
@@ -67,37 +69,46 @@ pub fn previous_page_offset(offset: u32) -> Option<u32> {
 /// Resumen legible del rango visible y, si se conoce, del total.
 pub fn page_summary(offset: u32, rows: usize, total: Option<u64>) -> String {
     if rows == 0 {
-        return "Sin filas".to_owned();
+        return t("data.page.no_rows").to_owned();
     }
     let start = u64::from(offset) + 1;
     let end = u64::from(offset) + rows as u64;
     match total {
-        Some(total) if total > 0 => format!(
-            "Filas {}–{} de {}",
-            format_count(start),
-            format_count(end),
-            format_count(total)
+        Some(total) if total > 0 => tf(
+            "data.page.range_total",
+            &[
+                ("start", &format_count(start)),
+                ("end", &format_count(end)),
+                ("total", &format_count(total)),
+            ],
         ),
-        _ => format!("Filas {}–{}", format_count(start), format_count(end)),
+        _ => tf(
+            "data.page.range",
+            &[("start", &format_count(start)), ("end", &format_count(end))],
+        ),
     }
 }
 
 /// Texto del resultado de `data.apply`, con singular y plural correctos.
 pub fn result_label(affected: u64) -> String {
     if affected == 1 {
-        "1 fila afectada".to_owned()
+        t("data.result.one").to_owned()
     } else {
-        format!("{} filas afectadas", format_count(affected))
+        tf("data.result.many", &[("count", &format_count(affected))])
     }
 }
 
-/// Miles con punto, como se escribe en español.
+/// Miles con punto en español y con coma en inglés.
 pub fn format_count(value: u64) -> String {
+    let separator = match crate::i18n::language() {
+        crate::i18n::Language::Es => '.',
+        crate::i18n::Language::En => ',',
+    };
     let digits = value.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (index, character) in digits.chars().enumerate() {
         if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push('.');
+            out.push(separator);
         }
         out.push(character);
     }
@@ -127,15 +138,15 @@ impl CellKind {
     /// Pista breve del tipo de entrada para el editor en línea.
     pub fn hint(self) -> &'static str {
         match self {
-            Self::Text => "Texto",
-            Self::Integer => "Número entero",
-            Self::Decimal => "Número decimal",
-            Self::Boolean => "Booleano",
+            Self::Text => t("data.kind.text"),
+            Self::Integer => t("data.kind.integer"),
+            Self::Decimal => t("data.kind.decimal"),
+            Self::Boolean => t("data.kind.boolean"),
             Self::Json => "JSON",
-            Self::Date => "Fecha AAAA-MM-DD",
-            Self::Time => "Hora HH:MM:SS",
-            Self::Timestamp => "Fecha y hora ISO 8601",
-            Self::Bytes => "Hexadecimal",
+            Self::Date => t("data.kind.date"),
+            Self::Time => t("data.kind.time"),
+            Self::Timestamp => t("data.kind.timestamp"),
+            Self::Bytes => t("data.kind.bytes"),
         }
     }
 }
@@ -203,41 +214,42 @@ pub fn parse_cell_input(kind: CellKind, text: &str) -> Result<CellValueDto, &'st
         CellKind::Integer => trimmed
             .parse::<i64>()
             .map(CellValueDto::Int)
-            .map_err(|_| "Escribe un número entero válido"),
+            .map_err(|_| t("data.invalid.integer")),
         CellKind::Decimal => {
             if trimmed.is_empty() {
-                return Err("El número no puede estar vacío");
+                return Err(t("data.invalid.number_empty"));
             }
             match trimmed.parse::<f64>() {
                 Ok(number) if number.is_finite() => Ok(CellValueDto::Decimal(trimmed.to_owned())),
-                _ => Err("Escribe un número decimal válido"),
+                _ => Err(t("data.invalid.decimal")),
             }
         }
         CellKind::Boolean => match trimmed.to_ascii_lowercase().as_str() {
-            "true" | "t" | "1" | "si" | "sí" | "yes" | "y" => Ok(CellValueDto::Bool(true)),
+            // i18n-ignore: se aceptan ambos idiomas al teclear un booleano.
+            "true" | "t" | "1" | "si" | "sí" | "yes" | "y" => Ok(CellValueDto::Bool(true)), // i18n-ignore
             "false" | "f" | "0" | "no" | "n" => Ok(CellValueDto::Bool(false)),
-            _ => Err("Escribe true o false"),
+            _ => Err(t("data.invalid.boolean")),
         },
         CellKind::Json => {
             if trimmed.is_empty() {
-                return Err("El JSON no puede estar vacío");
+                return Err(t("data.invalid.json_empty"));
             }
             serde_json::from_str::<serde_json::Value>(trimmed)
                 .map(|_| CellValueDto::Json(trimmed.to_owned()))
-                .map_err(|_| "El JSON no es válido")
+                .map_err(|_| t("data.invalid.json"))
         }
         CellKind::Date => non_empty(trimmed)
             .map(|value| CellValueDto::Date(value.to_owned()))
-            .ok_or("La fecha no puede estar vacía"),
+            .ok_or(t("data.invalid.date_empty")),
         CellKind::Time => non_empty(trimmed)
             .map(|value| CellValueDto::Time(value.to_owned()))
-            .ok_or("La hora no puede estar vacía"),
+            .ok_or(t("data.invalid.time_empty")),
         CellKind::Timestamp => non_empty(trimmed)
             .map(|value| CellValueDto::Timestamp(value.to_owned()))
-            .ok_or("La fecha y hora no pueden estar vacías"),
+            .ok_or(t("data.invalid.timestamp_empty")),
         CellKind::Bytes => non_empty(trimmed)
             .map(|value| CellValueDto::Bytes(value.to_owned()))
-            .ok_or("El valor binario no puede estar vacío"),
+            .ok_or(t("data.invalid.bytes_empty")),
     }
 }
 
@@ -314,12 +326,8 @@ impl Editability {
     pub fn explanation(self) -> Option<&'static str> {
         match self {
             Self::Writable => None,
-            Self::ReadOnly => Some(
-                "La conexión está en solo lectura. Desbloquea la sesión desde el editor SQL para editar datos.",
-            ),
-            Self::NoPrimaryKey => Some(
-                "Esta tabla no tiene clave primaria: solo se puede consultar. La edición y el borrado necesitan una PK.",
-            ),
+            Self::ReadOnly => Some(t("data.editability.read_only")),
+            Self::NoPrimaryKey => Some(t("data.editability.no_pk")),
         }
     }
 }
@@ -364,41 +372,31 @@ impl DataIssue {
     pub fn title(&self) -> &'static str {
         let code = self.code.as_str();
         if code.starts_with("data.invalid") {
-            return "Valor no válido";
+            return t("data.issue.invalid");
         }
         match code {
-            "data.read-only" => "Solo lectura",
-            "data.confirmation-required" => "Confirmación requerida",
-            "data.no-primary-key" | "data.primary-key-required" => "Clave primaria requerida",
-            "data.no-changes" => "Sin cambios",
-            "data.duplicate-column" => "Columna duplicada",
-            "data.execution-failed" => "El motor rechazó la operación",
-            "data.conflict" => "Conflicto de edición",
-            "ipc.not-tauri" => "Sin motor Tauri",
-            _ => "No se pudo completar la operación",
+            "data.read-only" => t("sidebar.read_only"),
+            "data.confirmation-required" => t("data.issue.confirmation"),
+            "data.no-primary-key" | "data.primary-key-required" => t("data.issue.pk_required"),
+            "data.no-changes" => t("migration.no_changes"),
+            "data.duplicate-column" => t("data.issue.duplicate_column"),
+            "data.execution-failed" => t("data.issue.execution_failed"),
+            "data.conflict" => t("data.issue.conflict"),
+            "ipc.not-tauri" => t("data.issue.not_tauri"),
+            _ => t("data.issue.unknown"),
         }
     }
 
     /// Explicación accionable; añade el mensaje del motor cuando aporta detalle.
     pub fn explanation(&self) -> String {
         let hint = match self.code.as_str() {
-            "data.read-only" => Some(
-                "La conexión está en solo lectura. Desbloquea la sesión desde el editor SQL y vuelve a intentarlo.",
-            ),
-            "data.confirmation-required" => {
-                Some("Escribe el nombre exacto de la conexión para confirmar el cambio en producción.")
-            }
-            "data.no-primary-key" | "data.primary-key-required" => {
-                Some("La tabla necesita una clave primaria para construir un WHERE seguro.")
-            }
-            "data.no-changes" => Some("El borrador no contiene filas modificadas."),
-            "data.conflict" => Some(
-                "Otra persona cambió o borró la fila desde que se cargó; no se ha sobrescrito nada. Recarga y revisa el valor actual.",
-            ),
-            "data.execution-failed" => Some(
-                "Puede ser un conflicto de concurrencia: la fila cambió desde que se cargó. Recarga y revisa el valor actual.",
-            ),
-            "ipc.not-tauri" => Some("Abre la app Tauri para ejecutar cambios en la base de datos."),
+            "data.read-only" => Some(t("data.hint.read_only")),
+            "data.confirmation-required" => Some(t("data.hint.confirmation")),
+            "data.no-primary-key" | "data.primary-key-required" => Some(t("data.hint.pk")),
+            "data.no-changes" => Some(t("data.hint.no_changes")),
+            "data.conflict" => Some(t("data.hint.conflict")),
+            "data.execution-failed" => Some(t("data.hint.execution_failed")),
+            "ipc.not-tauri" => Some(t("data.hint.not_tauri")),
             _ => None,
         };
         let message = self.message.trim();
@@ -406,7 +404,7 @@ impl DataIssue {
             (Some(hint), true) => hint.to_owned(),
             (Some(hint), false) => format!("{hint} {message}"),
             (None, false) => message.to_owned(),
-            (None, true) => "Revisa la conexión e inténtalo de nuevo.".to_owned(),
+            (None, true) => t("data.hint.generic").to_owned(),
         }
     }
 }
@@ -424,11 +422,11 @@ pub enum DraftError {
 impl DraftError {
     pub fn message(self) -> &'static str {
         match self {
-            Self::UnknownColumn => "La columna ya no existe en esta página",
-            Self::UnknownRow => "La fila ya no existe en esta página",
-            Self::NoPrimaryKey => "La tabla no tiene clave primaria",
-            Self::NullPrimaryKey => "La clave primaria tiene un valor NULL y no se puede usar",
-            Self::PrimaryKeyColumn => "La clave primaria no se edita desde el grid",
+            Self::UnknownColumn => t("data.draft.unknown_column"),
+            Self::UnknownRow => t("data.draft.unknown_row"),
+            Self::NoPrimaryKey => t("data.draft.no_pk"),
+            Self::NullPrimaryKey => t("data.draft.null_pk"),
+            Self::PrimaryKeyColumn => t("data.draft.pk_column"),
         }
     }
 }
@@ -674,25 +672,30 @@ impl DraftSummary {
 
     pub fn label(self) -> String {
         if self.is_empty() {
-            return "Sin cambios pendientes".to_owned();
+            return t("data.draft.none").to_owned();
         }
         let mut parts = Vec::new();
         if self.updates > 0 {
-            parts.push(plural(self.updates, "actualización", "actualizaciones"));
+            parts.push(plural(
+                self.updates,
+                "data.draft.update_one",
+                "data.draft.update_many",
+            ));
         }
         if self.deletes > 0 {
-            parts.push(plural(self.deletes, "borrado", "borrados"));
+            parts.push(plural(
+                self.deletes,
+                "data.draft.delete_one",
+                "data.draft.delete_many",
+            ));
         }
         parts.join(" · ")
     }
 }
 
-fn plural(count: usize, singular: &str, plural: &str) -> String {
-    if count == 1 {
-        format!("{count} {singular}")
-    } else {
-        format!("{count} {plural}")
-    }
+fn plural(count: usize, singular: &'static str, plural: &'static str) -> String {
+    let key = if count == 1 { singular } else { plural };
+    tf(key, &[("count", &count.to_string())])
 }
 
 #[cfg(test)]

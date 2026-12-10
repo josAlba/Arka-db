@@ -322,7 +322,7 @@ fn EditorForm() -> impl IntoView {
                 </label>
                 <p id="editor-font-help" class="form-hint">{move || t("settings.editor.font_size_hint")}</p>
                 {move || font_error().map(|key| view! {
-                    <p class="form-error" role="alert">{t(key)}</p>
+                    <p class="form-error" role="alert">{move || t(key)}</p>
                 })}
 
                 <label class="form-field">
@@ -346,7 +346,7 @@ fn EditorForm() -> impl IntoView {
                 </label>
                 <p id="editor-rows-help" class="form-hint">{move || t("settings.editor.row_limit_hint")}</p>
                 {move || rows_error().map(|key| view! {
-                    <p class="form-error" role="alert">{t(key)}</p>
+                    <p class="form-error" role="alert">{move || t(key)}</p>
                 })}
 
                 <label class="form-field">
@@ -369,7 +369,7 @@ fn EditorForm() -> impl IntoView {
                 </label>
                 <p id="editor-timeout-help" class="form-hint">{timeout_note}</p>
                 {move || timeout_error().map(|key| view! {
-                    <p class="form-error" role="alert">{t(key)}</p>
+                    <p class="form-error" role="alert">{move || t(key)}</p>
                 })}
             </section>
 

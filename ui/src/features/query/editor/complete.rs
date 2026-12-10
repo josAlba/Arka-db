@@ -11,6 +11,7 @@ use arka_db_contract::catalog::{DatabaseDto, TableDto, TableKindDto};
 
 use super::dialect::SqlDialect;
 use crate::features::query::model::{utf16_len, utf16_to_byte};
+use crate::i18n::{t, tf};
 
 /// Número máximo de sugerencias que se pintan a la vez.
 pub const MAX_SUGGESTIONS: usize = 50;
@@ -29,12 +30,12 @@ pub enum SuggestionKind {
 impl SuggestionKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Table => "Tabla",
-            Self::View => "Vista",
-            Self::Column => "Columna",
-            Self::Keyword => "Palabra clave",
-            Self::Function => "Función",
-            Self::Type => "Tipo",
+            Self::Table => t("editor.kind.table"),
+            Self::View => t("editor.kind.view"),
+            Self::Column => t("editor.kind.column"),
+            Self::Keyword => t("editor.kind.keyword"),
+            Self::Function => t("editor.kind.function"),
+            Self::Type => t("editor.kind.type"),
         }
     }
 
@@ -277,15 +278,21 @@ fn push_tables(
                 table.name.clone()
             };
             let (kind, kind_label) = match table.kind {
-                TableKindDto::Table => (SuggestionKind::Table, "Tabla"),
-                TableKindDto::View => (SuggestionKind::View, "Vista"),
+                TableKindDto::Table => (SuggestionKind::Table, t("editor.kind.table")),
+                TableKindDto::View => (SuggestionKind::View, t("editor.kind.view")),
             };
             candidates.push(Candidate {
                 suggestion: Suggestion {
                     label: label.clone(),
                     kind,
                     insert: label,
-                    detail: format!("{kind_label} · {} columnas", table.columns.len()),
+                    detail: tf(
+                        "editor.table_detail",
+                        &[
+                            ("kind", kind_label),
+                            ("columns", &table.columns.len().to_string()),
+                        ],
+                    ),
                 },
                 search: table.name.clone(),
                 rank,

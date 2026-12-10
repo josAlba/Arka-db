@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use crate::detached::{self, DetachedFailure, DetachedRoute, DetachedScreen};
 use crate::features::map::MapScreen;
 use crate::features::query::QuerySessions;
-use crate::i18n::t;
+use crate::i18n::{t, tf};
 use crate::ipc;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -29,21 +29,26 @@ impl EngineState {
 
     fn label(&self) -> &'static str {
         match self {
-            Self::Checking => "Comprobando",
-            Self::Ready(_) => "Motor conectado",
-            Self::Browser => "Navegador",
-            Self::Error(_) => "Sin motor",
+            Self::Checking => t("app.engine.checking"),
+            Self::Ready(_) => t("app.engine.ready"),
+            Self::Browser => t("app.engine.browser"),
+            Self::Error(_) => t("app.engine.error"),
         }
     }
 
     fn text(&self) -> String {
         match self {
-            Self::Checking => "Conectando con el motor…".to_owned(),
-            Self::Ready(ping) => {
-                format!("{} {} · contrato {}", ping.app, ping.version, ping.contract)
-            }
-            Self::Browser => "Vista de navegador · sin motor Tauri".to_owned(),
-            Self::Error(message) => format!("Motor sin respuesta · {message}"),
+            Self::Checking => t("app.engine.connecting").to_owned(),
+            Self::Ready(ping) => tf(
+                "app.engine.ready_text",
+                &[
+                    ("app", &ping.app),
+                    ("version", &ping.version),
+                    ("contract", &ping.contract),
+                ],
+            ),
+            Self::Browser => t("app.engine.browser_text").to_owned(),
+            Self::Error(message) => tf("app.engine.error_text", &[("message", message)]),
         }
     }
 }
@@ -85,7 +90,7 @@ fn MainApp() -> impl IntoView {
             <MapScreen />
 
             <footer class="app-footer">
-                <span class="app-footer__build">{concat!(env!("CARGO_PKG_VERSION"), " · En desarrollo")}</span>
+                <span class="app-footer__build">{move || tf("app.build", &[("version", env!("CARGO_PKG_VERSION"))])}</span>
                 <span class=move || format!("engine-pill engine-pill--{}", engine.get().class())>
                     <span class="engine-pill__dot" aria-hidden="true"></span>
                     {move || engine.get().label()}
