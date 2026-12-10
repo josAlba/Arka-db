@@ -656,7 +656,7 @@ pub fn Onboarding() -> impl IntoView {
                         aria-label=move || t("onboarding.close")
                         disabled=move || saving.get()
                         on:click=move |_| finish.run(false)>
-                        "✕"
+                        {crate::features::wizard::dialog::close_icon()}
                     </button>
                     <ol class="onboarding-steps" aria-label=move || t("onboarding.steps_aria")>
                         {Step::ALL.into_iter().map(|item| {
@@ -668,7 +668,7 @@ pub fn Onboarding() -> impl IntoView {
                                     class:is-done=is_done
                                     aria-current=move || (step.get() == item).then_some("step")
                                 >
-                                    <span class="onboarding-steps__index">{item.index() + 1}</span>
+                                    <span class="onboarding-steps__index">{format!("{:02}", item.index() + 1)}</span>
                                     <span>{t(item.title_key())}</span>
                                 </li>
                             }

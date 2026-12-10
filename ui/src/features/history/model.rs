@@ -115,7 +115,7 @@ pub fn risk_symbol(risk: AuditRiskDto) -> &'static str {
     match risk {
         AuditRiskDto::Read => "○",
         AuditRiskDto::Write => "✎",
-        AuditRiskDto::Destructive => "⚠",
+        AuditRiskDto::Destructive => "▲",
     }
 }
 
@@ -615,7 +615,8 @@ mod tests {
         assert_eq!(filter_audit(&entries, "query.execute error")[0].id, "2");
         assert_eq!(filter_audit(&entries, "destructivo").len(), 1);
 
-        assert_eq!(risk_symbol(AuditRiskDto::Destructive), "⚠");
+        // Rediseño: glifo de texto, no emoji (⚠ se pintaba como emoji en algunos sistemas).
+        assert_eq!(risk_symbol(AuditRiskDto::Destructive), "▲");
         assert_eq!(risk_label(AuditRiskDto::Write), "Escritura");
         assert_eq!(outcome_label(AuditOutcomeDto::Cancelled), "Cancelada");
         assert_eq!(outcome_class(AuditOutcomeDto::Success), "history-state--ok");

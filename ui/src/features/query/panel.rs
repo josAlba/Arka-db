@@ -14,18 +14,28 @@ use arka_db_contract::query::{
 };
 use arka_db_contract::{ErrorDto, StreamEvent};
 use leptos::prelude::*;
+use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
 use super::ai::{apply_rewrite, diff_lines, summarize, AiIssue, AppliedChange, ApplyTarget};
 use super::editor::{EditorState, SqlDialect, SqlEditor};
 use super::export::{download, export_rows, results_filename, ExportFormat};
+use super::grid::{
+    aria_sort, drag_column_width, fit_column_width, grid_statement, run_outcome, is_numeric_type, move_cell, next_sort, result_tabs, sort_order,
+    statement_failure, GridSort, SortDir,
+};
 use super::model::{
     cell_class, cell_text, confirmation_for, consolidate_statements, execution_sql,
     fail_current_statement, settle_cancelled_statements, statement_kind_label, statement_marks,
+    statement_state_label, statement_state_symbol,
     statement_status, unlock_confirmation, upsert_statement, visible_range, RowBuffer,
     StatementMark, OVERSCAN_ROWS, ROW_HEIGHT,
 };
-use super::timeline::{apply_phase, fail_running, finalize, PhaseView, QueryTimeline};
+use super::timeline::{
+    apply_phase, fail_running, finalize, format_duration, PhaseView, QueryTimeline,
+};
+use crate::features::data::model::format_count;
+use crate::features::map::plate::{database_code, server_code};
 use crate::features::map::{QueryPlacement, Workspace};
 use crate::features::resize::{Edge, PanelLimits, PanelResizer};
 use crate::features::settings::{Shell, Tab};
@@ -52,7 +62,7 @@ struct QueryState {
     selection: RwSignal<String>,
     has_selection: RwSignal<bool>,
     selection_start: RwSignal<usize>,
-    /// Ámbito de la última ejecución: `Selección` o `Consulta completa`.
+    /// Ámbito de la última ejecución: `Selección` o `Script entero`.
     scope: RwSignal<Option<&'static str>>,
     running: RwSignal<bool>,
     cancelling: RwSignal<bool>,
@@ -337,7 +347,7 @@ impl QueryState {
         let scope = self
             .pending_scope
             .get_untracked()
-            .unwrap_or("Consulta completa");
+            .unwrap_or("Script entero");
         let offset = self.pending_offset_utf16.get_untracked();
 
         self.reset_results();
@@ -656,6 +666,19 @@ impl QueryState {
     }
 }
 
+/// Maximiza la consulta en el centro o la devuelve a su acople (Ctrl/⌘+Mayús+M).
+fn toggle_maximize(workspace: Workspace, focus: bool) {
+    let (next, docked) = workspace
+        .query_placement
+        .get_untracked()
+        .maximize_toggle(workspace.query_docked.get_untracked());
+    workspace.query_docked.set(docked);
+    workspace.query_placement.set(next);
+    if focus {
+        focus_editor();
+    }
+}
+
 fn start_query(workspace: Workspace, state: QueryState, all: bool) {
     let Some(db) = workspace.open.get_untracked() else {
         return;
@@ -730,16 +753,6 @@ fn status_text(state: QueryState) -> String {
     }
 }
 
-/// Ancho estable de una columna del grid, en píxeles (F-07.4).
-///
-/// Con `table-layout: fixed` el ancho no depende de las filas montadas: si dependiera del
-/// contenido, la tabla saltaría en cada scroll al entrar filas más largas.
-fn column_width(column: &ColumnMetaDto) -> usize {
-    let name = column.name.chars().count();
-    let data_type = column.data_type.chars().count().min(18);
-    (name.max(data_type) * 8 + 48).clamp(96, 280)
-}
-
 /// Fila hueco del grid virtualizado: reserva la altura de las filas que no se montan.
 ///
 /// Se usa una fila por encima y otra por debajo del rango visible; así la barra de scroll
@@ -772,6 +785,95 @@ fn placement_icon(placement: QueryPlacement) -> AnyView {
             <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
                 <rect x="3" y="4" width="18" height="16" rx="2" />
                 <path d="M3 10h18" />
+            </svg>
+        }
+        .into_any(),
+        QueryPlacement::Center => view! {
+            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                <path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" />
+            </svg>
+        }
+        .into_any(),
+    }
+}
+
+/// Icono de «Restaurar» desde el centro: las esquinas apuntan hacia dentro.
+fn restore_icon() -> AnyView {
+    view! {
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+            <path d="M9 4v5H4M15 4v5h5M20 15h-5v5M4 15h5v5" />
+        </svg>
+    }
+    .into_any()
+}
+
+/// Atajos visibles en los tooltips; ⌘ en macOS, Ctrl en el resto.
+fn shortcut(keys: &str) -> String {
+    let mac = web_sys::window()
+        .and_then(|window| window.navigator().platform().ok())
+        .is_some_and(|platform| platform.to_ascii_lowercase().contains("mac"));
+    let modifier = if mac { "⌘" } else { "Ctrl" };
+    format!("{modifier}+{keys}")
+}
+
+/// Pone el foco en el editor tras cambiar de modo, cuando el layout ya se ha pintado.
+fn focus_editor() {
+    request_animation_frame(|| {
+        if let Some(element) = document()
+            .query_selector(".query-panel .sql-editor__input")
+            .ok()
+            .flatten()
+        {
+            if let Ok(element) = element.dyn_into::<web_sys::HtmlElement>() {
+                let _ = element.focus();
+            }
+        }
+    });
+}
+
+/// Límites del reparto editor/resultados: el editor nunca baja de cuatro líneas y siempre
+/// deja sitio al grid.
+const EDITOR_LIMITS: PanelLimits = PanelLimits {
+    min_width: 0.0,
+    max_width: 0.0,
+    min_height: 110.0,
+    max_height: 640.0,
+    default_width: 0.0,
+    default_height: 220.0,
+    width_fraction: 0.0,
+    height_fraction: 0.55,
+};
+
+/// Icono de aviso de trazo (sustituye al «⚠» que algunos sistemas pintan como emoji).
+fn warn_icon() -> AnyView {
+    view! {
+        <svg class="query-icon" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+            <path d="M12 4 3 20h18L12 4z" />
+            <path d="M12 10v4M12 17v.01" />
+        </svg>
+    }
+    .into_any()
+}
+
+/// Icono de los estados del resultado: vacío, error y cancelado.
+fn state_icon(kind: &'static str) -> AnyView {
+    match kind {
+        "error" => view! {
+            <svg class="query-icon" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+                <path d="M7 7l10 10M17 7 7 17" />
+            </svg>
+        }
+        .into_any(),
+        "cancelled" => view! {
+            <svg class="query-icon" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+                <circle cx="12" cy="12" r="7" />
+                <path d="M7 17 17 7" />
+            </svg>
+        }
+        .into_any(),
+        _ => view! {
+            <svg class="query-icon" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+                <path d="M5 7h14M5 12h14M5 17h9" />
             </svg>
         }
         .into_any(),
@@ -920,6 +1022,23 @@ pub fn QueryPanel() -> impl IntoView {
     let resized = window_event_listener(leptos::ev::resize, move |_| measure_grid());
     on_cleanup(move || resized.remove());
 
+    // Cambiar de modo, arrastrar un separador o abrir IA/fases cambia el alto del grid sin
+    // redimensionar la ventana: se vuelve a medir tras el layout para montar las filas nuevas.
+    Effect::new(move |_| {
+        let _ = (
+            workspace.query_placement.get(),
+            workspace.query_width.get(),
+            workspace.query_height.get(),
+            workspace.editor_height.get(),
+            workspace.sidebar_width.get(),
+            workspace.sidebar_open.get(),
+            state.ai_open.get(),
+            state.timeline_open.get(),
+            state.running.get(),
+        );
+        request_animation_frame(measure_grid);
+    });
+
     // Al empezar una ejecución nueva el grid vuelve arriba; durante el streaming no se toca,
     // así los lotes que llegan no mueven el scroll ni la selección.
     Effect::new(move |_| {
@@ -943,6 +1062,158 @@ pub fn QueryPanel() -> impl IntoView {
             OVERSCAN_ROWS,
         )
     });
+
+    // Anchos de columna ajustados al contenido (F-07.4): se miden con las primeras filas y se
+    // pueden arrastrar desde el borde de la cabecera; doble clic vuelve al ancho automático.
+    const SAMPLE_ROWS: usize = 60;
+    let col_overrides = RwSignal::new(Vec::<Option<f64>>::new());
+    Effect::new(move |_| {
+        let count = state.columns.with(Vec::len);
+        col_overrides.set(vec![None; count]);
+    });
+    let sampled = Memo::new(move |_| state.rows.with(|rows| rows.len().min(SAMPLE_ROWS)));
+    let auto_widths = Memo::new(move |_| {
+        let sample = sampled.get();
+        state.columns.with(|columns| {
+            state.rows.with_untracked(|rows| {
+                columns
+                    .iter()
+                    .enumerate()
+                    .map(|(index, column)| {
+                        let texts: Vec<String> = rows
+                            .iter()
+                            .take(sample)
+                            .filter_map(|row| row.get(index))
+                            .map(cell_text)
+                            .collect();
+                        fit_column_width(&column.name, texts.iter().map(String::as_str))
+                    })
+                    .collect::<Vec<f64>>()
+            })
+        })
+    });
+    let col_widths = Memo::new(move |_| {
+        auto_widths.with(|auto| {
+            col_overrides.with(|overrides| {
+                auto.iter()
+                    .enumerate()
+                    .map(|(index, width)| overrides.get(index).copied().flatten().unwrap_or(*width))
+                    .collect::<Vec<f64>>()
+            })
+        })
+    });
+    let col_drag = StoredValue::new(None::<(usize, f64, f64)>);
+
+    // Orden local y celda activa del grid (F-07.4): solo vista, nunca reescriben el SQL.
+    // Una ejecución nueva empieza sin orden ni selección heredados.
+    let grid_sort = RwSignal::new(None::<GridSort>);
+    let active_cell = RwSignal::new(None::<(usize, usize)>);
+    // Pestañas por sentencia (F-07.8): la elegida enseña sus cifras; la del grid, sus filas.
+    let active_tab = RwSignal::new(None::<u32>);
+    let tabs = Memo::new(move |_| state.statements.with(|statements| result_tabs(statements)));
+    let shown_tab = move || active_tab.get().or_else(|| tabs.with(|tabs| grid_statement(tabs)));
+    let grid_tab_selected = move || {
+        tabs.with(|tabs| tabs.is_empty() || active_tab.get().is_none_or(|tab| Some(tab) == grid_statement(tabs)))
+    };
+    Effect::new(move |_| {
+        let _ = state.columns.with(Vec::len);
+        grid_sort.set(None);
+        active_cell.set(None);
+    });
+    Effect::new(move |_| {
+        let _ = state.run_sql.with(Option::is_some);
+        active_tab.set(None);
+    });
+    // Al terminar, las fases se pliegan: la barra de resultados resume y «fases» las reabre.
+    Effect::new(move |was_running: Option<bool>| {
+        let running = state.running.get();
+        if was_running == Some(true) && !running {
+            state.timeline_open.set(false);
+        }
+        running
+    });
+    let outcome = move || {
+        state.statements.with(|statements| {
+            run_outcome(
+                state.running.get(),
+                state.summary.with(Option::is_some),
+                state.summary.with(|summary| summary.as_ref().is_some_and(|summary| summary.cancelled)),
+                state.error.with(Option::is_some),
+                statements,
+            )
+        })
+    };
+    let has_run = move || {
+        state.running.get()
+            || state.summary.with(Option::is_some)
+            || state.error.with(Option::is_some)
+            || !state.rows.with(Vec::is_empty)
+    };
+    // Cifra principal: filas del grid o, sin columnas, filas afectadas.
+    let shown_count = move || {
+        let affected = state
+            .summary
+            .get()
+            .filter(|_| state.columns.with(Vec::is_empty))
+            .and_then(|summary| summary.affected_rows);
+        match affected {
+            Some(affected) => (affected, "afectadas"),
+            None if state.running.get() => (state.rows.with(Vec::len) as u64, "filas recibidas"),
+            None => (state.rows.with(Vec::len) as u64, "filas"),
+        }
+    };
+    let order = Memo::new(move |_| {
+        let sort = grid_sort.get();
+        state.rows.with(|rows| sort_order(rows, sort))
+    });
+    let source_row = move |display: usize| {
+        order.with(|order| {
+            order
+                .as_ref()
+                .and_then(|order| order.get(display).copied())
+                .unwrap_or(display)
+        })
+    };
+    // Alto de la cabecera fija: la fila activa nunca queda escondida debajo.
+    const HEADER_HEIGHT: f64 = 26.0;
+    let on_grid_key = move |event: leptos::ev::KeyboardEvent| {
+        let key = event.key();
+        if !matches!(
+            key.as_str(),
+            "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" | "Home" | "End"
+        ) {
+            return;
+        }
+        event.prevent_default();
+        let rows = state.rows.with(Vec::len);
+        let columns = state.columns.with(Vec::len);
+        let next = move_cell(active_cell.get_untracked(), &key, rows, columns);
+        active_cell.set(next);
+        let (Some((row, column)), Some(grid)) = (next, grid_ref.get_untracked()) else {
+            return;
+        };
+        let top = row as f64 * ROW_HEIGHT;
+        let bottom = top + ROW_HEIGHT;
+        let current = grid.scroll_top() as f64;
+        let height = (grid.client_height() as f64 - HEADER_HEIGHT).max(ROW_HEIGHT);
+        if top < current {
+            grid.set_scroll_top(top as i32);
+        } else if bottom > current + height {
+            grid.set_scroll_top((bottom - height).ceil() as i32);
+        }
+        measure_grid();
+        // En horizontal basta con acercar la celda ya montada al viewport.
+        request_animation_frame(move || {
+            let Some(cell) = document().get_element_by_id(&format!("query-cell-{row}-{column}"))
+            else {
+                return;
+            };
+            let options = web_sys::ScrollIntoViewOptions::new();
+            options.set_block(web_sys::ScrollLogicalPosition::Nearest);
+            options.set_inline(web_sys::ScrollLogicalPosition::Nearest);
+            cell.scroll_into_view_with_scroll_into_view_options(&options);
+        });
+    };
 
     // Tras un DDL, el catálogo cacheado ya no sirve: se invalida y se vuelve a introspeccionar.
     Effect::new(move |_| {
@@ -1035,6 +1306,25 @@ pub fn QueryPanel() -> impl IntoView {
             .get()
             .is_some_and(|name| unlock_confirmation(&name, &state.unlock_name.get()).is_ok())
     };
+
+    // Código estable de carta (`S-04·2`), el mismo que la placa del mapa y la columna.
+    let chart_code = Memo::new(move |_| {
+        let db = workspace.open.get()?;
+        workspace.map.with(|map| {
+            let (index, server) = map
+                .as_ref()?
+                .servers
+                .iter()
+                .enumerate()
+                .find(|(_, server)| server.id == db.connection)?;
+            let code = server_code(index);
+            let position = server
+                .databases
+                .iter()
+                .position(|database| database.name == db.database);
+            Some(position.map_or(code.clone(), |position| database_code(&code, position)))
+        })
+    });
 
     let db_label = Memo::new(move |_| {
         let db = workspace.open.get()?;
@@ -1148,6 +1438,18 @@ pub fn QueryPanel() -> impl IntoView {
         confirmation_for(&preview, &name, &state.typed_confirmation.get()).is_ok()
     };
 
+    // Ctrl/⌘+Mayús+M alterna maximizar/restaurar desde cualquier parte de la base abierta.
+    let maximize_shortcut = window_event_listener(leptos::ev::keydown, move |event| {
+        if (event.ctrl_key() || event.meta_key())
+            && event.shift_key()
+            && event.key().eq_ignore_ascii_case("m")
+        {
+            event.prevent_default();
+            toggle_maximize(workspace, true);
+        }
+    });
+    on_cleanup(move || maximize_shortcut.remove());
+
     // Abrir en ventana (F-06): la ventana nueva reutiliza el mismo SQL visible, sin secretos.
     // El panel actual no se remonta; si el navegador no es Tauri se explica sin romper nada.
     let window_error = RwSignal::new(None::<String>);
@@ -1169,19 +1471,23 @@ pub fn QueryPanel() -> impl IntoView {
         <aside
             class="query-panel"
             aria-label=move || t("query.panel_aria")
+            class:query-panel--center=move || workspace.query_placement.get().is_center()
             style=move || {
                 format!(
-                    "--query-width:{:.0}px;--query-height:{:.0}px",
+                    "--query-width:{:.0}px;--query-height:{:.0}px;--editor-height:{:.0}px",
                     workspace.query_width.get(),
                     workspace.query_height.get(),
+                    workspace.editor_height.get(),
                 )
             }
         >
-            <Show when=move || workspace.query_placement.get() != QueryPlacement::Top>
+            <Show when=move || workspace.query_placement.get() == QueryPlacement::Right>
                 <PanelResizer
                     edge=Signal::derive(|| Edge::Left)
                     size=workspace.query_width
                     limits=QUERY_LIMITS
+                    storage_key="arka.layout.query-width"
+                    label="Redimensionar el panel de consulta"
                 />
             </Show>
             <Show when=move || workspace.query_placement.get() == QueryPlacement::Top>
@@ -1189,20 +1495,38 @@ pub fn QueryPanel() -> impl IntoView {
                     edge=Signal::derive(|| Edge::Bottom)
                     size=workspace.query_height
                     limits=QUERY_LIMITS
+                    storage_key="arka.layout.query-height"
+                    label="Redimensionar el panel de consulta"
                 />
             </Show>
             <header class="query-panel__header">
-                <h2>{move || t("query.title")}</h2>
-                {move || db_label.get().map(|(database, connection)| {
-                    let title = format!("{connection} · {database}");
-                    view! {
-                        <span class="query-panel__db" title=title>
-                            <strong>{database}</strong>
-                            <span>{connection}</span>
-                        </span>
-                    }
-                    .into_any()
-                })}
+                <div class="query-panel__heading">
+                <h2 class="query-panel__title">
+                    {move || match db_label.get() {
+                        Some((database, connection)) => {
+                            let title = format!("{connection} › {database}");
+                            view! {
+                                <span class="arka-sr-only">{t("query.title")}": "</span>
+                                <span class="query-panel__path arka-name" title=title>
+                                    <span class="query-panel__conn">{connection}</span>
+                                    <span class="query-panel__sep" aria-hidden="true">"›"</span>
+                                    <span class="query-panel__base">{database}</span>
+                                </span>
+                                <code class="query-panel__code" title="Código de carta y dialecto del editor">
+                                    {move || match chart_code.get() {
+                                        Some(code) => format!("{code} · {}", dialect.get().key()),
+                                        None => dialect.get().key().to_owned(),
+                                    }}
+                                </code>
+                            }
+                            .into_any()
+                        }
+                        None => view! {
+                            <span class="query-panel__path arka-name">{t("query.title")}</span>
+                        }
+                        .into_any(),
+                    }}
+                </h2>
                 <div
                     class="query-panel__placement"
                     role="group"
@@ -1230,6 +1554,28 @@ pub fn QueryPanel() -> impl IntoView {
                     <button
                         type="button"
                         class="query-panel__placement-button"
+                        aria-pressed=move || workspace.query_placement.get().is_center().to_string()
+                        title=move || {
+                            let label = if workspace.query_placement.get().is_center() {
+                                "Restaurar el acople"
+                            } else {
+                                t(QueryPlacement::Center.label_key())
+                            };
+                            format!("{label} ({})", shortcut("Mayús+M"))
+                        }
+                        aria-label=move || t(QueryPlacement::Center.label_key())
+                        aria-keyshortcuts="Control+Shift+M Meta+Shift+M"
+                        on:click=move |_| toggle_maximize(workspace, false)
+                    >
+                        {move || if workspace.query_placement.get().is_center() {
+                            restore_icon()
+                        } else {
+                            placement_icon(QueryPlacement::Center)
+                        }}
+                    </button>
+                    <button
+                        type="button"
+                        class="query-panel__placement-button"
                         title=move || t("query.placement.window")
                         aria-label=move || t("query.placement.window")
                         on:click=open_window
@@ -1251,6 +1597,144 @@ pub fn QueryPanel() -> impl IntoView {
                         </svg>
                     </button>
                 </div>
+                </div>
+
+                <div class="query-panel__toolbar" role="toolbar" aria-label="Acciones de la consulta">
+                    <button
+                        type="button"
+                        class="button button--primary query-panel__run"
+                        title=move || {
+                            if can_run_selection() {
+                                format!("Ejecutar la selección ({})", shortcut("Intro"))
+                            } else {
+                                format!(
+                                    "Ejecutar ({}) · todo el script ({})",
+                                    shortcut("Intro"),
+                                    shortcut("Mayús+Intro"),
+                                )
+                            }
+                        }
+                        aria-keyshortcuts="Control+Enter Meta+Enter"
+                        disabled=move || state.running.get()
+                        on:click=move |_| start_query(workspace, state, false)
+                    >
+                        <svg class="query-icon" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true">
+                            <path d="M7 5v14l11-7z" />
+                        </svg>
+                        {move || {
+                            if can_run_selection() {
+                                t("query.execute_selection")
+                            } else {
+                                t("query.execute")
+                            }
+                        }}
+                    </button>
+                    <button
+                        type="button"
+                        class="button"
+                        title="Cancelar la consulta en curso (Esc)"
+                        aria-keyshortcuts="Escape"
+                        disabled=move || !state.running.get() || state.cancelling.get()
+                        on:click=move |_| state.cancel()
+                    >
+                        {move || t("query.cancel")}
+                    </button>
+                    <div class="export-menu">
+                        <button
+                            type="button"
+                            class="button export-menu__toggle"
+                            aria-haspopup="menu"
+                            aria-expanded=move || export_open.get().to_string()
+                            title=move || {
+                                let rows = state.rows.with(Vec::len);
+                                if rows == 0 {
+                                    "Sin filas para exportar".to_owned()
+                                } else {
+                                    format!("{} filas listas para exportar", format_count(rows as u64))
+                                }
+                            }
+                            disabled=move || state.rows.with(Vec::is_empty)
+                            on:click=move |event| {
+                                event.stop_propagation();
+                                export_open.update(|open| *open = !*open);
+                            }
+                        >
+                            "Exportar"
+                        </button>
+                        {move || export_open.get().then(move || view! {
+                            <div class="export-menu__list" role="menu" aria-label="Formato de exportación">
+                                {ExportFormat::ALL.into_iter().map(|format| view! {
+                                    <button
+                                        type="button"
+                                        role="menuitem"
+                                        class="export-menu__item"
+                                        on:click=move |event| {
+                                            event.stop_propagation();
+                                            export_results(format);
+                                        }
+                                    >
+                                        {format.label()}
+                                    </button>
+                                }).collect_view()}
+                                <p class="export-menu__note" role="note">
+                                    "La exportación puede incluir datos sensibles."
+                                </p>
+                            </div>
+                        })}
+                    </div>
+                    <button
+                        type="button"
+                        class="button button--ghost query-panel__icon-button"
+                        title=move || t("query.clear_results")
+                        aria-label=move || t("query.clear")
+                        disabled=move || state.running.get()
+                        on:click=move |_| state.clear()
+                    >
+                        <svg class="query-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+                            <path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" />
+                        </svg>
+                    </button>
+                    <button
+                        type="button"
+                        class="button button--ghost query-panel__ai"
+                        aria-expanded=move || state.ai_open.get().to_string()
+                        aria-controls="query-ai"
+                        title="Reescribir la consulta con una instrucción (IA)"
+                        on:click=move |_| state.ai_open.update(|open| *open = !*open)
+                    >
+                        <span class="query-panel__ai-spark" aria-hidden="true">"✦"</span>
+                        "IA"
+                    </button>
+                    <label class="query-panel__language" title="Lenguaje del editor">
+                        <span class="arka-sr-only">"Lenguaje del editor"</span>
+                        <select
+                            class="query-panel__select"
+                            prop:value=move || editor_state.dialect.get().key()
+                            on:change=move |event| {
+                                editor_state
+                                    .dialect
+                                    .set(SqlDialect::from_key(&event_target_value(&event)));
+                            }
+                        >
+                            {SqlDialect::all()
+                                .iter()
+                                .map(|dialect| view! {
+                                    <option value=dialect.key()>{dialect.label()}</option>
+                                })
+                                .collect_view()}
+                        </select>
+                    </label>
+                    <label class="query-panel__toggle">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || state.continue_on_error.get()
+                            on:change=move |event| {
+                                state.continue_on_error.set(event_target_checked(&event))
+                            }
+                        />
+                        <span>{move || t("query.continue_on_error")}</span>
+                    </label>
+                </div>
             </header>
 
             {move || window_error.get().map(|message| view! {
@@ -1259,7 +1743,7 @@ pub fn QueryPanel() -> impl IntoView {
 
             <Show when=move || unlocked_here()>
                 <p class="query-unlock-banner" role="status">
-                    <span class="query-unlock-banner__icon" aria-hidden="true">"⚠"</span>
+                    {warn_icon()}
                     <span>{move || t("query.unlocked")}</span>
                 </p>
             </Show>
@@ -1324,6 +1808,15 @@ pub fn QueryPanel() -> impl IntoView {
             </Show>
 
             <div class="query-panel__editor">
+                // Separador horizontal editor/resultados: el editor no desaparece al ejecutar
+                // y el grid ocupa todo lo que queda debajo.
+                <PanelResizer
+                    edge=Signal::derive(|| Edge::Bottom)
+                    size=workspace.editor_height
+                    limits=EDITOR_LIMITS
+                    storage_key="arka.layout.editor-height"
+                    label="Redimensionar el editor y los resultados"
+                />
                 <SqlEditor
                     state=editor_state
                     database=database
@@ -1340,23 +1833,30 @@ pub fn QueryPanel() -> impl IntoView {
                 />
             </div>
 
-            <section class="query-ai" aria-label="Asistente IA para reescribir la consulta">
-                <button
-                    type="button"
-                    class="query-ai__toggle"
-                    aria-expanded=move || state.ai_open.get().to_string()
-                    aria-controls="query-ai-body"
-                    on:click=move |_| state.ai_open.update(|open| *open = !*open)
-                >
-                    <span class="query-ai__spark" aria-hidden="true">"✦"</span>
-                    <span class="query-ai__label">"IA"</span>
-                    <span class="query-ai__toggle-hint">"Reescribir con una instrucción"</span>
-                    <span class="query-ai__chevron" aria-hidden="true">
-                        {move || if state.ai_open.get() { "▾" } else { "▸" }}
-                    </span>
-                </button>
-
+            // La IA solo ocupa sitio cuando se pide desde el botón «IA» de la cabecera.
+            <section
+                id="query-ai"
+                class="query-ai"
+                aria-label="Asistente IA para reescribir la consulta"
+                style:display=move || if state.ai_open.get() { "" } else { "none" }
+            >
                 <Show when=move || state.ai_open.get()>
+                    <div class="query-ai__head">
+                        <span class="query-ai__spark" aria-hidden="true">"✦"</span>
+                        <span class="query-ai__label">"IA"</span>
+                        <span class="query-ai__toggle-hint">"Reescribir con una instrucción"</span>
+                        <button
+                            type="button"
+                            class="query-ai__close"
+                            aria-label="Cerrar la IA"
+                            title="Cerrar la IA"
+                            on:click=move |_| state.ai_open.set(false)
+                        >
+                            <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+                                <path d="M6 6l12 12M18 6L6 18" />
+                            </svg>
+                        </button>
+                    </div>
                     <div id="query-ai-body" class="query-ai__body">
                         <div class="query-ai__quick" role="group" aria-label="Acciones rápidas de IA">
                             <button
@@ -1474,7 +1974,7 @@ pub fn QueryPanel() -> impl IntoView {
                         {move || state.ai_error.get().map(|issue| match issue {
                             AiIssue::NotConfigured => view! {
                                 <p class="query-ai__error" role="alert">
-                                    <span aria-hidden="true">"⚠"</span>
+                                    {warn_icon()}
                                     <span>
                                         "La IA no está configurada. "
                                         <button
@@ -1492,7 +1992,7 @@ pub fn QueryPanel() -> impl IntoView {
                             .into_any(),
                             AiIssue::Failed(message) => view! {
                                 <p class="query-ai__error" role="alert">
-                                    <span aria-hidden="true">"⚠"</span>
+                                    {warn_icon()}
                                     <span>{message}</span>
                                 </p>
                             }
@@ -1524,7 +2024,7 @@ pub fn QueryPanel() -> impl IntoView {
 
                                     {summary.destructive_notice.map(|notice| view! {
                                         <p class="query-ai__danger" role="alert">
-                                            <span aria-hidden="true">"⚠"</span>
+                                            {warn_icon()}
                                             <span>{notice}</span>
                                         </p>
                                     })}
@@ -1632,60 +2132,16 @@ pub fn QueryPanel() -> impl IntoView {
                 </Show>
             </section>
 
-            <div class="query-panel__toolbar">
-                <button
-                    type="button"
-                    class="button button--primary"
-                    disabled=move || state.running.get()
-                    on:click=move |_| start_query(workspace, state, false)
-                >
-                    {move || {
-                        if can_run_selection() {
-                            t("query.execute_selection")
-                        } else {
-                            t("query.execute")
-                        }
-                    }}
-                </button>
-                <button
-                    type="button"
-                    class="button"
-                    disabled=move || !state.running.get() || state.cancelling.get()
-                    on:click=move |_| state.cancel()
-                >
-                    {move || t("query.cancel")}
-                </button>
-                <button
-                    type="button"
-                    class="button button--ghost"
-                    title=move || t("query.clear_results")
-                    disabled=move || state.running.get()
-                    on:click=move |_| state.clear()
-                >
-                    {move || t("query.clear")}
-                </button>
-                <label class="query-panel__toggle">
-                    <input
-                        type="checkbox"
-                        prop:checked=move || state.continue_on_error.get()
-                        on:change=move |event| {
-                            state.continue_on_error.set(event_target_checked(&event))
-                        }
-                    />
-                    <span>{move || t("query.continue_on_error")}</span>
-                </label>
-                <span class="query-panel__hint">
-                    {move || t("query.hint")}
-                </span>
-            </div>
-
-            <QueryTimeline
-                phases=Signal::derive(move || state.phases.get())
-                total_ms=Signal::derive(move || {
-                    state.summary.get().map(|summary| summary.duration_ms)
-                })
-                open=state.timeline_open
-            />
+            // Fases visibles mientras se ejecuta o a petición («fases» en la barra de resultados).
+            <Show when=move || state.running.get() || state.timeline_open.get()>
+                <QueryTimeline
+                    phases=Signal::derive(move || state.phases.get())
+                    total_ms=Signal::derive(move || {
+                        state.summary.get().map(|summary| summary.duration_ms)
+                    })
+                    open=state.timeline_open
+                />
+            </Show>
 
             <Show when=move || state.confirm_pending.get() && state.preview.get().is_some()>
                 {move || state.preview.get().map(|preview| {
@@ -1722,7 +2178,11 @@ pub fn QueryPanel() -> impl IntoView {
                                     }
                                 >
                                     <span class="query-warning__icon" aria-hidden="true">
-                                        {if statement.destructive { "⚠" } else { "•" }}
+                                        {if statement.destructive {
+                                            warn_icon()
+                                        } else {
+                                            "•".into_any()
+                                        }}
                                     </span>
                                     <span>{label}</span>
                                     <span class="query-warning__range">{range}</span>
@@ -1744,6 +2204,7 @@ pub fn QueryPanel() -> impl IntoView {
                             aria-labelledby="query-confirm-title"
                         >
                             <p id="query-confirm-title" class="query-warning__title">
+                                {warn_icon()}
                                 {if destructive {
                                     "Esta ejecución puede destruir datos. Revisa el SQL exacto."
                                 } else {
@@ -1799,85 +2260,267 @@ pub fn QueryPanel() -> impl IntoView {
                 })}
             </Show>
 
-            {move || state.error.get().map(|message| view! {
-                <p class="query-error" role="alert">{message}</p>
-            })}
+            // El error del motor o, con «continuar en error», la primera sentencia fallida.
+            {move || {
+                let failure = state
+                    .error
+                    .get()
+                    .or_else(|| state.statements.with(|statements| statement_failure(statements)));
+                failure.map(|message| view! {
+                <div class="query-state query-state--error" role="alert">
+                    <span class="query-state__icon">{state_icon("error")}</span>
+                    <p class="query-state__title">"La consulta falló"</p>
+                    <p class="query-state__body">
+                        "Corrige el SQL o la conexión y vuelve a ejecutar. Las filas recibidas antes del error se conservan."
+                    </p>
+                    <pre class="query-state__message">{message}</pre>
+                </div>
+                })
+            }}
 
             <div class="query-panel__results">
-                <Show when=move || !state.columns.with(Vec::is_empty)>
-                    <div class="query-results__toolbar">
-                        <div class="export-menu">
-                            <button
-                                type="button"
-                                class="button export-menu__toggle"
-                                aria-haspopup="menu"
-                                aria-expanded=move || export_open.get().to_string()
-                                disabled=move || state.rows.with(Vec::is_empty)
-                                on:click=move |event| {
-                                    event.stop_propagation();
-                                    export_open.update(|open| *open = !*open);
-                                }
-                            >
-                                "Exportar"
-                            </button>
-                            {move || export_open.get().then(move || view! {
-                                <div class="export-menu__list" role="menu" aria-label="Formato de exportación">
-                                    {ExportFormat::ALL.into_iter().map(|format| view! {
-                                        <button
-                                            type="button"
-                                            role="menuitem"
-                                            class="export-menu__item"
-                                            on:click=move |event| {
-                                                event.stop_propagation();
-                                                export_results(format);
-                                            }
-                                        >
-                                            {format.label()}
-                                        </button>
-                                    }).collect_view()}
-                                    <p class="export-menu__note" role="note">
-                                        "La exportación puede incluir datos sensibles."
-                                    </p>
-                                </div>
-                            })}
-                        </div>
-                        <span class="query-results__hint">
-                            {move || {
-                                let rows = state.rows.with(Vec::len);
-                                if rows == 0 {
-                                    "Sin filas para exportar".to_owned()
-                                } else {
-                                    format!("{rows} filas listas para exportar")
-                                }
-                            }}
-                        </span>
+                <Show when=move || state.summary.get().is_some_and(|summary| summary.cancelled)>
+                    <div class="query-state query-state--cancelled" role="status">
+                        <span class="query-state__icon">{state_icon("cancelled")}</span>
+                        <p class="query-state__title">"Consulta cancelada"</p>
+                        <p class="query-state__body">
+                            {move || format!(
+                                "Se conservan las {} filas recibidas antes de cancelar. Vuelve a ejecutar para obtener el resultado completo.",
+                                format_count(state.rows.with(Vec::len) as u64),
+                            )}
+                        </p>
                     </div>
                 </Show>
 
+                // Barra de resultados: pestañas por sentencia a la izquierda; veredicto, cifras,
+                // rango visible y «fases» a la derecha. Sustituye al pie y al bloque de progreso.
+                <Show when=has_run>
+                <div class="query-bar">
+                <Show when=move || !tabs.with(Vec::is_empty)>
+                    <div class="query-tabs" role="tablist" aria-label="Resultados por sentencia">
+                        {move || tabs.get().into_iter().map(|tab| {
+                            let index = tab.index;
+                            let number = tab.number();
+                            let meta = {
+                                let mut parts = Vec::new();
+                                if let Some(rows) = tab.rows {
+                                    parts.push(format!("{} filas", format_count(rows)));
+                                } else if let Some(affected) = tab.affected {
+                                    parts.push(format!("{} afectadas", format_count(affected)));
+                                } else {
+                                    parts.push(statement_state_label(tab.state).to_owned());
+                                }
+                                if let Some(ms) = tab.duration_ms {
+                                    parts.push(format_duration(ms));
+                                }
+                                parts.join(" · ")
+                            };
+                            let tone = format!("query-tabs__tab query-tabs__tab--{:?}", tab.state).to_lowercase();
+                            view! {
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    class=tone
+                                    aria-selected=move || (shown_tab() == Some(index)).to_string()
+                                    title=format!("Sentencia {number}: {}", statement_state_label(tab.state))
+                                    on:click=move |_| active_tab.set(Some(index))
+                                >
+                                    <span class="query-tabs__icon" aria-hidden="true">
+                                        {statement_state_symbol(tab.state)}
+                                    </span>
+                                    <span class="query-tabs__name">{format!("Sentencia {number}")}</span>
+                                    <span class="query-tabs__meta">{meta}</span>
+                                </button>
+                            }
+                        }).collect_view()}
+                    </div>
+                </Show>
+                    <div class="query-bar__meta">
+                        <span class=move || format!("query-outcome query-outcome--{}", outcome().tone())>
+                            <span class="query-outcome__icon" aria-hidden="true">{move || outcome().symbol()}</span>
+                            {move || outcome().label()}
+                        </span>
+                        <span class="query-bar__figure">
+                            <strong>{move || format_count(shown_count().0)}</strong>
+                            " "
+                            {move || shown_count().1}
+                        </span>
+                        {move || state.summary.get().map(|summary| view! {
+                            <span class="query-bar__figure">
+                                <strong>{format_duration(summary.duration_ms)}</strong>
+                            </span>
+                        })}
+                        {move || {
+                            let total = state.rows.with(Vec::len);
+                            let (start, end) = visible.get();
+                            (total > 0 && !(start == 0 && end >= total)).then(|| view! {
+                                <span class="query-bar__range">
+                                    {format!(
+                                        "{}–{} de {}",
+                                        format_count(start.saturating_add(1) as u64),
+                                        format_count(end.min(total) as u64),
+                                        format_count(total as u64),
+                                    )}
+                                </span>
+                            })
+                        }}
+                        <button
+                            type="button"
+                            class="query-bar__phases"
+                            aria-expanded=move || {
+                                (state.running.get() || state.timeline_open.get()).to_string()
+                            }
+                            disabled=move || state.running.get()
+                            title="Ver las fases de la ejecución"
+                            on:click=move |_| state.timeline_open.update(|open| *open = !*open)
+                        >
+                            "fases"
+                        </button>
+                    </div>
+                    <p class="arka-sr-only" aria-live="polite">{move || status_text(state)}</p>
+                </div>
+                </Show>
+
+                <Show when=move || !grid_tab_selected()>
+                    {move || {
+                        let tab = shown_tab().and_then(|index| {
+                            tabs.with(|tabs| tabs.iter().find(|tab| tab.index == index).cloned())
+                        });
+                        let grid_number = tabs.with(|tabs| grid_statement(tabs)).map(|index| index + 1);
+                        tab.map(|tab| {
+                            let figure = tab
+                                .affected
+                                .map(|affected| format!("{} filas afectadas", format_count(affected)))
+                                .or_else(|| tab.rows.map(|rows| format!("{} filas", format_count(rows))))
+                                .unwrap_or_else(|| "Sin filas que mostrar".to_owned());
+                            let duration = tab
+                                .duration_ms
+                                .map(|ms| format!(" en {}", format_duration(ms)))
+                                .unwrap_or_default();
+                            view! {
+                                <div class="query-state" role="tabpanel">
+                                    <span class="query-state__icon">{statement_state_symbol(tab.state)}</span>
+                                    <p class="query-state__title">
+                                        {format!("Sentencia {} · {}", tab.number(), statement_state_label(tab.state))}
+                                    </p>
+                                    <p class="query-state__body">
+                                        {format!("{figure}{duration}.")}
+                                        {grid_number.map(|number| format!(
+                                            " La tabla muestra la sentencia {number}, la última que devolvió filas."
+                                        ))}
+                                    </p>
+                                </div>
+                            }
+                        })
+                    }}
+                </Show>
+
                 <Show when=move || !state.columns.with(Vec::is_empty)>
-                    <div class="query-grid__scroll" node_ref=grid_ref on:scroll=move |_| measure_grid()>
-                        <table class="query-grid">
+                    <div
+                        class="query-grid__scroll"
+                        style:display=move || if grid_tab_selected() { "" } else { "none" }
+                        node_ref=grid_ref
+                        tabindex="0"
+                        role="region"
+                        aria-label="Resultados de la consulta. Flechas para moverse por las celdas."
+                        on:scroll=move |_| measure_grid()
+                        on:keydown=on_grid_key
+                    >
+                        <table
+                            class="query-grid"
+                            role="grid"
+                            style:width=move || {
+                                format!("{}px", col_widths.with(|widths| widths.iter().sum::<f64>()))
+                            }
+                            aria-rowcount=move || state.rows.with(Vec::len).saturating_add(1)
+                            aria-colcount=move || state.columns.with(Vec::len)
+                            aria-activedescendant=move || {
+                                active_cell
+                                    .get()
+                                    .map(|(row, column)| format!("query-cell-{row}-{column}"))
+                            }
+                        >
                             <colgroup>
-                                {move || state.columns.get().into_iter().map(|column| {
-                                    view! {
-                                        <col style=format!(
-                                            "width: {}px",
-                                            column_width(&column),
-                                        ) />
-                                    }
+                                {move || col_widths.get().into_iter().map(|width| {
+                                    view! { <col style=format!("width: {width}px") /> }
                                 }).collect_view()}
                             </colgroup>
                             <thead>
-                                <tr>
-                                    {move || state.columns.get().into_iter().map(|column| {
+                                <tr aria-rowindex="1">
+                                    {move || state.columns.get().into_iter().enumerate().map(|(index, column)| {
                                         let title = format!(
-                                            "{} · {}{}",
+                                            "{} · {}{} · clic para ordenar",
                                             column.name,
                                             column.data_type,
                                             if column.nullable { " · nullable" } else { "" },
                                         );
                                         view! {
-                                            <th scope="col" title=title>{column.name}</th>
+                                            <th
+                                                scope="col"
+                                                aria-sort=move || aria_sort(grid_sort.get(), index)
+                                            >
+                                                <button
+                                                    type="button"
+                                                    class="query-grid__sort"
+                                                    class:query-grid__number-head=is_numeric_type(&column.data_type)
+                                                    title=title
+                                                    on:click=move |_| {
+                                                        grid_sort.update(|sort| *sort = next_sort(*sort, index));
+                                                        active_cell.set(None);
+                                                    }
+                                                >
+                                                    <span class="query-grid__sort-name">{column.name}</span>
+                                                    <span class="query-grid__sort-icon" aria-hidden="true">
+                                                        {move || match grid_sort.get() {
+                                                            Some(GridSort { column, dir: SortDir::Asc }) if column == index => "↑",
+                                                            Some(GridSort { column, dir: SortDir::Desc }) if column == index => "↓",
+                                                            _ => "",
+                                                        }}
+                                                    </span>
+                                                </button>
+                                                // Asa de ancho: solo puntero; el ancho
+                                                // automático ya es legible sin ella.
+                                                <span
+                                                    class="query-grid__col-resize"
+                                                    aria-hidden="true"
+                                                    title="Arrastra para cambiar el ancho · doble clic: automático"
+                                                    on:pointerdown=move |event: web_sys::PointerEvent| {
+                                                        event.prevent_default();
+                                                        event.stop_propagation();
+                                                        let width = col_widths.with_untracked(|widths| {
+                                                            widths.get(index).copied().unwrap_or(120.0)
+                                                        });
+                                                        col_drag.set_value(Some((index, f64::from(event.client_x()), width)));
+                                                        if let Some(target) = event
+                                                            .current_target()
+                                                            .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+                                                        {
+                                                            let _ = target.set_pointer_capture(event.pointer_id());
+                                                        }
+                                                    }
+                                                    on:pointermove=move |event: web_sys::PointerEvent| {
+                                                        let Some((column, start, width)) = col_drag.get_value() else {
+                                                            return;
+                                                        };
+                                                        let next = drag_column_width(width, f64::from(event.client_x()) - start);
+                                                        col_overrides.update(|overrides| {
+                                                            if let Some(slot) = overrides.get_mut(column) {
+                                                                *slot = Some(next);
+                                                            }
+                                                        });
+                                                    }
+                                                    on:pointerup=move |_| col_drag.set_value(None)
+                                                    on:pointercancel=move |_| col_drag.set_value(None)
+                                                    on:click=move |event| event.stop_propagation()
+                                                    on:dblclick=move |_| {
+                                                        col_overrides.update(|overrides| {
+                                                            if let Some(slot) = overrides.get_mut(index) {
+                                                                *slot = None;
+                                                            }
+                                                        });
+                                                    }
+                                                ></span>
+                                            </th>
                                         }
                                     }).collect_view()}
                                 </tr>
@@ -1894,19 +2537,37 @@ pub fn QueryPanel() -> impl IntoView {
                                     let (start, end) = visible.get();
                                     let start = start.min(total);
                                     let end = end.min(total);
+                                    let active = active_cell.get();
                                     state.rows.with(|rows| {
-                                        rows[start..end]
-                                            .iter()
-                                            .enumerate()
-                                            .map(|(offset, row)| {
-                                                let index = start + offset;
+                                        (start..end)
+                                            .filter_map(|index| {
+                                                rows.get(source_row(index)).map(|row| (index, row))
+                                            })
+                                            .map(|(index, row)| {
+                                                let selected = active.is_some_and(|(row, _)| row == index);
                                                 view! {
-                                                    <tr class="query-grid__row" data-row=index>
-                                                        {row.iter().map(|cell| {
+                                                    <tr
+                                                        class="query-grid__row"
+                                                        class:is-selected=selected
+                                                        data-row=index
+                                                        aria-rowindex={index + 2}
+                                                    >
+                                                        {row.iter().enumerate().map(|(column, cell)| {
                                                             let text = cell_text(cell);
                                                             let title = text.clone();
+                                                            let is_active = active == Some((index, column));
                                                             view! {
-                                                                <td class=cell_class(cell) title=title>{text}</td>
+                                                                <td
+                                                                    id=format!("query-cell-{index}-{column}")
+                                                                    role="gridcell"
+                                                                    class=cell_class(cell)
+                                                                    class:is-active=is_active
+                                                                    aria-selected=is_active.to_string()
+                                                                    title=title
+                                                                    on:click=move |_| active_cell.set(Some((index, column)))
+                                                                >
+                                                                    {text}
+                                                                </td>
                                                             }
                                                         }).collect_view()}
                                                     </tr>
@@ -1927,24 +2588,16 @@ pub fn QueryPanel() -> impl IntoView {
                     </div>
                 </Show>
 
-                <Show when=move || !state.columns.with(Vec::is_empty)>
-                    <p class="query-grid__notice">
-                        {move || {
-                            let total = state.rows.with(Vec::len);
-                            let (start, end) = visible.get();
-                            if total == 0 {
-                                "0 filas".to_owned()
-                            } else if start == 0 && end >= total {
-                                format!("{total} filas")
-                            } else {
-                                format!(
-                                    "Mostrando {}–{} de {total} filas",
-                                    start.saturating_add(1),
-                                    end.min(total),
-                                )
-                            }
-                        }}
-                    </p>
+                <Show when=move || state.running.get() && state.columns.with(Vec::is_empty)>
+                    <div class="query-state query-state--loading" role="status">
+                        <span class="query-state__icon"></span>
+                        <p class="query-state__title">
+                            {move || if state.cancelling.get() { "Cancelando…" } else { "Ejecutando…" }}
+                        </p>
+                        <p class="query-state__body">
+                            "Esperando la primera fila. Esc o Cancelar detienen la consulta sin perder lo recibido."
+                        </p>
+                    </div>
                 </Show>
 
                 <Show when=move || {
@@ -1954,31 +2607,42 @@ pub fn QueryPanel() -> impl IntoView {
                         && state.summary.get().is_none()
                         && state.error.get().is_none()
                 }>
-                    <p class="query-empty">{move || t("query.empty")}</p>
+                    <div class="query-state query-state--empty">
+                        <span class="query-state__icon">{state_icon("empty")}</span>
+                        <p class="query-state__title">"Sin resultados todavía"</p>
+                        <p class="query-state__body">{move || t("query.empty")}</p>
+                    </div>
                 </Show>
 
                 <Show when=move || {
                     state.columns.with(Vec::is_empty)
-                        && state.summary.get().is_some_and(|summary| summary.rows == 0)
+                        && state
+                            .summary
+                            .get()
+                            .is_some_and(|summary| summary.rows == 0 && !summary.cancelled)
+                        && state.statements.with(|statements| statement_failure(statements).is_none())
                 }>
-                    <p class="query-empty">{move || t("query.no_rows")}</p>
+                    <div class="query-state" role="status">
+                        <span class="query-state__icon">{state_icon("empty")}</span>
+                        <p class="query-state__title">{move || t("query.no_rows")}</p>
+                        <p class="query-state__body">
+                            {move || {
+                                state
+                                    .summary
+                                    .get()
+                                    .and_then(|summary| summary.affected_rows)
+                                    .map(|affected| format!(
+                                        "{} filas afectadas. Consulta los datos de la tabla para ver el cambio.",
+                                        format_count(affected),
+                                    ))
+                                    .unwrap_or_else(|| {
+                                        "La sentencia no devuelve filas. Escribe un SELECT para ver datos.".to_owned()
+                                    })
+                            }}
+                        </p>
+                    </div>
                 </Show>
 
-                <div
-                    class=move || {
-                        let modifier = if state.running.get() {
-                            " query-status--running"
-                        } else if state.summary.get().is_some_and(|summary| summary.cancelled) {
-                            " query-status--cancelled"
-                        } else {
-                            ""
-                        };
-                        format!("query-status{modifier}")
-                    }
-                    aria-live="polite"
-                >
-                    {move || status_text(state)}
-                </div>
             </div>
         </aside>
     }

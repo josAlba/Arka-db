@@ -902,14 +902,34 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                 let request_delete = draft_row.as_ref().is_none_or(|draft| !draft.is_delete());
                 view! {
                     <tr class=row_class aria-selected=selection.to_string() aria-label=status>
+                        // El estado de la fila va en la celda de número: tinte de fondo más
+                        // icono y etiqueta, nunca una barra lateral ni solo color.
                         <th scope="row" class="data-row__number">
-                            <span>{number}</span>
-                            {dirty.then(|| view! {
-                                <span class="data-row__badge data-row__badge--dirty">"editada"</span>
-                            })}
                             {deleted.then(|| view! {
-                                <span class="data-row__badge data-row__badge--delete">"borrar"</span>
+                                <span class="data-row__badge data-row__badge--delete">
+                                    <svg class="data-row__icon" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
+                                        <path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" />
+                                    </svg>
+                                    "borrar"
+                                </span>
                             })}
+                            {dirty.then(|| view! {
+                                <span class="data-row__badge data-row__badge--dirty">
+                                    <svg class="data-row__icon" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
+                                        <path d="M3 13l1-3.5L11 2.5l2.5 2.5-7 7L3 13z" />
+                                    </svg>
+                                    "editada"
+                                </span>
+                            })}
+                            {(row_editing && !dirty && !deleted).then(|| view! {
+                                <span class="data-row__badge data-row__badge--editing">
+                                    <svg class="data-row__icon" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
+                                        <path d="M8 3v10M5.5 3h5M5.5 13h5" />
+                                    </svg>
+                                    "editando"
+                                </span>
+                            })}
+                            <span class="data-row__index">{format_count(number as u64)}</span>
                         </th>
                         {cells}
                         <td class="data-cell data-cell--actions">
@@ -1040,7 +1060,7 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                 })}
 
                 <div class="data-footnote">
-                    <span>"Página de {PAGE_SIZE} filas. " {page.total.map(|total| format!("Total: {} filas.", format_count(total))).unwrap_or_else(|| "El total no está disponible.".to_owned())}</span>
+                    <span>{format!("Página de {PAGE_SIZE} filas. ")} {page.total.map(|total| format!("Total: {} filas.", format_count(total))).unwrap_or_else(|| "El total no está disponible.".to_owned())}</span>
                     <span>"Insertar y duplicar todavía no están disponibles: el backend solo aplica UPDATE y DELETE por clave primaria."</span>
                 </div>
             </div>
@@ -1219,13 +1239,22 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
             >
                 <header class="data-sheet__header">
                     <div class="data-sheet__title">
-                        <h2 id="data-sheet-title">"Datos"</h2>
+                        <h2 id="data-sheet-title" class="arka-name">
+                            <span class="arka-sr-only">"Datos de "</span>
+                            {move || {
+                                workspace
+                                    .selected
+                                    .get()
+                                    .map(|table| table.table)
+                                    .unwrap_or_else(|| "Datos".to_owned())
+                            }}
+                        </h2>
                         <p>
                             {move || {
                                 workspace.selected.get().map(|table| {
                                     format!(
-                                        "{} · {} · {}",
-                                        table.table, table.db.database, info.get().name
+                                        "{} › {}.{}",
+                                        info.get().name, table.db.database, table.schema
                                     )
                                 })
                             }}

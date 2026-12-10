@@ -1,0 +1,622 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Cielo del mapa de inicio (F-03): lógica pura de la carta de servidores.
+//!
+//! Cada servidor es un **cúmulo** de astros (sus bases) agrupados por proximidad, sin una sola
+//! línea entre astros ni entre cúmulos: la pertenencia es contención espacial (ADR-0004). Todo
+//! lo que depende del tamaño del mapa se precalcula aquí una vez (`Sky::build`): posiciones,
+//! rejilla espacial para culling y hit-test, orden de prioridad de rótulos y nombre → índice.
+
+use std::collections::HashMap;
+
+use arka_db_contract::connection::EngineKindDto;
+use arka_db_contract::map::{DatabaseStatusDto, ServerNodeDto, ServerStatusDto};
+
+use crate::features::map::plate::{database_code, magnitude, server_code, short_count};
+use crate::features::starmap::geometry::{label_width, Rect, SpatialGrid};
+
+/// Separación base entre astros de un cúmulo (unidades de mundo).
+const SPACING: f64 = 44.0;
+/// Margen entre el astro más exterior y el contorno del cúmulo.
+const REGION_PAD: f64 = 40.0;
+const MIN_RADIUS: f64 = 60.0;
+/// Alto reservado sobre el cúmulo para su rótulo (dos líneas).
+pub const LABEL_H: f64 = 46.0;
+const GAP_X: f64 = 72.0;
+const GAP_Y: f64 = 56.0;
+/// Ángulo áureo: reparte los astros en espiral (filotaxis) sin alinearlos.
+const GOLDEN: f64 = 2.399_963_229_728_653;
+
+/// Lo que la columna sabe de una conexión y el mapa no: color, entorno visible y política.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Look {
+    pub color: Option<String>,
+    pub environment: String,
+    pub read_only: bool,
+}
+
+/// Un cúmulo: un servidor y su región en el mundo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cluster {
+    pub id: String,
+    pub name: String,
+    pub code: String,
+    pub engine: EngineKindDto,
+    pub engine_key: &'static str,
+    pub engine_name: &'static str,
+    pub color: Option<String>,
+    pub environment: String,
+    pub production: bool,
+    pub read_only: bool,
+    pub status: ServerStatusDto,
+    pub latency_ms: Option<u32>,
+    pub error: Option<String>,
+    /// Conexión recién creada cuyo catálogo aún se está leyendo.
+    pub pending: bool,
+    pub cx: f64,
+    pub cy: f64,
+    pub radius: f64,
+    /// Rango de astros de este cúmulo en `Sky::stars`.
+    pub first: usize,
+    pub count: usize,
+    pub objects: u64,
+    /// Ancho (mundo) de la celda disponible para el rótulo: no invade a los vecinos.
+    pub label_room: f64,
+}
+
+impl Cluster {
+    pub fn online(&self) -> bool {
+        self.status == ServerStatusDto::Online
+    }
+
+    /// Región en el mundo (contorno + rótulo encima).
+    pub fn region(&self) -> Rect {
+        Rect {
+            x0: self.cx - self.radius,
+            y0: self.cy - self.radius - LABEL_H,
+            x1: self.cx + self.radius,
+            y1: self.cy + self.radius,
+        }
+    }
+
+    pub fn status_label(&self) -> &'static str {
+        if self.pending {
+            return "Comprobando";
+        }
+        match self.status {
+            ServerStatusDto::Online => "En línea",
+            ServerStatusDto::Error => "Con error",
+            ServerStatusDto::Offline => "Sin conexión",
+        }
+    }
+
+    pub fn stars(&self) -> std::ops::Range<usize> {
+        self.first..self.first + self.count
+    }
+}
+
+/// Un astro: una base dentro de su cúmulo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkyStar {
+    pub cluster: usize,
+    pub name: String,
+    pub code: String,
+    pub tables: u64,
+    pub views: u64,
+    pub magnitude: u8,
+    pub failed: bool,
+    pub x: f64,
+    pub y: f64,
+}
+
+impl SkyStar {
+    pub fn objects(&self) -> u64 {
+        self.tables + self.views
+    }
+}
+
+/// Mapa precalculado.
+#[derive(Debug, Clone)]
+pub struct Sky {
+    pub clusters: Vec<Cluster>,
+    pub stars: Vec<SkyStar>,
+    pub bounds: Rect,
+    /// Astros por prioridad de rótulo: brillantes primero.
+    pub priority: Vec<usize>,
+    by_name: HashMap<(String, String), usize>,
+    grid: SpatialGrid,
+}
+
+/// Radio del contorno de un cúmulo con `count` astros.
+pub fn cluster_radius(count: usize) -> f64 {
+    let outer = SPACING * (count.saturating_sub(1) as f64).sqrt();
+    (outer + REGION_PAD).max(MIN_RADIUS)
+}
+
+/// Posiciones relativas de `count` astros en espiral áurea: el primero en el centro.
+pub fn cluster_offsets(count: usize) -> Vec<(f64, f64)> {
+    (0..count)
+        .map(|index| {
+            let radius = SPACING * (index as f64).sqrt();
+            let angle = index as f64 * GOLDEN;
+            (radius * angle.cos(), radius * angle.sin())
+        })
+        .collect()
+}
+
+/// Ancho que ocupa el rótulo de un cúmulo (logo + nombre + código) en el mundo a escala 1.
+pub fn label_extent(name: &str) -> f64 {
+    22.0 + label_width(name, 14.0) + 48.0
+}
+
+/// Empaquetado en estantes: cúmulos en orden del mapa, filas de ancho objetivo
+/// proporcional al área total (un poco más anchas que altas, como la pantalla).
+/// Devuelve el centro de cada cúmulo.
+pub fn pack(cells: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let area: f64 = cells.iter().map(|(w, h)| w * h).sum();
+    let widest = cells.iter().map(|(w, _)| *w).fold(0.0, f64::max);
+    let target = (area.sqrt() * 1.9).max(widest);
+    let mut centers = Vec::with_capacity(cells.len());
+    let (mut x, mut y, mut row_h) = (0.0f64, 0.0f64, 0.0f64);
+    for (w, h) in cells {
+        if x > 0.0 && x + w > target {
+            x = 0.0;
+            y += row_h;
+            row_h = 0.0;
+        }
+        centers.push((x + w / 2.0, y + h / 2.0));
+        x += w;
+        row_h = row_h.max(*h);
+    }
+    centers
+}
+
+impl Sky {
+    pub fn build(servers: &[ServerNodeDto], look: impl Fn(&ServerNodeDto) -> Look) -> Self {
+        // Celdas: ancho = máx(contorno, rótulo) + hueco; alto = rótulo + contorno + hueco.
+        let radii: Vec<f64> = servers
+            .iter()
+            .map(|server| cluster_radius(server.databases.len()))
+            .collect();
+        let cells: Vec<(f64, f64)> = servers
+            .iter()
+            .zip(&radii)
+            .map(|(server, radius)| {
+                (
+                    (2.0 * radius).max(label_extent(&server.name)) + GAP_X,
+                    2.0 * radius + LABEL_H + GAP_Y,
+                )
+            })
+            .collect();
+        let centers = pack(&cells);
+
+        let mut clusters = Vec::with_capacity(servers.len());
+        let mut stars = Vec::new();
+        for (index, ((server, radius), (cx, cell_cy))) in
+            servers.iter().zip(&radii).zip(centers).enumerate()
+        {
+            let code = server_code(index);
+            // El centro del contorno baja medio rótulo dentro de la celda.
+            let cy = cell_cy + LABEL_H / 2.0;
+            let mut order: Vec<usize> = (0..server.databases.len()).collect();
+            order.sort_by(|a, b| {
+                let (left, right) = (&server.databases[*a], &server.databases[*b]);
+                magnitude(left.tables + left.views)
+                    .cmp(&magnitude(right.tables + right.views))
+                    .then_with(|| left.name.cmp(&right.name))
+            });
+            let offsets = cluster_offsets(order.len());
+            let first = stars.len();
+            for (slot, database_index) in order.into_iter().enumerate() {
+                let database = &server.databases[database_index];
+                let (dx, dy) = offsets[slot];
+                stars.push(SkyStar {
+                    cluster: index,
+                    name: database.name.clone(),
+                    code: database_code(&code, database_index),
+                    tables: database.tables,
+                    views: database.views,
+                    magnitude: magnitude(database.tables + database.views),
+                    failed: database.status == DatabaseStatusDto::Error,
+                    x: cx + dx,
+                    y: cy + dy,
+                });
+            }
+            let look = look(server);
+            let (engine_key, engine_name, _) = crate::features::icons::engine(server.engine);
+            let error = server.last_error.clone();
+            clusters.push(Cluster {
+                id: server.id.clone(),
+                name: server.name.clone(),
+                code,
+                engine: server.engine,
+                engine_key,
+                engine_name,
+                color: look.color,
+                environment: look.environment,
+                production: server.environment
+                    == arka_db_contract::connection::EnvironmentDto::Prod,
+                read_only: look.read_only,
+                status: server.status,
+                latency_ms: server.latency_ms,
+                pending: error.as_deref() == Some(READING_CATALOG),
+                error,
+                cx,
+                cy,
+                radius: *radius,
+                first,
+                count: server.databases.len(),
+                label_room: (2.0 * radius).max(label_extent(&server.name)) + GAP_X * 0.8,
+                objects: server
+                    .databases
+                    .iter()
+                    .map(|database| database.tables + database.views)
+                    .sum(),
+            });
+        }
+
+        let bounds = clusters
+            .iter()
+            .map(|cluster| cluster.region().expand(16.0, 16.0))
+            .reduce(Rect::union)
+            .unwrap_or(Rect::around(0.0, 0.0, 200.0, 120.0));
+        let grid = SpatialGrid::build(stars.iter().map(|star| (star.x, star.y)), bounds);
+        let mut priority: Vec<usize> = (0..stars.len()).collect();
+        priority.sort_by_key(|star| (stars[*star].magnitude, *star));
+        let by_name = stars
+            .iter()
+            .enumerate()
+            .map(|(index, star)| {
+                (
+                    (clusters[star.cluster].id.clone(), star.name.clone()),
+                    index,
+                )
+            })
+            .collect();
+        Self {
+            clusters,
+            stars,
+            bounds,
+            priority,
+            by_name,
+            grid,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.clusters.is_empty()
+    }
+
+    /// Astro de una base por conexión y nombre.
+    pub fn position(&self, connection: &str, database: &str) -> Option<usize> {
+        self.by_name
+            .get(&(connection.to_owned(), database.to_owned()))
+            .copied()
+    }
+
+    pub fn cluster_of(&self, connection: &str) -> Option<usize> {
+        self.clusters
+            .iter()
+            .position(|cluster| cluster.id == connection)
+    }
+
+    /// Astros cuyo centro cae en `rect` (culling por rejilla espacial).
+    pub fn query(&self, rect: Rect, out: &mut Vec<usize>) {
+        out.clear();
+        if self.stars.is_empty() {
+            return;
+        }
+        self.grid.query(rect, out);
+        out.retain(|index| {
+            let star = &self.stars[*index];
+            rect.contains(star.x, star.y)
+        });
+    }
+
+    /// Astro más cercano al punto del mundo dentro de `radius`.
+    pub fn hit(&self, wx: f64, wy: f64, radius: f64) -> Option<usize> {
+        let mut candidates = Vec::new();
+        self.query(Rect::around(wx, wy, radius, radius), &mut candidates);
+        candidates
+            .into_iter()
+            .map(|index| {
+                let star = &self.stars[index];
+                (index, (star.x - wx).hypot(star.y - wy))
+            })
+            .filter(|(_, distance)| *distance <= radius)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(index, _)| index)
+    }
+
+    /// Cúmulo bajo el punto del mundo (contorno o rótulo).
+    pub fn hit_cluster(&self, wx: f64, wy: f64) -> Option<usize> {
+        self.clusters
+            .iter()
+            .position(|cluster| cluster.region().contains(wx, wy))
+    }
+
+    /// Astro más brillante de un cúmulo (el central).
+    pub fn anchor(&self, cluster: usize) -> Option<usize> {
+        let cluster = self.clusters.get(cluster)?;
+        (cluster.count > 0).then_some(cluster.first)
+    }
+}
+
+/// Nota que deja una conexión recién creada mientras se lee su catálogo.
+pub const READING_CATALOG: &str = "Leyendo catálogo…";
+
+/* Navegación por teclado ---------------------------------------------------- */
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl Direction {
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "ArrowUp" => Some(Self::Up),
+            "ArrowDown" => Some(Self::Down),
+            "ArrowLeft" => Some(Self::Left),
+            "ArrowRight" => Some(Self::Right),
+            _ => None,
+        }
+    }
+
+    fn vector(self) -> (f64, f64) {
+        match self {
+            Self::Up => (0.0, -1.0),
+            Self::Down => (0.0, 1.0),
+            Self::Left => (-1.0, 0.0),
+            Self::Right => (1.0, 0.0),
+        }
+    }
+}
+
+/// Astro más cercano en una dirección (cono de ±60°, penalizando el desvío lateral).
+pub fn step(sky: &Sky, from: usize, direction: Direction) -> Option<usize> {
+    let origin = sky.stars.get(from)?;
+    let (ux, uy) = direction.vector();
+    sky.stars
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != from)
+        .filter_map(|(index, star)| {
+            let (dx, dy) = (star.x - origin.x, star.y - origin.y);
+            let along = dx * ux + dy * uy;
+            let across = (dx * uy - dy * ux).abs();
+            (along > 0.0 && across <= along * 1.73).then_some((index, along + across * 2.0))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(index, _)| index)
+}
+
+/// Siguiente cúmulo (Tab) o anterior (Mayús+Tab) en orden del mapa. `None` al salir por un
+/// extremo: el foco abandona el lienzo con normalidad.
+pub fn next_cluster(sky: &Sky, current: Option<usize>, forward: bool) -> Option<usize> {
+    let count = sky.clusters.len();
+    if count == 0 {
+        return None;
+    }
+    match (current, forward) {
+        (None, true) => Some(0),
+        (None, false) => Some(count - 1),
+        (Some(index), true) => (index + 1 < count).then_some(index + 1),
+        (Some(index), false) => index.checked_sub(1),
+    }
+}
+
+/* Texto accesible ---------------------------------------------------------- */
+
+fn plural(count: u64, one: &str, many: &str) -> String {
+    if count == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{} {many}", short_count(count))
+    }
+}
+
+/// Rótulo secundario de un cúmulo: entorno (y solo lectura), estado si no está en línea y
+/// latencia.
+pub fn cluster_meta(cluster: &Cluster) -> String {
+    let mut parts = vec![if cluster.read_only {
+        format!("{} · solo lectura", cluster.environment)
+    } else {
+        cluster.environment.clone()
+    }];
+    if !cluster.online() || cluster.pending {
+        parts.push(cluster.status_label().to_owned());
+    }
+    if let Some(latency) = cluster.latency_ms.filter(|_| cluster.online()) {
+        parts.push(format!("{latency} ms"));
+    }
+    parts.join(" · ")
+}
+
+pub fn describe_cluster(sky: &Sky, cluster: usize) -> String {
+    let Some(cluster) = sky.clusters.get(cluster) else {
+        return String::new();
+    };
+    let mut text = format!(
+        "Servidor {}, {}, {}, {}, {}, {}",
+        cluster.name,
+        cluster.code,
+        cluster.engine_name,
+        cluster.status_label(),
+        plural(cluster.count as u64, "base", "bases"),
+        cluster_meta(cluster),
+    );
+    if let Some(error) = cluster
+        .error
+        .as_ref()
+        .filter(|_| !cluster.online() && !cluster.pending)
+    {
+        text.push_str(&format!(". {error}"));
+    }
+    text
+}
+
+pub fn describe_star(sky: &Sky, star: usize) -> String {
+    let Some(item) = sky.stars.get(star) else {
+        return String::new();
+    };
+    let cluster = &sky.clusters[item.cluster];
+    format!(
+        "{}, {}, en {} ({}), {} y {}, magnitud {}{}. Intro para entrar",
+        item.name,
+        item.code,
+        cluster.name,
+        cluster.status_label(),
+        plural(item.tables, "tabla", "tablas"),
+        plural(item.views, "vista", "vistas"),
+        item.magnitude,
+        if item.failed { ", con error" } else { "" },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use arka_db_contract::connection::EnvironmentDto;
+    use arka_db_contract::map::DatabaseNodeDto;
+
+    use super::*;
+
+    pub fn server(id: &str, databases: &[(&str, u64)], status: ServerStatusDto) -> ServerNodeDto {
+        ServerNodeDto {
+            id: id.to_owned(),
+            name: format!("srv-{id}"),
+            engine: EngineKindDto::Postgres,
+            environment: EnvironmentDto::Dev,
+            status,
+            read_only: false,
+            latency_ms: Some(12),
+            databases: databases
+                .iter()
+                .map(|(name, tables)| DatabaseNodeDto {
+                    name: (*name).to_owned(),
+                    tables: *tables,
+                    views: 0,
+                    status: DatabaseStatusDto::Online,
+                })
+                .collect(),
+            last_error: None,
+        }
+    }
+
+    pub fn many(servers: usize, per: usize) -> Vec<ServerNodeDto> {
+        (0..servers)
+            .map(|s| {
+                let names: Vec<String> = (0..per).map(|d| format!("db{d}")).collect();
+                let databases: Vec<(&str, u64)> = names
+                    .iter()
+                    .enumerate()
+                    .map(|(d, name)| (name.as_str(), (d * 37 % 250) as u64))
+                    .collect();
+                server(&format!("c{s}"), &databases, ServerStatusDto::Online)
+            })
+            .collect()
+    }
+
+    fn sky(servers: &[ServerNodeDto]) -> Sky {
+        Sky::build(servers, |_| Look {
+            environment: "DEVELOPMENT".to_owned(),
+            ..Look::default()
+        })
+    }
+
+    #[test]
+    fn f_03_1_clusters_never_overlap_and_contain_their_stars() {
+        let sky = sky(&many(40, 12));
+        for (a, left) in sky.clusters.iter().enumerate() {
+            for star in left.stars() {
+                let star = &sky.stars[star];
+                assert_eq!(star.cluster, a);
+                let distance = (star.x - left.cx).hypot(star.y - left.cy);
+                assert!(distance < left.radius, "astro fuera de su cúmulo");
+            }
+            for right in &sky.clusters[a + 1..] {
+                assert!(
+                    !left.region().intersects(right.region()),
+                    "cúmulos solapados"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn f_03_1_brightest_star_sits_at_the_center_of_its_cluster() {
+        let servers = vec![server(
+            "c1",
+            &[("small", 1), ("huge", 900), ("mid", 40)],
+            ServerStatusDto::Online,
+        )];
+        let sky = sky(&servers);
+        let cluster = &sky.clusters[0];
+        let center = &sky.stars[cluster.first];
+        assert_eq!(center.name, "huge");
+        assert_eq!((center.x, center.y), (cluster.cx, cluster.cy));
+        assert_eq!(center.code, "S-01·2");
+        assert_eq!(sky.position("c1", "mid"), Some(cluster.first + 1));
+    }
+
+    #[test]
+    fn f_03_1_stars_inside_a_cluster_keep_their_distance() {
+        let offsets = cluster_offsets(60);
+        for (i, a) in offsets.iter().enumerate() {
+            for b in &offsets[i + 1..] {
+                assert!((a.0 - b.0).hypot(a.1 - b.1) > SPACING * 0.5);
+            }
+        }
+        assert!(cluster_radius(60) > cluster_radius(4));
+        assert_eq!(cluster_radius(0), MIN_RADIUS);
+    }
+
+    #[test]
+    fn f_03_1_down_servers_are_kept_with_their_error() {
+        let mut down = server("c2", &[], ServerStatusDto::Offline);
+        down.last_error = Some("conexión rechazada".to_owned());
+        let sky = sky(&[server("c1", &[("a", 3)], ServerStatusDto::Online), down]);
+        assert_eq!(sky.clusters.len(), 2);
+        assert!(!sky.clusters[1].online());
+        assert!(describe_cluster(&sky, 1).contains("conexión rechazada"));
+        assert!(describe_cluster(&sky, 1).contains("Sin conexión"));
+    }
+
+    #[test]
+    fn f_03_5_scale_200_servers_and_2000_bases_cull_to_the_viewport() {
+        let sky = sky(&many(200, 10));
+        assert_eq!(sky.stars.len(), 2_000);
+        let view = Rect::around(sky.clusters[0].cx, sky.clusters[0].cy, 200.0, 200.0);
+        let mut visible = Vec::new();
+        sky.query(view, &mut visible);
+        assert!(!visible.is_empty() && visible.len() < 100);
+        let first = sky.clusters[0].first;
+        let star = &sky.stars[first];
+        assert_eq!(sky.hit(star.x + 3.0, star.y, 10.0), Some(first));
+        assert_eq!(sky.hit_cluster(star.x, star.y), Some(0));
+    }
+
+    #[test]
+    fn f_03_6_arrows_move_to_the_nearest_star_and_tab_walks_clusters() {
+        let sky = sky(&many(6, 5));
+        let from = sky.clusters[0].first;
+        let right = step(&sky, from, Direction::Right).expect("hay astros a la derecha");
+        assert!(sky.stars[right].x > sky.stars[from].x);
+        assert_eq!(next_cluster(&sky, None, true), Some(0));
+        assert_eq!(next_cluster(&sky, Some(0), true), Some(1));
+        assert_eq!(next_cluster(&sky, Some(5), true), None);
+        assert_eq!(next_cluster(&sky, Some(0), false), None);
+        assert_eq!(next_cluster(&sky, None, false), Some(5));
+    }
+
+    #[test]
+    fn f_03_6_descriptions_name_base_server_and_volume() {
+        let sky = sky(&[server("c1", &[("shop", 44)], ServerStatusDto::Online)]);
+        let text = describe_star(&sky, 0);
+        assert!(text.starts_with("shop, S-01·1, en srv-c1 (En línea), 44 tablas"));
+        assert_eq!(cluster_meta(&sky.clusters[0]), "DEVELOPMENT · 12 ms");
+    }
+}

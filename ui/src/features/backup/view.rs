@@ -752,7 +752,7 @@ pub fn BackupDialog(
                     })}
                     <button
                         type="button"
-                        class="button button--primary"
+                        class="button button--danger"
                         disabled=move || runtime.job_busy.get() || restore_problem().is_some()
                         on:click=move |_| {
                             let destination_value = restore_destination.get_untracked().trim().to_owned();
@@ -901,6 +901,7 @@ pub fn BackupDialog(
                 aria-labelledby="backup-title"
                 tabindex="-1"
                 node_ref=dialog_ref
+                on:keydown=crate::features::wizard::dialog::tab_trap(dialog_ref)
             >
                 <div class="settings-header backup-header">
                     <div>
@@ -921,7 +922,7 @@ pub fn BackupDialog(
                             aria-label="Cerrar copias"
                             on:click=move |_| close()
                         >
-                            "✕"
+                            {crate::features::wizard::dialog::close_icon()}
                         </button>
                     </div>
                 </div>

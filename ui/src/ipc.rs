@@ -46,6 +46,10 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
+/// Respuestas sintéticas para previsualizar la UI en un navegador sin Tauri.
+#[cfg(feature = "demo")]
+mod demo;
+
 /// Error IPC normalizado. `code` es estable; `message` es para personas.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IpcError {
@@ -93,7 +97,13 @@ impl IpcError {
 }
 
 /// `true` dentro de la webview de Tauri; `false` al abrir `trunk serve` en un navegador.
+///
+/// Con la feature `demo`, el navegador también cuenta como listo: el IPC lo contesta el demo.
 pub fn is_tauri() -> bool {
+    #[cfg(feature = "demo")]
+    if demo::active() {
+        return true;
+    }
     internals().is_ok()
 }
 
@@ -118,6 +128,11 @@ async fn invoke_args<T: DeserializeOwned>(
     command: &str,
     args: &js_sys::Object,
 ) -> Result<T, IpcError> {
+    #[cfg(feature = "demo")]
+    if demo::active() {
+        return demo::invoke_command(command, args).and_then(demo::decode);
+    }
+
     let internals = internals()?;
 
     let invoke_fn = js_sys::Reflect::get(&internals, &JsValue::from_str("invoke"))
@@ -146,6 +161,11 @@ async fn invoke<T: DeserializeOwned>(
     command: &str,
     request: &DispatchRequest,
 ) -> Result<T, IpcError> {
+    #[cfg(feature = "demo")]
+    if demo::active() {
+        return demo::dispatch(request).and_then(demo::decode);
+    }
+
     let args = js_sys::Object::new();
     let request_value = request
         .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
@@ -804,6 +824,19 @@ pub async fn execute_query_stream<F>(
 where
     F: FnMut(StreamEvent) + 'static,
 {
+    #[cfg(feature = "demo")]
+    if demo::active() {
+        let message = ExecuteQuery {
+            connection,
+            database,
+            sql,
+            max_rows,
+            continue_on_error,
+            confirmation,
+        };
+        return demo::execute_stream(request_id, message, on_event).await;
+    }
+
     let handle = channel(on_event)?;
     let request = command(&ExecuteQuery {
         connection,

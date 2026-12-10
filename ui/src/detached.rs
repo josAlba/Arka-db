@@ -137,6 +137,10 @@ enum Status {
 /// Pantalla completa de la ventana independiente: solo el editor y sus resultados.
 #[component]
 pub fn DetachedScreen(query: DetachedQuery) -> impl IntoView {
+    // La señal de idioma nace en el primer acceso y queda ligada al dueño reactivo de ese
+    // momento. Se toca aquí, en la raíz de la ventana, para que no nazca dentro de la vista
+    // «Comprobando…» y se libere al pasar a «Lista» (pánico «already been disposed»).
+    let _ = crate::i18n::language();
     let workspace = Workspace::new();
     provide_context(workspace);
     let shell = Shell::new();

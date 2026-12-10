@@ -936,7 +936,11 @@ pub fn RedisView() -> impl IntoView {
                             />
                             <button
                                 type="submit"
-                                class="button button--primary"
+                                class=move || if requires_confirm.get() {
+                                    "button button--danger"
+                                } else {
+                                    "button button--primary"
+                                }
                                 disabled=move || {
                                     state.running.get()
                                         || state.command.get().trim().is_empty()

@@ -1,0 +1,148 @@
+/* Configuración ----------------------------------------------------------
+ * La placa, la cabecera y las pestañas vienen de la gramática común de diálogo (wizard.css).
+ * Aquí solo el formulario: secciones con etiqueta de carta y controles estándar tematizados.
+ */
+
+.settings-header .icon-button {
+  margin: -4px -8px 0 0;
+}
+
+.assistant__header h2 {
+  font-size: var(--text-16);
+}
+
+.settings-dialog {
+  width: min(680px, 100%);
+}
+
+#settings-panel {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.settings-form {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-height: 0;
+  padding: var(--space-5) var(--space-5) 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.settings-form > * {
+  flex: none;
+}
+
+.settings-avatar,
+.settings-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+/* La acción de guardar del formulario hace de pie del diálogo: queda fija abajo. */
+.settings-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.settings-form > .settings-actions:last-child {
+  position: sticky;
+  bottom: 0;
+  margin: auto calc(var(--space-5) * -1) 0;
+  padding: var(--space-3) var(--space-5);
+  border-top: 1px solid var(--hairline);
+  background: var(--bg-1);
+}
+
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  color: var(--fg-2);
+  font-size: var(--text-12);
+  font-weight: 600;
+}
+
+.form-field .field {
+  font-weight: 400;
+}
+
+.form-field input[type="number"].field {
+  max-width: 160px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.form-hint {
+  color: var(--fg-3);
+  font-size: var(--text-12);
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+.form-status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--fg-2);
+  font-size: var(--text-13);
+}
+
+.form-status--ok {
+  color: var(--ok);
+}
+
+.form-status--error {
+  color: var(--danger);
+}
+
+.model-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 200px;
+  overflow: auto;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-8);
+  background: var(--bg-0);
+}
+
+.model-list__item {
+  display: flex;
+  flex: none;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 7px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: none;
+  color: var(--fg-1);
+  font-size: var(--text-13);
+  text-align: left;
+  cursor: pointer;
+}
+
+.model-list__item:last-child {
+  border-bottom: 0;
+}
+
+.model-list__item:hover {
+  background: var(--bg-2);
+}
+
+.model-list__item[aria-selected="true"] {
+  background: var(--selection);
+}
+
+.model-list__size {
+  color: var(--fg-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-12);
+  font-variant-numeric: tabular-nums;
+}

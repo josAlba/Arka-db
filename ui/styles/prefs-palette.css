@@ -1,0 +1,328 @@
+/* Preferencias de la UI -------------------------------------------------- */
+
+:root {
+  /* El editor y el grid leen este token; Ajustes lo sobrescribe en <html>. */
+  --editor-font-size: 13px;
+}
+
+/* La densidad compacta reduce espacios de chrome, nunca la altura de las tablas
+   virtualizadas (el grid SQL mantiene ROW_HEIGHT = 28 px). */
+:root[data-density="compact"] .tree-row {
+  height: 20px;
+}
+
+:root[data-density="compact"] .side-nav__item,
+:root[data-density="compact"] .column-footer {
+  padding-top: var(--space-1);
+  padding-bottom: var(--space-1);
+}
+
+:root[data-density="compact"] .settings-form {
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+}
+
+:root[data-density="compact"] .popover__item,
+:root[data-density="compact"] .command-palette__item {
+  padding-top: 5px;
+  padding-bottom: 5px;
+}
+
+:root[data-density="compact"] .data-cell {
+  height: 26px;
+}
+
+/* El tamaño de fuente del editor es una preferencia; el grid conserva su fila fija. */
+.sql-editor__gutter,
+.sql-editor__highlight,
+.sql-editor__input,
+.sql-editor__empty {
+  font-size: var(--editor-font-size, 13px);
+}
+
+.query-grid,
+.data-grid {
+  font-size: var(--editor-font-size, 13px);
+}
+
+.query-grid tbody td,
+.data-cell {
+  line-height: 1;
+}
+
+/* Lanzador de la paleta: mismo aspecto que el antiguo campo de búsqueda. */
+.global-search--launcher {
+  width: 100%;
+  min-height: 38px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.global-search--launcher:hover {
+  border-color: var(--line-strong);
+}
+
+.global-search--launcher:focus-visible {
+  border-color: var(--accent);
+  outline-offset: 0;
+}
+
+.global-search__placeholder {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Paleta de comandos ----------------------------------------------------
+ * Placa y backdrop de la gramática común de diálogo (wizard.css); aquí, su posición y su lista.
+ */
+
+.command-palette {
+  z-index: 50;
+  align-items: flex-start;
+  padding: 12vh var(--space-4) var(--space-4);
+}
+
+.command-palette__panel {
+  width: min(640px, 100%);
+  max-height: min(70vh, 600px);
+}
+
+.command-palette__search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--hairline);
+  color: var(--fg-3);
+}
+
+.command-palette__search svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.command-palette__search input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--fg-1);
+  font-size: var(--text-16);
+}
+
+.command-palette__search input::placeholder {
+  color: var(--fg-3);
+}
+
+.command-palette__search kbd,
+.command-palette__footer kbd {
+  padding: 1px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-8);
+  color: var(--fg-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-11);
+}
+
+.command-palette__list {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-2);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.command-palette__section {
+  padding: var(--space-3) var(--space-2) var(--space-1);
+  color: var(--fg-3);
+  font-size: var(--text-11);
+  font-weight: 600;
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+}
+
+.command-palette__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  padding: 8px var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-8);
+  background: none;
+  color: var(--fg-1);
+  text-align: left;
+  cursor: pointer;
+}
+
+.command-palette__item:hover {
+  background: var(--bg-2);
+}
+
+.command-palette__item[aria-selected="true"] {
+  border-color: color-mix(in oklab, var(--accent) 55%, transparent);
+  background: var(--selection);
+}
+
+.command-palette__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  color: var(--fg-3);
+}
+
+.command-palette__item[aria-selected="true"] .command-palette__icon,
+.command-palette__item[aria-selected="true"] .command-palette__glyph {
+  color: var(--accent);
+}
+
+.command-palette__glyph {
+  color: var(--fg-2);
+  font-family: var(--font-mono);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.command-palette__label {
+  overflow: hidden;
+  font-size: var(--text-13);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.command-palette__detail {
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--fg-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-11);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.command-palette__empty {
+  padding: var(--space-5) var(--space-4);
+  color: var(--fg-3);
+  font-size: var(--text-13);
+  text-align: center;
+}
+
+.command-palette__footer {
+  flex: none;
+  padding: var(--space-2) var(--space-4);
+  border-top: 1px solid var(--hairline);
+  color: var(--fg-3);
+  font-size: var(--text-12);
+}
+
+/* Ajustes General/Editor: secciones con etiqueta de carta y controles estándar. */
+
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding-bottom: var(--space-4);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.settings-section h3 {
+  margin: 0;
+}
+
+.settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.form-label {
+  color: var(--fg-2);
+  font-size: var(--text-12);
+  font-weight: 600;
+}
+
+/* Grupo de radios como control segmentado: el radio nativo sigue visible y accesible. */
+.settings-choice {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  align-self: flex-start;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-8);
+  background: var(--bg-0);
+}
+
+.settings-option,
+.settings-check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--fg-1);
+  font-size: var(--text-13);
+}
+
+.settings-option {
+  padding: 5px 12px 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  color: var(--fg-2);
+  cursor: pointer;
+  transition: background-color var(--motion-quick), color var(--motion-quick);
+}
+
+.settings-option:hover {
+  color: var(--fg-1);
+}
+
+.settings-option:has(input:checked) {
+  border-color: color-mix(in oklab, var(--accent) 55%, transparent);
+  background: var(--selection);
+  color: var(--fg-1);
+}
+
+.settings-option:has(input:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.settings-check {
+  align-self: flex-start;
+  cursor: pointer;
+}
+
+.form-error {
+  color: var(--danger);
+  font-size: var(--text-12);
+}
+
+/* Movimiento reducido: gana a cualquier animación o transición de componente. */
+:root[data-reduce-motion="true"] {
+  --motion-instant: var(--motion-reduced);
+  --motion-quick: var(--motion-reduced);
+  --motion-smooth: var(--motion-reduced);
+  --motion-spring-snappy: var(--motion-reduced);
+  --motion-spring-soft: var(--motion-reduced);
+  --motion-draw: var(--motion-reduced);
+  --motion-dawn: var(--motion-reduced);
+}
+
+:root[data-reduce-motion="true"] *,
+:root[data-reduce-motion="true"] *::before,
+:root[data-reduce-motion="true"] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+

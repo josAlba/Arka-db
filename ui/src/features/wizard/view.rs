@@ -7,6 +7,7 @@ use arka_db_contract::driver::{DriverDescriptorDto, DriverStatusDto, EngineFamil
 use leptos::prelude::*;
 
 use super::catalog;
+use super::dialog::{check_icon, close_icon, lock_icon, tab_trap};
 use super::model::{Form, SshMethod, Step};
 use crate::features::icons::{engine, ConnectionIcon, CUSTOM};
 use crate::features::logos::{self, Logo};
@@ -101,7 +102,7 @@ fn driver_icon(driver: &DriverDescriptorDto) -> AnyView {
         let color = kind
             .map(|kind| format!("var(--engine-{})", engine(kind).0))
             .unwrap_or_else(|| "var(--brand-300)".to_owned());
-        return view! { <Logo svg=Some(svg) size=40 color=color /> }.into_any();
+        return view! { <Logo svg=Some(svg) size=28 color=color /> }.into_any();
     }
     view! {
         <span class="wz-driver__mark" aria-hidden="true">
@@ -173,14 +174,11 @@ fn driver_card(
                         {status}
                     </span>
                 </span>
-                <span class="wz-driver__meta">{format!("{family} · {protocol}")}</span>
-                <span class="wz-driver__meta">{format!("Transporte: {transports}")}</span>
-                <span class="wz-driver__meta">"Requiere "{version}</span>
+                <span class="wz-driver__meta" title=format!("Transporte: {transports} · Requiere {version}")>
+                    {format!("{family} · {protocol}")}
+                </span>
                 {planned.then(|| view! {
-                    <span class="wz-driver__roadmap">
-                        <span aria-hidden="true">"◇ "</span>
-                        "Hoja de ruta · aún no conectable"
-                    </span>
+                    <span class="wz-driver__roadmap">"Hoja de ruta · aún no conectable"</span>
                 })}
             </span>
         </button>
@@ -705,10 +703,14 @@ fn summary_step(form: RwSignal<Form>) -> impl IntoView {
         <div class="wz-summary">
             <ConnectionIcon engine_kind=draft.engine icon=draft.icon.clone() color=draft.color.clone() size=48 />
             <div>
-                <strong>{draft.name}</strong>
-                <p>{format!("{} · {target}", engine(draft.engine).1)}</p>
+                <strong class="wz-summary__name">{draft.name}</strong>
+                <p>
+                    {engine(draft.engine).1}
+                    " · "
+                    <span class="wz-summary__target">{target}</span>
+                </p>
                 <p>{display_environment_label(draft.environment, draft.environment_label.as_deref())}</p>
-                {draft.read_only.unwrap_or(false).then(|| view! { <p>"🔒 Solo lectura"</p> })}
+                {draft.read_only.unwrap_or(false).then(|| view! { <p>{lock_icon()}"Solo lectura"</p> })}
                 {tunnel.map(|tunnel| view! { <p>{format!("Túnel SSH: {tunnel}")}</p> })}
                 {has_secret.then(|| view! { <p>"Las contraseñas se guardan en el llavero del sistema."</p> })}
             </div>
@@ -759,6 +761,10 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
     let loading = RwSignal::new(editing.is_some());
     let loaded = RwSignal::new(editing.is_none());
     let close = move || workspace.dialog.set(None);
+    // Confirmación al guardar una conexión nueva: nombre guardado mientras se muestra.
+    let saved = RwSignal::new(None::<String>);
+    let dialog_ref = NodeRef::<leptos::html::Div>::new();
+    let done_ref = NodeRef::<leptos::html::Button>::new();
 
     if let Some(id) = editing.clone() {
         wasm_bindgen_futures::spawn_local(async move {
@@ -821,6 +827,7 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
                 };
                 match result {
                     Ok(id) => {
+                        workspace.refresh();
                         if let (true, Some(id)) = (creating, id) {
                             workspace.add_pending_connection(
                                 id,
@@ -828,9 +835,11 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
                                 draft.engine,
                                 draft.environment,
                             );
+                            let _ = outcome.try_set(None);
+                            let _ = saved.try_set(Some(draft.name.clone()));
+                        } else {
+                            workspace.dialog.set(None);
                         }
-                        workspace.refresh();
-                        workspace.dialog.set(None);
                     }
                     Err(error) => {
                         let _ = outcome.try_set(Some(Outcome::Bad(error.message().to_owned())));
@@ -855,17 +864,20 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
         outcome.get().map(|outcome| match outcome {
             Outcome::Busy(text) => view! { <p class="wz-status">{text}</p> }.into_any(),
             Outcome::Good(text) => {
-                view! { <p class="wz-status wz-status--good">"✓ " {text}</p> }.into_any()
+                view! { <p class="wz-status wz-status--good" role="status">{check_icon()} {text}</p> }.into_any()
             }
             Outcome::Bad(text) => {
-                view! { <p class="wz-status wz-status--bad">"✕ " {text}</p> }.into_any()
+                view! { <p class="wz-status wz-status--bad" role="alert">{close_icon()} {text}</p> }.into_any()
             }
         })
     };
 
     let body = if appearance.is_some() {
         view! {
-            <header class="wz-header"><h2>{move || format!("Color e icono de {}", form.with(|f| f.name.clone()))}</h2></header>
+            <header class="wz-header">
+                <h2>{move || format!("Color e icono de {}", form.with(|f| f.name.clone()))}</h2>
+                <p class="wz-hint">"El color y el icono identifican la placa; nunca indican su estado."</p>
+            </header>
             <div class="wz-body">{look_fields(form)} {status}</div>
             <footer class="wz-footer">
                 <button type="button" class="button button--ghost" on:click=move |_| close()>"Cancelar"</button>
@@ -934,15 +946,17 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
         view! {
             <header class="wz-header">
                 <h2>{title}</h2>
-                <ol class="wz-steps">
+                <ol class="wz-steps" aria-label="Pasos">
                     {Step::ALL
                         .into_iter()
                         .map(|item| view! {
                             <li
                                 class:is-on=move || step.get() == item
                                 class:is-done=move || { step.get().index() > item.index() }
+                                aria-current=move || (step.get() == item).then_some("step")
                             >
-                                {item.title()}
+                                <span class="wz-steps__index">{format!("{:02}", item.index() + 1)}</span>
+                                <span>{item.title()}</span>
                             </li>
                         })
                         .collect_view()}
@@ -993,6 +1007,49 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
         .into_any()
     };
 
+    let compact = appearance.is_some();
+    let add_another = move |_| {
+        form.set(Form::default());
+        step.set(Step::Engine);
+        outcome.set(None);
+        saved.set(None);
+    };
+    let saved_view = move || {
+        saved.get().map(|name| {
+            request_animation_frame(move || {
+                if let Some(button) = done_ref.get_untracked() {
+                    let _ = button.focus();
+                }
+            });
+            view! {
+                <section class="wz-saved" role="status" aria-live="polite">
+                    <span class="wz-saved__mark">{check_icon()}</span>
+                    <h3>{name}</h3>
+                    <p>
+                        "Conexión guardada. Ya aparece en la carta y en la columna de servidores; "
+                        "las contraseñas quedan en el llavero del sistema."
+                    </p>
+                </section>
+                <footer class="wz-footer">
+                    <button type="button" class="button button--ghost" on:click=add_another>
+                        "Añadir otra"
+                    </button>
+                    <button type="button" class="button button--primary" node_ref=done_ref
+                        on:click=move |_| close()>
+                        "Ver en la carta"
+                    </button>
+                </footer>
+            }
+        })
+    };
+
+    // Foco inicial dentro del diálogo para que Tab quede atrapado desde el principio.
+    request_animation_frame(move || {
+        if let Some(dialog) = dialog_ref.get_untracked() {
+            let _ = dialog.focus();
+        }
+    });
+
     view! {
         <div class="wz-backdrop" on:click=move |_| {
             if !busy() {
@@ -1001,12 +1058,19 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
         }>
             <div
                 class="wz"
+                class:wz--compact=compact
                 role="dialog"
                 aria-modal="true"
                 aria-label="Conexión"
+                tabindex="-1"
+                node_ref=dialog_ref
+                on:keydown=tab_trap(dialog_ref)
                 on:click=|event| event.stop_propagation()
             >
-                {body}
+                <div class="wz-flow" class:is-hidden=move || saved.with(Option::is_some)>
+                    {body}
+                </div>
+                {saved_view}
             </div>
         </div>
     }

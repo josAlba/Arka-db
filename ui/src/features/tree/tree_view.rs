@@ -9,7 +9,10 @@ use wasm_bindgen::JsCast;
 use crate::features::backup::supports_backup;
 use crate::features::icons::{identity, ConnectionIcon};
 use crate::features::logos::{self, Logo};
+use crate::features::map::glyphs::{self, CHEVRON, CLOSE, COPY, LOCK, PENCIL, STAR};
+use crate::features::map::sky_link::{set_sky_focus, sky_focus, SkyFocus};
 use crate::features::map::{Dialog, Workspace};
+use crate::features::tree::keyboard::{self, Nav, NavRow};
 use crate::features::tree::model::{self, Row, RowKind};
 use crate::i18n::{t, tf};
 use crate::ipc;
@@ -49,7 +52,10 @@ fn connection_actions(
     name: String,
     favorite: bool,
     engine: Option<EngineKindDto>,
+    tabbable: Signal<bool>,
 ) -> impl IntoView {
+    // Roving tabindex (issue #76): las acciones solo entran en la tabulación de la fila activa.
+    let tab = move || if tabbable.get() { "0" } else { "-1" };
     let toggle = {
         let id = id.clone();
         move |_| {
@@ -149,27 +155,34 @@ fn connection_actions(
                 aria-pressed=favorite.to_string()
                 aria-label=favorite_aria
                 title=favorite_title
+                tabindex=tab
                 on:click=toggle
             >
-                {if favorite { "★" } else { "☆" }}
+                {if favorite {
+                    glyphs::filled(STAR, 13).into_any()
+                } else {
+                    glyphs::stroke(STAR, 13).into_any()
+                }}
             </button>
             <button
                 type="button"
                 class="tree-row__action"
                 aria-label=move || t("sidebar.edit")
                 title=move || t("sidebar.edit")
+                tabindex=tab
                 on:click=edit
             >
-                "✎"
+                {glyphs::stroke(PENCIL, 13)}
             </button>
             <button
                 type="button"
                 class="tree-row__action"
                 aria-label=move || t("sidebar.duplicate")
                 title=move || t("sidebar.duplicate")
+                tabindex=tab
                 on:click=duplicate
             >
-                "⧉"
+                {glyphs::stroke(COPY, 13)}
             </button>
             {engine.filter(|kind| supports_backup(*kind)).map(|_| view! {
                 <button
@@ -177,14 +190,15 @@ fn connection_actions(
                     class="tree-row__action"
                     aria-label=move || t("sidebar.backup")
                     title=move || t("sidebar.backup")
+                    tabindex=tab
                     on:click=copies
                 >
-                    <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
                         <path
                             d="M4 7h16v12H4zM3 4h18v3H3zM9 11h6"
                             fill="none"
                             stroke="currentColor"
-                            stroke-width="2"
+                            stroke-width="1.75"
                             stroke-linecap="round"
                             stroke-linejoin="round"
                         ></path>
@@ -196,15 +210,125 @@ fn connection_actions(
                 class="tree-row__action tree-row__action--danger"
                 aria-label=move || t("sidebar.delete")
                 title=move || t("sidebar.delete")
+                tabindex=tab
                 on:click=delete
             >
-                "✕"
+                {glyphs::stroke(CLOSE, 13)}
             </button>
         </div>
     }
 }
 
-fn row_view(workspace: Workspace, row: Row) -> impl IntoView {
+/// Abre, selecciona o alterna una fila: lo mismo con clic que con Enter/Espacio.
+fn activate(workspace: Workspace, key: &str, kind: &RowKind, expandable: bool) {
+    match kind {
+        RowKind::Table(table) | RowKind::View(table) => workspace.select(table.clone()),
+        RowKind::Database(db) => {
+            workspace.origin.set((50.0, 50.0));
+            workspace.enter(db.clone());
+            if !workspace.expanded.with_untracked(|set| set.contains(key)) {
+                toggle(workspace, key, kind);
+            }
+        }
+        _ if expandable => toggle(workspace, key, kind),
+        _ => {}
+    }
+}
+
+/// Servidor o base del cielo que representa una fila (las demás no tienen astro).
+fn sky_target(kind: &RowKind) -> Option<SkyFocus> {
+    match kind {
+        RowKind::Connection(id) => Some(SkyFocus {
+            connection: id.clone(),
+            database: None,
+        }),
+        RowKind::Database(db) => Some(SkyFocus {
+            connection: db.connection.clone(),
+            database: Some(db.database.clone()),
+        }),
+        _ => None,
+    }
+}
+
+/// La fila de conexión se marca con cualquier foco de su servidor; la de base, con el suyo.
+fn sky_matches(row: Option<&SkyFocus>, focus: Option<&SkyFocus>) -> bool {
+    match (row, focus) {
+        (Some(row), Some(focus)) => {
+            row.connection == focus.connection
+                && (row.database.is_none() || row.database == focus.database)
+        }
+        _ => false,
+    }
+}
+
+/// Identidad de una fila para `<For>`: todo menos `expanded`. Expandir o contraer no recrea
+/// la fila, así que el foco no se pierde (issue #76); `expanded` se lee de forma reactiva.
+fn identity_key(row: &Row) -> Row {
+    let mut identity = row.clone();
+    identity.expanded = false;
+    identity
+}
+
+/// Nombre accesible de la fila: sin los nombres de sus botones de acción.
+fn row_aria_label(row: &Row) -> String {
+    let mut parts = vec![row.label.clone()];
+    parts.extend(row.code.clone());
+    if let Some(status) = row.status {
+        parts.push(status.label().to_owned());
+    }
+    if row.read_only {
+        parts.push("solo lectura".to_owned());
+    }
+    if !row.detail.is_empty() {
+        parts.push(row.detail.clone());
+    }
+    parts.extend(row.size.clone());
+    parts.join(", ")
+}
+
+/// Enfoca la fila `index` entre las visibles (orden del DOM = orden de `rows`).
+fn focus_row(scroller: NodeRef<leptos::html::Div>, index: usize) {
+    request_animation_frame(move || {
+        let Some(item) = scroller
+            .get_untracked()
+            .and_then(|root| root.query_selector_all("[role=treeitem]").ok())
+            .and_then(|items| items.item(index as u32))
+        else {
+            return;
+        };
+        if let Ok(element) = item.dyn_into::<web_sys::HtmlElement>() {
+            let _ = element.focus();
+        }
+    });
+}
+
+/// `true` si el foco del documento se ha perdido (está en `body` o en ningún sitio).
+fn focus_is_lost() -> bool {
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return false;
+    };
+    match document.active_element() {
+        None => true,
+        Some(active) => document.body().is_some_and(|body| {
+            let body: &web_sys::Element = body.as_ref();
+            &active == body
+        }),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Roving {
+    /// Fila tabulable (roving tabindex).
+    tab_key: Memo<Option<String>>,
+    /// Filas abiertas ahora mismo.
+    open: Memo<std::collections::HashSet<String>>,
+    /// Fila activa elegida por el usuario.
+    active: RwSignal<Option<String>>,
+    /// El foco estaba dentro del árbol: si su fila se recrea, el foco vuelve a ella.
+    inside: StoredValue<bool>,
+}
+
+fn row_view(workspace: Workspace, roving: Roving, row: Row) -> impl IntoView {
     let selected_table = match &row.kind {
         RowKind::Table(table) | RowKind::View(table) => Some(table.clone()),
         _ => None,
@@ -223,22 +347,33 @@ fn row_view(workspace: Workspace, row: Row) -> impl IntoView {
             })
     };
     let selected_class = is_selected.clone();
-    let (key, kind) = (row.key.clone(), row.kind.clone());
-    let (chevron_key, chevron_kind) = (row.key.clone(), row.kind.clone());
+    let key = StoredValue::new(row.key.clone());
+    let kind = StoredValue::new(row.kind.clone());
     let expandable = row.expandable;
 
-    let activate = move |_| match &kind {
-        RowKind::Table(table) | RowKind::View(table) => workspace.select(table.clone()),
-        RowKind::Database(db) => {
-            workspace.origin.set((50.0, 50.0));
-            workspace.enter(db.clone());
-            if !workspace.expanded.with_untracked(|set| set.contains(&key)) {
-                toggle(workspace, &key, &kind);
-            }
-        }
-        _ if expandable => toggle(workspace, &key, &kind),
-        _ => {}
+    let expanded = move || {
+        expandable
+            && roving
+                .open
+                .with(|open| key.with_value(|key| open.contains(key)))
     };
+    let tabbable = Signal::derive(move || {
+        roving
+            .tab_key
+            .with(|tab| key.with_value(|key| tab.as_deref() == Some(key.as_str())))
+    });
+
+    let node = NodeRef::<leptos::html::Div>::new();
+    // Si la fila activa se recrea (p. ej. cambia su tamaño o su favorito) y el foco se había
+    // quedado en el árbol, vuelve a ella en lugar de caer en `body`.
+    Effect::new(move |_| {
+        let Some(element) = node.get() else {
+            return;
+        };
+        if tabbable.get_untracked() && roving.inside.get_value() && focus_is_lost() {
+            let _ = element.focus();
+        }
+    });
 
     let title = row.label.clone();
     let connection = match &row.kind {
@@ -249,29 +384,61 @@ fn row_view(workspace: Workspace, row: Row) -> impl IntoView {
     let favorite = row.favorite;
     let size_percent = row.size_percent;
     let engine = row.look.as_ref().map(|(kind, _, _)| *kind);
+    let aria_label = row_aria_label(&row);
+    let kind_class = format!("tree-row tree-row--{}", icon(&row.kind));
+    let status = row.status;
+    let online = status.is_none_or(|status| status == model::RowStatus::Online);
+    // Un servidor caído muestra su estado en texto en lugar de `host:puerto`.
+    let detail = match status {
+        Some(status) if !online => status.label().to_owned(),
+        _ => row.detail.clone(),
+    };
     view! {
         <div
-            class="tree-row"
-            class:tree-row--production=row.production
+            class=kind_class
             class:tree-row--selected=selected_class
+            class:tree-row--down=!online
+            class:tree-row--sky=move || {
+                let mine = kind.with_value(sky_target);
+                sky_focus().with(|focus| sky_matches(mine.as_ref(), focus.as_ref()))
+            }
             role="treeitem"
+            node_ref=node
+            tabindex=move || if tabbable.get() { "0" } else { "-1" }
             attr:aria-level=row.depth + 1
+            aria-label=aria_label
             aria-selected=move || is_selected().to_string()
-            aria-expanded=row.expandable.then(|| row.expanded.to_string())
+            aria-expanded=move || expandable.then(|| expanded().to_string())
             style=format!("--depth:{}", row.depth)
+            on:focusin=move |_| {
+                let current = key.get_value();
+                if roving.active.with_untracked(|active| active.as_deref() != Some(current.as_str())) {
+                    roving.active.set(Some(current));
+                }
+                // Espejo accesible del cielo: el servidor o la base enfocada aquí se enfoca allí.
+                if let Some(focus) = kind.with_value(sky_target) {
+                    set_sky_focus(Some(focus));
+                }
+            }
         >
-            <button
-                type="button"
+            <span
                 class="tree-row__chevron"
-                class:tree-row__chevron--open=row.expanded
-                class:tree-row__chevron--none=!row.expandable
-                tabindex="-1"
-                aria-label=move || t("sidebar.expand")
-                on:click=move |_| toggle(workspace, &chevron_key, &chevron_kind)
+                class:tree-row__chevron--open=expanded
+                class:tree-row__chevron--none=!expandable
+                aria-hidden="true"
+                on:click=move |_| {
+                    key.with_value(|key| kind.with_value(|kind| toggle(workspace, key, kind)))
+                }
             >
-                "›"
-            </button>
-            <button type="button" class="tree-row__main" on:click=activate title=title>
+                {glyphs::stroke(CHEVRON, 12)}
+            </span>
+            <span
+                class="tree-row__main"
+                title=title
+                on:click=move |_| {
+                    key.with_value(|key| kind.with_value(|kind| activate(workspace, key, kind, expandable)))
+                }
+            >
                 {match row.look {
                     Some((kind, custom, color)) => {
                         // El logo oficial solo sustituye al monograma; el icono elegido manda.
@@ -279,7 +446,7 @@ fn row_view(workspace: Workspace, row: Row) -> impl IntoView {
                             Some(svg) => view! {
                                 <Logo
                                     svg=Some(svg)
-                                    size=16
+                                    size=15
                                     color=identity(kind, color.as_deref())
                                 />
                             }
@@ -296,6 +463,13 @@ fn row_view(workspace: Workspace, row: Row) -> impl IntoView {
                     .into_any(),
                 }}
                 <span class="tree-row__label">{row.label}</span>
+                {status.map(|status| view! {
+                    <span
+                        class=format!("tree-row__status tree-row__status--{}", status.class())
+                        title=status.label()
+                        aria-hidden="true"
+                    ></span>
+                })}
                 {move || {
                     loading_db
                         .as_ref()
@@ -305,11 +479,14 @@ fn row_view(workspace: Workspace, row: Row) -> impl IntoView {
                         })
                 }}
                 {row.read_only.then(|| view! {
-                    <span class="tree-row__lock" title=move || t("sidebar.read_only")>
-                        "🔒 " {move || t("sidebar.read_only")}
+                    <span class="tree-row__lock" title=move || t("sidebar.read_only") aria-hidden="true">
+                        {glyphs::stroke(LOCK, 12)}
                     </span>
                 })}
-                <span class="tree-row__detail">{row.detail}</span>
+                <span class="tree-row__detail" aria-hidden="true">{detail}</span>
+                {row.code.map(|code| view! {
+                    <span class="tree-row__code arka-mono" aria-hidden="true">{code}</span>
+                })}
                 {row.size.map(|size| {
                     let fill = size_percent
                         .map(|percent| format!("--size-fill:{percent}%"))
@@ -318,11 +495,11 @@ fn row_view(workspace: Workspace, row: Row) -> impl IntoView {
                         .map(|percent| format!("{size} · {percent} % del mayor de la carpeta"))
                         .unwrap_or_else(|| size.clone());
                     view! {
-                        <span class="tree-row__size" style=fill title=title>{size}</span>
+                        <span class="tree-row__size arka-mono" style=fill title=title aria-hidden="true">{size}</span>
                     }
                 })}
-            </button>
-            {connection.map(|id| connection_actions(workspace, id, connection_name, favorite, engine))}
+            </span>
+            {connection.map(|id| connection_actions(workspace, id, connection_name, favorite, engine, tabbable))}
         </div>
     }
 }
@@ -349,6 +526,127 @@ pub fn TreeView() -> impl IntoView {
                 })
             })
         })
+    });
+
+    let active = RwSignal::new(None::<String>);
+    let tab_key = Memo::new(move |_| {
+        rows.with(|rows| {
+            let index = active.with(|active| {
+                active
+                    .as_ref()
+                    .and_then(|key| rows.iter().position(|row| &row.key == key))
+            });
+            keyboard::tab_stop(rows.len(), index).map(|index| rows[index].key.clone())
+        })
+    });
+    let open = Memo::new(move |_| {
+        rows.with(|rows| {
+            rows.iter()
+                .filter(|row| row.expanded)
+                .map(|row| row.key.clone())
+                .collect()
+        })
+    });
+    let roving = Roving {
+        tab_key,
+        open,
+        active,
+        inside: StoredValue::new(false),
+    };
+
+    // Patrón ARIA tree (issue #76): flechas, Home/End, Enter/Espacio, expandir y contraer.
+    let on_keydown = move |event: web_sys::KeyboardEvent| {
+        if event.alt_key() || event.ctrl_key() || event.meta_key() {
+            return;
+        }
+        // Solo las teclas pulsadas sobre una fila; las de sus botones siguen su curso.
+        let on_row = event
+            .target()
+            .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+            .and_then(|element| element.get_attribute("role"))
+            .is_some_and(|role| role == "treeitem");
+        if !on_row {
+            return;
+        }
+        let (nav_rows, current) = rows.with_untracked(|rows| {
+            let nav: Vec<NavRow> = rows
+                .iter()
+                .map(|row| NavRow {
+                    depth: row.depth,
+                    expandable: row.expandable,
+                    expanded: row.expanded,
+                })
+                .collect();
+            let current = tab_key
+                .with_untracked(|tab| {
+                    tab.as_ref()
+                        .and_then(|key| rows.iter().position(|row| &row.key == key))
+                })
+                .unwrap_or(0);
+            (nav, current)
+        });
+        let target_row = |index: usize| rows.with_untracked(|rows| rows.get(index).cloned());
+        match keyboard::navigate(&nav_rows, current, &event.key()) {
+            Nav::Ignore => return,
+            Nav::Focus(index) => {
+                if let Some(row) = target_row(index) {
+                    active.set(Some(row.key));
+                    focus_row(scroller, index);
+                }
+            }
+            Nav::Expand(index) | Nav::Collapse(index) => {
+                if let Some(row) = target_row(index) {
+                    toggle(workspace, &row.key, &row.kind);
+                }
+            }
+            Nav::Activate(index) => {
+                if let Some(row) = target_row(index) {
+                    activate(workspace, &row.key, &row.kind, row.expandable);
+                }
+            }
+        }
+        event.prevent_default();
+    };
+
+    // ↓ desde el filtro entra en el árbol por la fila tabulable.
+    let filter_keydown = move |event: web_sys::KeyboardEvent| {
+        if event.key() != "ArrowDown" {
+            return;
+        }
+        let index = rows.with_untracked(|rows| {
+            tab_key.with_untracked(|tab| {
+                tab.as_ref()
+                    .and_then(|key| rows.iter().position(|row| &row.key == key))
+            })
+        });
+        if let Some(index) = index {
+            event.prevent_default();
+            focus_row(scroller, index);
+        }
+    };
+
+    // Lo que se enfoca en el cielo se lleva a la vista en la columna (sin robarle el foco).
+    Effect::new(move |_| {
+        if sky_focus().with(Option::is_none) {
+            return;
+        }
+        request_animation_frame(move || {
+            let Some(root) = scroller.get_untracked() else {
+                return;
+            };
+            let focused_here = web_sys::window()
+                .and_then(|window| window.document())
+                .and_then(|document| document.active_element())
+                .is_some_and(|active| root.contains(Some(&active)));
+            if focused_here {
+                return;
+            }
+            if let Some(element) = root.query_selector(".tree-row--sky").ok().flatten() {
+                let options = web_sys::ScrollIntoViewOptions::new();
+                options.set_block(web_sys::ScrollLogicalPosition::Nearest);
+                element.scroll_into_view_with_scroll_into_view_options(&options);
+            }
+        });
     });
 
     // La tabla seleccionada en el grafo se lleva a la vista en la columna.
@@ -380,11 +678,34 @@ pub fn TreeView() -> impl IntoView {
                 type="search"
                 prop:value=move || filter.get()
                 on:input=move |event| filter.set(event_target_value(&event))
+                on:keydown=filter_keydown
                 placeholder=move || t("sidebar.filter_placeholder")
                 autocomplete="off"
             />
         </div>
-        <div class="column-scroll tree" role="tree" aria-label=move || t("sidebar.connections") node_ref=scroller>
+        <div
+            class="column-scroll tree"
+            role="tree"
+            aria-label=move || t("sidebar.connections")
+            node_ref=scroller
+            on:keydown=on_keydown
+            on:focusin=move |_| roving.inside.set_value(true)
+            on:focusout=move |event: web_sys::FocusEvent| {
+                // Si el foco sale a otro elemento fuera del árbol, se olvida. Si se queda en
+                // ningún sitio (la fila se ha recreado), se conserva para devolverlo.
+                let leaving = event
+                    .related_target()
+                    .and_then(|target| target.dyn_into::<web_sys::Node>().ok())
+                    .is_some_and(|next| {
+                        scroller
+                            .get_untracked()
+                            .is_none_or(|root| !root.contains(Some(&next)))
+                    });
+                if leaving {
+                    roving.inside.set_value(false);
+                }
+            }
+        >
             {move || {
                 rows.with(Vec::is_empty).then(|| view! {
                     <div class="column-empty">
@@ -393,7 +714,102 @@ pub fn TreeView() -> impl IntoView {
                     </div>
                 })
             }}
-            <For each=move || rows.get() key=|row| row.clone() children=move |row| row_view(workspace, row) />
+            <For
+                each=move || rows.get()
+                key=identity_key
+                children=move |row| row_view(workspace, roving, row)
+            />
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::features::tree::model::RowStatus;
+
+    fn row(expanded: bool) -> Row {
+        Row {
+            key: "conn\u{1f}c1".to_owned(),
+            depth: 1,
+            kind: RowKind::Connection("c1".to_owned()),
+            label: "tienda".to_owned(),
+            detail: "db.local:5432".to_owned(),
+            size: None,
+            size_percent: None,
+            expandable: true,
+            expanded,
+            production: true,
+            read_only: true,
+            look: None,
+            favorite: false,
+            code: Some("S-01".to_owned()),
+            status: Some(RowStatus::Online),
+        }
+    }
+
+    /// Issue #76: expandir o contraer no cambia la identidad de la fila en `<For>`, así que
+    /// el nodo (y su foco) se conserva.
+    #[test]
+    fn issue_76_expanding_keeps_the_row_identity() {
+        assert_eq!(identity_key(&row(false)), identity_key(&row(true)));
+        let mut renamed = row(false);
+        renamed.label = "blog".to_owned();
+        assert_ne!(identity_key(&renamed), identity_key(&row(false)));
+    }
+
+    /// Issue #76: la fila es el elemento enfocable (roving tabindex) y su nombre accesible no
+    /// arrastra los nombres de los botones de acción.
+    #[test]
+    fn issue_76_rows_are_the_focus_target_with_their_own_name() {
+        assert_eq!(
+            row_aria_label(&row(false)),
+            "tienda, S-01, En línea, solo lectura, db.local:5432"
+        );
+    }
+
+    /// Sin emoji ni glifos Unicode como iconos en la columna (craft floor).
+    #[test]
+    fn f_03_2_tree_icons_are_drawn_not_glyphs() {
+        let source = include_str!("tree_view.rs");
+        for glyph in [
+            '\u{1f512}',
+            '\u{2605}',
+            '\u{2606}',
+            '\u{270e}',
+            '\u{29c9}',
+            '\u{2715}',
+            '\u{203a}',
+        ] {
+            assert!(!source.contains(glyph), "glifo {glyph:?} usado como icono");
+        }
+    }
+
+    #[test]
+    fn f_03_6_tree_rows_mirror_servers_and_bases_in_the_sky() {
+        assert_eq!(
+            sky_target(&RowKind::Connection("c1".to_owned())),
+            Some(SkyFocus {
+                connection: "c1".to_owned(),
+                database: None
+            })
+        );
+        assert_eq!(sky_target(&RowKind::Folder), None);
+    }
+
+    #[test]
+    fn f_03_6_connection_rows_light_up_for_any_of_their_bases() {
+        let server = SkyFocus {
+            connection: "c1".to_owned(),
+            database: None,
+        };
+        let base = SkyFocus {
+            connection: "c1".to_owned(),
+            database: Some("shop".to_owned()),
+        };
+        assert!(sky_matches(Some(&server), Some(&base)));
+        assert!(sky_matches(Some(&base), Some(&base)));
+        assert!(!sky_matches(Some(&base), Some(&server)));
+        assert!(!sky_matches(None, Some(&base)));
     }
 }

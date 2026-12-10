@@ -1,0 +1,267 @@
+/* Árbol de la columna izquierda ---------------------------------------------
+   Filas densas; nombres de servidor en serif itálica; códigos y cifras en mono.
+   Patrón ARIA tree con roving tabindex (issue #76): la fila es el foco. */
+
+.column-scroll.tree {
+  padding: var(--space-1) var(--space-2);
+}
+
+.tree-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 24px;
+  padding-left: calc(2px + var(--depth) * 12px);
+  border-radius: var(--radius-8);
+  color: var(--fg-2);
+  font-size: var(--text-13);
+  cursor: default;
+}
+
+.tree-row:hover {
+  background: color-mix(in oklab, var(--bg-3) 70%, transparent);
+  color: var(--fg-1);
+}
+
+.tree-row:focus {
+  outline: 0;
+}
+
+.tree-row:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+/* Selección: tinte naranja y borde completo (nunca barra lateral). */
+.tree-row--selected,
+.tree-row--selected:hover {
+  background: var(--selection);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  color: var(--fg-1);
+}
+
+.tree-row__chevron,
+.tree-row__main {
+  cursor: pointer;
+}
+
+.tree-row__chevron {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--fg-3);
+  transition: rotate var(--motion-quick);
+}
+
+.tree-row__chevron--open {
+  rotate: 90deg;
+}
+
+.tree-row__chevron--none {
+  visibility: hidden;
+}
+
+.tree-row__main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  padding-right: 6px;
+  white-space: nowrap;
+}
+
+.tree-row__label {
+  flex: 0 1 auto;
+  min-width: 4ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Grupos: etiqueta de carta. */
+.tree-row--group .tree-row__label {
+  color: var(--fg-3);
+  font-size: var(--text-11);
+  font-weight: 600;
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+}
+
+.tree-row--group .tree-icon {
+  display: none;
+}
+
+/* Servidores: nombre de objeto en serif itálica. */
+.tree-row--connection {
+  height: 28px;
+}
+
+.tree-row--connection .tree-row__label {
+  color: var(--fg-1);
+  font-family: var(--font-ui);
+  font-size: var(--text-16);
+  font-weight: 600;
+}
+
+.tree-row--folder .tree-row__label {
+  color: var(--fg-3);
+  font-size: var(--text-12);
+}
+
+.tree-row--folder .tree-row__detail,
+.tree-row--column .tree-row__detail {
+  font-family: var(--font-mono);
+  font-size: var(--text-11);
+  font-variant-numeric: tabular-nums;
+}
+
+.tree-row--down .tree-row__label {
+  color: var(--fg-3);
+}
+
+/* Estado del servidor: la forma también lo cuenta (lleno, rombo, anillo hueco). */
+.tree-row__status {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+
+.tree-row__status--error {
+  border-radius: 1px;
+  background: var(--danger);
+  transform: rotate(45deg);
+}
+
+.tree-row__status--offline {
+  border: 1.5px solid var(--rest);
+  background: transparent;
+}
+
+.tree-row__lock {
+  display: inline-flex;
+  flex: none;
+  color: var(--warn);
+}
+
+.tree-row__spinner {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  border: 1.5px solid var(--line-strong);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: er-spin 900ms linear infinite;
+}
+
+.tree-row__detail {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-3);
+  font-size: var(--text-12);
+  /* Se desvanece en lugar de cortar con «…»: con poco sitio no deja un carácter suelto. */
+  mask-image: linear-gradient(to right, currentColor calc(100% - 16px), transparent);
+}
+
+.tree-row--down .tree-row__detail {
+  color: var(--fg-2);
+}
+
+.tree-row__code {
+  flex: none;
+  color: var(--fg-3);
+  font-size: var(--text-11);
+}
+
+/* Barra proporcional al tamaño frente a la mayor de su carpeta (F-03.2), en ámbar de
+   «relacionado» sobre un raíl hairline. */
+.tree-row__size {
+  flex: none;
+  min-width: 44px;
+  padding-bottom: 3px;
+  background:
+    linear-gradient(var(--related), var(--related)) 0 100% / var(--size-fill, 0%) 2px no-repeat,
+    linear-gradient(var(--line), var(--line)) 0 100% / 100% 2px no-repeat;
+  color: var(--fg-2);
+  font-size: var(--text-11);
+  line-height: 1.1;
+  text-align: right;
+  transition: background-size var(--motion-instant);
+}
+
+.tree-icon {
+  flex: none;
+  width: 11px;
+  height: 10px;
+  border: 1px solid var(--fg-3);
+  border-radius: 2px;
+}
+
+.tree-icon--folder {
+  border-color: var(--fg-3);
+  border-radius: 1px 3px 2px 2px;
+}
+
+.tree-icon--database {
+  border-color: var(--info);
+  border-radius: 40% / 25%;
+}
+
+.tree-icon--table,
+.tree-icon--view {
+  border-color: var(--info);
+  background: linear-gradient(var(--info) 0 3px, transparent 3px);
+}
+
+.tree-icon--view {
+  border-style: dashed;
+}
+
+.tree-icon--column,
+.tree-icon--note {
+  width: 5px;
+  height: 5px;
+  border-color: var(--muted);
+  border-radius: 50%;
+}
+
+/* Un favorito en reposo solo enseña su estrella, y la fila le deja sitio para que no tape
+   el nombre ni el código. Al pasar el ratón o enfocar aparecen todas las acciones.
+   (Más específico que controls.css, que se carga después.) */
+.tree .tree-row:has(.tree-row__actions.is-active) .tree-row__main {
+  padding-right: 26px;
+}
+
+.tree .tree-row:not(:hover, :focus-within) .tree-row__actions.is-active {
+  background: transparent;
+}
+
+.tree
+  .tree-row:not(:hover, :focus-within)
+  .tree-row__actions.is-active
+  .tree-row__action:not(.tree-row__star) {
+  display: none;
+}
+
+.tree-row .glyph {
+  display: block;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tree-row__chevron {
+    transition: none;
+  }
+}
+
+/* Espejo del cielo: la fila del astro o servidor enfocado en el mapa. Ámbar de relación,
+   no naranja de selección; el contorno discontinuo da una marca de forma además del color. */
+.tree-row--sky {
+  background: var(--related-soft);
+  outline: 1px dashed var(--related);
+  outline-offset: -1px;
+}

@@ -1,0 +1,231 @@
+/* Left column: all servers ---------------------------------------------- */
+
+.server-column {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-rail);
+  border-right: 1px solid var(--hairline);
+  transition:
+    opacity var(--motion-quick),
+    transform var(--motion-smooth);
+}
+
+/* Logos oficiales de motor (Simple Icons) -------------------------------- */
+
+.engine-logo {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--logo-size, 20px);
+  height: var(--logo-size, 20px);
+  color: currentColor;
+  line-height: 0;
+}
+
+.engine-logo svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  fill: currentColor;
+}
+
+.column-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-4) var(--space-4) var(--space-2);
+}
+
+.column-header h2 {
+  font-size: var(--text-11);
+  font-weight: 600;
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--fg-3);
+}
+
+.count-badge {
+  min-width: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-8);
+  background: transparent;
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+  font-family: var(--font-mono);
+  font-size: var(--text-12);
+  text-align: center;
+}
+
+.column-search {
+  padding: 0 var(--space-4) var(--space-3);
+}
+
+.field {
+  width: 100%;
+  padding: 7px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-8);
+  background: color-mix(in oklab, var(--bg-0) 55%, transparent);
+  color: var(--fg-1);
+  caret-color: var(--accent);
+  transition:
+    border-color var(--motion-quick),
+    background-color var(--motion-quick);
+}
+
+.field::placeholder {
+  color: var(--fg-3);
+}
+
+.field:hover {
+  border-color: var(--line-strong);
+}
+
+.field:focus-visible {
+  outline: 0;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 22%, transparent);
+}
+
+.column-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-2) var(--space-4);
+}
+
+.column-empty {
+  margin-top: var(--space-5);
+  padding: var(--space-4);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-12);
+  text-align: center;
+}
+
+.column-empty__title {
+  font-family: var(--font-ui);
+  font-size: var(--text-20);
+  font-weight: 600;
+  color: var(--fg-1);
+}
+
+.column-empty__text {
+  margin-top: var(--space-1);
+  color: var(--fg-3);
+  font-size: var(--text-12);
+}
+
+.column-footer {
+  display: flex;
+  justify-content: flex-start;
+  padding: var(--space-2) var(--space-3) var(--space-3);
+  border-top: 1px solid var(--hairline);
+}
+
+.column-footer .button {
+  width: auto;
+  padding: 5px 9px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--fg-2);
+  font-size: var(--text-12);
+  font-weight: 500;
+}
+
+.column-footer .button:hover:not(:disabled) {
+  border-color: var(--line);
+  background: var(--bg-2);
+  color: var(--fg-1);
+}
+
+/* Stage: map and graph share the canvas --------------------------------- */
+
+.stage {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background-color: var(--bg-0);
+}
+
+.stage__layer {
+  position: absolute;
+  inset: 0;
+  transform-origin: var(--origin);
+}
+
+.stage__map {
+  display: flex;
+  overflow: auto;
+  transition:
+    transform 520ms cubic-bezier(0.6, 0, 0.2, 1),
+    opacity 420ms ease,
+    visibility 0s;
+}
+
+/* Zoom hacia dentro de la base pulsada. */
+.stage__map--behind {
+  transform: scale(5);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    transform 520ms cubic-bezier(0.6, 0, 0.2, 1),
+    opacity 420ms ease,
+    visibility 0s 520ms;
+}
+
+.stage__schema {
+  animation: dive-in 560ms cubic-bezier(0.2, 0, 0, 1) 120ms backwards;
+}
+
+@keyframes dive-in {
+  from {
+    transform: scale(0.2);
+    opacity: 0;
+  }
+}
+
+.stage__error {
+  position: absolute;
+  left: var(--space-4);
+  bottom: 48px;
+  max-width: 70%;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-8);
+  background: var(--bg-2);
+  font-size: var(--text-12);
+}
+
+/* Reabrir la consulta cuando el panel está oculto (F-06). */
+.query-reopen {
+  position: absolute;
+  top: var(--space-3);
+  right: var(--space-3);
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--bg-1);
+  color: var(--fg-2);
+  font-size: var(--text-12);
+  cursor: pointer;
+  box-shadow: var(--shadow-1);
+}
+
+.query-reopen:hover {
+  border-color: var(--brand-400);
+  color: var(--fg-1);
+}
+
+/* Constellation: no edges, no central node ------------------------------ */

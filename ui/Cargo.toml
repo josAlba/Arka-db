@@ -12,6 +12,12 @@ authors = ["Arka DB contributors"]
 # entrar en `cargo test --workspace` del motor.
 [workspace]
 
+[features]
+default = []
+# Modo demo: sin Tauri, el IPC se contesta con datos sintéticos dentro del WASM
+# (`trunk serve --features demo`). Nunca se activa en la app empaquetada.
+demo = []
+
 [dependencies]
 arka-db-contract = { path = "../crates/arka-db-contract" }
 console_error_panic_hook = "0.1"
@@ -24,7 +30,7 @@ sha2 = "0.10"
 sqlparser = { version = "0.64", default-features = false, features = ["std"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "Clipboard", "CssStyleDeclaration", "Document", "DomRect", "Element", "HtmlAnchorElement", "HtmlElement", "HtmlInputElement", "KeyboardEvent", "Location", "MediaQueryList", "MouseEvent", "Navigator", "Node", "NodeList", "PointerEvent", "ResizeObserver", "ScrollIntoViewOptions", "ScrollLogicalPosition", "Url", "WheelEvent", "Window"] }
+web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "CanvasRenderingContext2d", "Clipboard", "CssStyleDeclaration", "Document", "DomRect", "Element", "HtmlAnchorElement", "HtmlCanvasElement", "HtmlElement", "HtmlInputElement", "KeyboardEvent", "Location", "MediaQueryList", "MouseEvent", "Navigator", "Node", "NodeList", "PointerEvent", "ResizeObserver", "ScrollIntoViewOptions", "ScrollLogicalPosition", "Storage", "Url", "WheelEvent", "Window"] }
 
 [profile.release]
 opt-level = "z"

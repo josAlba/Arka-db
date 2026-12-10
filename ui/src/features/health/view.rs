@@ -691,8 +691,7 @@ pub fn HealthDialog() -> impl IntoView {
         <div class="wz-backdrop">
             <div
                 class="health-dialog"
-                role="dialog"
-                aria-modal="true"
+                role="region"
                 aria-labelledby="health-title"
                 tabindex="-1"
                 node_ref=dialog_ref
@@ -723,7 +722,7 @@ pub fn HealthDialog() -> impl IntoView {
                             aria-label=move || t("health.close")
                             on:click=move |_| close()
                         >
-                            "✕"
+                            {crate::features::wizard::dialog::close_icon()}
                         </button>
                     </div>
                 </div>

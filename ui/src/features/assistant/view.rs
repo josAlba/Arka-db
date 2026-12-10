@@ -199,6 +199,8 @@ pub fn AssistantPanel() -> impl IntoView {
                     edge=Signal::derive(|| Edge::Left)
                     size=workspace.assistant_width
                     limits=ASSISTANT_LIMITS
+                    storage_key="arka.layout.assistant-width"
+                    label="Redimensionar el asistente"
                 />
             </Show>
             <Show when=move || bottom.get()>
@@ -206,10 +208,17 @@ pub fn AssistantPanel() -> impl IntoView {
                     edge=Signal::derive(|| Edge::Top)
                     size=workspace.assistant_height
                     limits=ASSISTANT_LIMITS
+                    storage_key="arka.layout.assistant-height"
+                    label="Redimensionar el asistente"
                 />
             </Show>
             <div class="assistant__header">
-                <h2>"Asistente"</h2>
+                <h2>
+                    <svg class="assistant__spark" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                        <path d="M8 1.5 9.4 6.6 14.5 8 9.4 9.4 8 14.5 6.6 9.4 1.5 8 6.6 6.6z" />
+                    </svg>
+                    "Asistente"
+                </h2>
                 <span class="assistant__model">{move || shell.settings.get().ai_model}</span>
                 <button type="button" class="icon-button" title="Nueva conversación" aria-label="Nueva conversación" on:click=restart>"+"</button>
                 <button type="button" class="icon-button" aria-label="Cerrar" on:click=move |_| shell.assistant_open.set(false)>"✕"</button>

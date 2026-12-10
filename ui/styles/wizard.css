@@ -1,0 +1,1021 @@
+/* Gramática común de diálogo · mundo «Atlas estelar» ----------------------
+ * Una sola forma para todos los modales: backdrop noche translúcido, panel placa con hairline y
+ * `--shadow-3`, cabecera con título en serif itálica y subtítulo pequeño, cuerpo con scroll interno
+ * y pie con la acción primaria a la derecha. Entrada con fundido y ligera escala (`--ease-out`,
+ * sin rebote). Las áreas solo fijan el ancho de su panel y su contenido; no redefinen la placa.
+ *
+ *   backdrop  .wz-backdrop · .onboarding-backdrop · .command-palette
+ *   panel     .wz · .backup-dialog · .history-dialog · .advisor-dialog · .health-dialog ·
+ *             .schema-dialog · .onboarding · .command-palette__panel
+ *   cabecera  .wz-header · .settings-header · .schema-dialog__header · .onboarding-header
+ *   cuerpo    .wz-body · .settings-form · .backup-body · .history-body · .advisor-body ·
+ *             .health-body · .schema-dialog__body · .onboarding-body
+ *   pie       .wz-footer · .schema-dialog__footer · .onboarding-footer
+ */
+
+.wz-backdrop,
+.onboarding-backdrop,
+.command-palette {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-5);
+  background: color-mix(in oklab, var(--night) 62%, transparent);
+  animation: dialog-backdrop-in var(--motion-quick) both;
+}
+
+:root[data-theme="light"] .wz-backdrop,
+:root[data-theme="light"] .onboarding-backdrop,
+:root[data-theme="light"] .command-palette {
+  background: color-mix(in oklab, var(--fg-1) 28%, transparent);
+}
+
+.wz,
+.backup-dialog,
+.history-dialog,
+.advisor-dialog,
+.health-dialog,
+.schema-dialog,
+.onboarding,
+.command-palette__panel {
+  display: flex;
+  flex-direction: column;
+  width: min(620px, 100%);
+  min-width: 0;
+  max-height: min(100%, 880px);
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-16);
+  background: var(--bg-1);
+  color: var(--fg-1);
+  box-shadow: var(--shadow-3);
+  animation: dialog-in var(--motion-smooth) both;
+}
+
+.wz:focus-visible,
+.backup-dialog:focus-visible,
+.history-dialog:focus-visible,
+.advisor-dialog:focus-visible,
+.health-dialog:focus-visible,
+.schema-dialog:focus-visible,
+.onboarding:focus-visible {
+  outline: 0;
+}
+
+@keyframes dialog-backdrop-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wz,
+  .backup-dialog,
+  .history-dialog,
+  .advisor-dialog,
+  .health-dialog,
+  .schema-dialog,
+  .onboarding,
+  .command-palette__panel {
+    animation-name: dialog-backdrop-in;
+  }
+}
+
+[data-motion="reduced"] .wz,
+[data-motion="reduced"] .backup-dialog,
+[data-motion="reduced"] .history-dialog,
+[data-motion="reduced"] .advisor-dialog,
+[data-motion="reduced"] .health-dialog,
+[data-motion="reduced"] .schema-dialog,
+[data-motion="reduced"] .onboarding,
+[data-motion="reduced"] .command-palette__panel {
+  animation-name: dialog-backdrop-in;
+}
+
+/* Cabecera: título serif itálica + subtítulo pequeño; acciones de cabecera a la derecha. */
+.wz-header,
+.settings-header,
+.schema-dialog__header,
+.onboarding-header {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+  padding: var(--space-5) var(--space-5) var(--space-4);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.wz-header {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+}
+
+.wz-header h2,
+.settings-header h2,
+.schema-dialog__header h2,
+.onboarding-header h2 {
+  margin: 0;
+  color: var(--fg-1);
+  font-family: var(--font-ui);
+  font-size: var(--text-28);
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: 0;
+  text-wrap: balance;
+}
+
+.wz-header .wz-hint,
+.schema-dialog__subtitle,
+.backup-subtitle,
+.history-subtitle,
+.health-subtitle,
+.advisor-subtitle,
+.onboarding-progress {
+  margin-top: var(--space-1);
+  color: var(--fg-3);
+  font-size: var(--text-12);
+  line-height: 1.5;
+}
+
+/* Cuando la cabecera va seguida de pestañas, la hairline la dibujan las pestañas. */
+.settings-header:has(+ .settings-tabs) {
+  padding-bottom: var(--space-2);
+  border-bottom: 0;
+}
+
+.dialog-icon {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
+}
+
+/* Cuerpo con scroll interno. */
+.wz-body,
+.backup-body,
+.history-body,
+.advisor-body,
+.health-body,
+.schema-dialog__body,
+.onboarding-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-height: 0;
+  padding: var(--space-5);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+/* Pie: acciones con la primaria a la derecha; la secundaria de escape a la izquierda. */
+.wz-footer,
+.schema-dialog__footer,
+.onboarding-footer {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-3) var(--space-5);
+  border-top: 1px solid var(--hairline);
+  background: var(--bg-1);
+}
+
+.wz-footer .button--ghost:first-child {
+  margin-right: auto;
+}
+
+.wz-footer__hint {
+  color: var(--fg-3);
+  font-size: var(--text-12);
+}
+
+/* Pestañas de diálogo (Ajustes, Copias, Historial…): subrayado naranja, sin cajas. */
+.settings-tabs {
+  display: flex;
+  flex: none;
+  gap: var(--space-1);
+  padding: 0 var(--space-5);
+  border-bottom: 1px solid var(--hairline);
+  overflow-x: auto;
+}
+
+.settings-tab {
+  position: relative;
+  padding: 10px var(--space-2);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  background: none;
+  color: var(--fg-3);
+  font-size: var(--text-13);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--motion-quick), border-color var(--motion-quick);
+}
+
+.settings-tab:hover {
+  color: var(--fg-1);
+}
+
+.settings-tab[aria-selected="true"],
+.settings-tab[aria-pressed="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--fg-1);
+}
+
+.settings-tab:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Controles estándar tematizados ------------------------------------------ */
+
+select.field {
+  appearance: none;
+  padding-right: 30px;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--fg-3) 50%),
+    linear-gradient(135deg, var(--fg-3) 50%, transparent 50%);
+  background-position:
+    calc(100% - 15px) 50%,
+    calc(100% - 10px) 50%;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+}
+
+select.field option {
+  background: var(--bg-1);
+  color: var(--fg-1);
+}
+
+/* Interruptor: casilla nativa con forma de pista (sigue siendo un checkbox accesible). */
+.wz-toggle input[type="checkbox"],
+.settings-check input[type="checkbox"],
+.switch {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 30px;
+  height: 18px;
+  margin: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--bg-3);
+  cursor: pointer;
+  transition: background-color var(--motion-quick), border-color var(--motion-quick);
+}
+
+.wz-toggle input[type="checkbox"]::after,
+.settings-check input[type="checkbox"]::after,
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--fg-2);
+  transition: transform var(--motion-quick), background-color var(--motion-quick);
+}
+
+.wz-toggle input[type="checkbox"]:checked,
+.settings-check input[type="checkbox"]:checked,
+.switch:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.wz-toggle input[type="checkbox"]:checked::after,
+.settings-check input[type="checkbox"]:checked::after,
+.switch:checked::after {
+  background: var(--accent-ink);
+  transform: translateX(12px);
+}
+
+.wz-toggle input[type="checkbox"]:disabled,
+.settings-check input[type="checkbox"]:disabled,
+.switch:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* Radio: anillo hairline con astro naranja dentro. */
+.settings-option input[type="radio"] {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: var(--bg-0);
+  cursor: pointer;
+}
+
+.settings-option input[type="radio"]::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  transform: scale(0);
+  transition: transform var(--motion-quick);
+}
+
+.settings-option input[type="radio"]:checked {
+  border-color: var(--accent);
+}
+
+.settings-option input[type="radio"]:checked::after {
+  transform: scale(1);
+}
+
+/* Wizard de conexión ------------------------------------------------------ */
+
+.wz {
+  width: min(760px, 100%);
+  height: min(100%, 760px);
+}
+
+.wz.settings-dialog {
+  height: auto;
+}
+
+.wz--compact {
+  width: min(560px, 100%);
+  height: auto;
+}
+
+.wz-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-2);
+  width: 100%;
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: wz-step;
+}
+
+.wz-steps li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding-top: var(--space-2);
+  border-top: 2px solid var(--line);
+  color: var(--fg-3);
+  font-size: var(--text-12);
+  font-weight: 600;
+  transition: color var(--motion-quick), border-color var(--motion-quick);
+}
+
+.wz-steps__index {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.wz-steps li.is-done {
+  border-color: color-mix(in oklab, var(--accent) 55%, var(--line));
+  color: var(--fg-2);
+}
+
+.wz-steps li.is-on {
+  border-color: var(--accent);
+  color: var(--fg-1);
+}
+
+.wz-steps li.is-on .wz-steps__index {
+  color: var(--accent);
+}
+
+.wz-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.wz-field > span:first-child {
+  color: var(--fg-2);
+  font-size: var(--text-12);
+  font-weight: 600;
+}
+
+.wz-row {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: var(--space-3);
+}
+
+.wz-row--host {
+  grid-template-columns: minmax(0, 1fr) 110px;
+  grid-auto-flow: row;
+}
+
+.wz-choice {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-8);
+  background: var(--bg-0);
+  align-self: flex-start;
+}
+
+.wz-choice button {
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--fg-2);
+  font-size: var(--text-13);
+  cursor: pointer;
+  transition: background-color var(--motion-quick), color var(--motion-quick);
+}
+
+.wz-choice button:hover {
+  color: var(--fg-1);
+}
+
+.wz-choice button.is-on {
+  border-color: color-mix(in oklab, var(--accent) 60%, transparent);
+  background: var(--selection);
+  color: var(--fg-1);
+}
+
+.wz-no-prefer button:nth-child(2) {
+  display: none;
+}
+
+.wz-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--fg-1);
+  font-size: var(--text-13);
+  cursor: pointer;
+}
+
+.wz-toggle--locked {
+  color: var(--fg-3);
+  cursor: not-allowed;
+}
+
+.wz-ssh {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-12);
+  background: var(--bg-0);
+}
+
+.wz-hint {
+  color: var(--fg-3);
+  font-size: var(--text-12);
+  line-height: 1.5;
+}
+
+.wz-hint--warn {
+  color: var(--warn);
+}
+
+.wz-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--hairline);
+}
+
+.wz-section:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.wz-section h3 {
+  margin: 0;
+  color: var(--fg-3);
+  font-size: var(--text-11);
+  font-weight: 600;
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+}
+
+/* Catálogo visual de motores (F-19): retícula densa de logos ------------- */
+
+.wz-catalog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.wz-catalog__filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.wz-catalog__search {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.wz-catalog__family {
+  flex: 0 1 190px;
+}
+
+.wz-status-filter {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-8);
+  background: var(--bg-0);
+}
+
+.wz-status-filter__item {
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: none;
+  color: var(--fg-2);
+  font-size: var(--text-12);
+  cursor: pointer;
+}
+
+.wz-status-filter__item:hover {
+  color: var(--fg-1);
+}
+
+.wz-status-filter__item.is-on {
+  border-color: color-mix(in oklab, var(--accent) 60%, transparent);
+  background: var(--selection);
+  color: var(--fg-1);
+}
+
+.wz-driver-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: var(--space-2);
+}
+
+.wz-driver {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-1) var(--space-3);
+  width: 100%;
+  min-height: 64px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-12);
+  background: var(--bg-2);
+  color: var(--fg-1);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--motion-instant), background-color var(--motion-instant);
+}
+
+.wz-driver:hover {
+  border-color: var(--line-strong);
+  background: var(--bg-3);
+}
+
+.wz-driver.is-inspected:not(.is-on) {
+  border-color: var(--related);
+}
+
+.wz-driver.is-on {
+  border-color: var(--accent);
+  background: var(--selection);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.wz-driver.is-planned {
+  background: transparent;
+  border-style: dashed;
+  cursor: help;
+}
+
+.wz-driver.is-planned .wz-driver__icon {
+  filter: grayscale(1);
+  opacity: 0.6;
+}
+
+.wz-driver:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.wz-driver__icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+}
+
+.wz-driver__mark {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-8);
+  color: var(--fg-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-12);
+  font-weight: 600;
+}
+
+.wz-driver__main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wz-driver__title {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wz-driver__title strong {
+  max-width: 100%;
+}
+
+.wz-driver__title strong {
+  overflow: hidden;
+  font-family: var(--font-ui);
+  font-size: var(--text-16);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Estado del motor siempre en texto (Disponible / Beta / Previsto), nunca solo color. */
+.wz-driver__status {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-8);
+  color: var(--fg-3);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 16px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.wz-driver__status--available {
+  border-color: color-mix(in oklab, var(--ok) 50%, var(--line));
+  color: var(--ok);
+}
+
+.wz-driver__status--beta {
+  border-color: color-mix(in oklab, var(--warn) 55%, var(--line));
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.wz-driver__status--planned {
+  border-style: dashed;
+}
+
+.wz-driver__meta {
+  overflow: hidden;
+  color: var(--fg-3);
+  font-size: var(--text-11);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wz-driver__roadmap {
+  color: var(--fg-3);
+  font-size: var(--text-11);
+}
+
+.wz-driver-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-12);
+  background: var(--bg-0);
+}
+
+.wz-driver-detail__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.wz-driver-detail__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+}
+
+.wz-driver-detail__title strong {
+  font-family: var(--font-ui);
+  font-size: var(--text-20);
+  font-weight: 600;
+}
+
+.wz-driver-detail__title p {
+  flex: 1 1 100%;
+  margin: 0;
+}
+
+.wz-driver-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: var(--space-3);
+  margin: 0;
+}
+
+.wz-driver-facts div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wz-driver-facts dt {
+  color: var(--fg-3);
+  font-size: var(--text-11);
+  font-weight: 600;
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+}
+
+.wz-driver-facts dd {
+  margin: 0;
+  overflow: hidden;
+  color: var(--fg-1);
+  font-family: var(--font-mono);
+  font-size: var(--text-12);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wz-caps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wz-cap {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-8);
+  color: var(--fg-3);
+  font-size: var(--text-12);
+}
+
+.wz-cap.is-on {
+  border-color: color-mix(in oklab, var(--ok) 40%, var(--line));
+  color: var(--fg-1);
+}
+
+.wz-cap__dot,
+.wz-cap__state {
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.wz-cap.is-on .wz-cap__dot,
+.wz-cap.is-on .wz-cap__state {
+  color: var(--ok);
+}
+
+@media (max-width: 720px) {
+  .wz-driver-grid {
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  }
+
+  .wz-steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.wz-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.wz-swatch {
+  width: 26px;
+  height: 26px;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--night) 30%, transparent);
+  cursor: pointer;
+}
+
+.wz-swatch--auto {
+  width: auto;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-8);
+  background: var(--bg-2);
+  box-shadow: none;
+  color: var(--fg-2);
+  font-size: var(--text-12);
+}
+
+.wz-swatch.is-on {
+  outline: 2px solid var(--fg-1);
+  outline-offset: 2px;
+}
+
+.wz-picker {
+  width: 36px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.wz-icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-8);
+  background: var(--bg-2);
+  cursor: pointer;
+}
+
+.wz-icon:hover {
+  border-color: var(--line-strong);
+}
+
+.wz-icon.is-on {
+  border-color: var(--accent);
+  background: var(--selection);
+}
+
+/* Resumen antes de guardar: ficha de la placa que va a aparecer en la carta. */
+.wz-summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-4);
+  padding: var(--space-4);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-12);
+  background: var(--bg-0);
+}
+
+.wz-summary__name {
+  display: block;
+  margin-bottom: var(--space-1);
+  font-family: var(--font-ui);
+  font-size: var(--text-20);
+  font-weight: 600;
+}
+
+.wz-summary p {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--fg-2);
+  font-size: var(--text-13);
+  overflow-wrap: anywhere;
+}
+
+.wz-summary__target {
+  font-family: var(--font-mono);
+  font-size: var(--text-12);
+}
+
+.wz-status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-8);
+  color: var(--fg-2);
+  font-size: var(--text-13);
+  overflow-wrap: anywhere;
+}
+
+.wz-status--good {
+  border-color: color-mix(in oklab, var(--ok) 45%, var(--line));
+  background: var(--ok-soft);
+  color: var(--fg-1);
+}
+
+.wz-status--good .dialog-icon {
+  color: var(--ok);
+}
+
+.wz-status--bad {
+  border-color: color-mix(in oklab, var(--danger) 50%, var(--line));
+  background: var(--danger-soft);
+  color: var(--fg-1);
+}
+
+.wz-status--bad .dialog-icon {
+  color: var(--danger);
+}
+
+.wz-status .button {
+  margin-left: auto;
+}
+
+/* Confirmación al guardar una conexión nueva. */
+.wz-saved {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: var(--space-6) var(--space-5);
+  text-align: center;
+}
+
+.wz-saved__mark {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border: 1px solid color-mix(in oklab, var(--ok) 50%, var(--line));
+  border-radius: 50%;
+  color: var(--ok);
+}
+
+.wz-saved__mark .dialog-icon {
+  width: 22px;
+  height: 22px;
+}
+
+.wz-saved h3 {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: var(--text-28);
+  font-weight: 600;
+}
+
+.wz-saved p {
+  max-width: 44ch;
+  color: var(--fg-2);
+  font-size: var(--text-13);
+}
+
+/* El flujo del wizard se oculta (sin desmontarse) mientras se muestra la confirmación. */
+.wz-flow {
+  display: contents;
+}
+
+.wz-flow.is-hidden {
+  display: none;
+}

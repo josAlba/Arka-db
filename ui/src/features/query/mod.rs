@@ -5,6 +5,7 @@
 pub mod ai;
 pub mod editor;
 pub mod export;
+pub mod grid;
 pub mod model;
 mod panel;
 pub mod timeline;

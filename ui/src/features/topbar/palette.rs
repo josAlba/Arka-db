@@ -303,8 +303,8 @@ fn glyph(action: ActionId) -> &'static str {
         ActionId::Optimize => "✦",
         ActionId::History => "◷",
         ActionId::Backup => "▣",
-        ActionId::Settings => "⚙",
-        ActionId::Assistant => "✳",
+        ActionId::Settings => "≡",
+        ActionId::Assistant => "✧",
         ActionId::ThemeDark => "◐",
         ActionId::ThemeLight => "○",
         ActionId::ThemeSystem => "◑",
@@ -650,6 +650,33 @@ mod tests {
         .into_iter()
         .map(|action| action.id)
         .collect()
+    }
+
+    /// #74 / rediseño: los glifos de la paleta son texto, nunca emoji (⚙, ✳ se pintaban
+    /// como emoji en algunos sistemas).
+    #[test]
+    fn palette_glyphs_are_text_not_emoji() {
+        const EMOJI_PRONE: [char; 6] = ['⚙', '✳', '⚠', '⛔', '🔒', '⭐'];
+        for action in [
+            ActionId::NewConnection,
+            ActionId::Home,
+            ActionId::Health,
+            ActionId::Optimize,
+            ActionId::History,
+            ActionId::Backup,
+            ActionId::Settings,
+            ActionId::Assistant,
+            ActionId::ThemeDark,
+            ActionId::ThemeLight,
+            ActionId::ThemeSystem,
+            ActionId::RunQuery,
+        ] {
+            let text = super::glyph(action);
+            assert!(
+                !text.chars().any(|c| EMOJI_PRONE.contains(&c) || c as u32 >= 0x1F000),
+                "{action:?} usa un glifo emoji: {text}"
+            );
+        }
     }
 
     #[test]

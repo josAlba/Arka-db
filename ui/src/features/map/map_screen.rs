@@ -12,7 +12,7 @@ use crate::features::history::HistoryDialog;
 use crate::features::map::{Dialog, QueryPlacement, Workspace};
 use crate::features::onboarding::Onboarding;
 use crate::features::query::QueryPanel;
-use crate::features::resize::{Edge, PanelLimits, PanelResizer};
+use crate::features::resize::{load_pref, save_pref, Edge, PanelLimits, PanelResizer};
 use crate::features::schema::SchemaView;
 use crate::features::settings::{SettingsDialog, Shell};
 use crate::features::topbar::{CommandPalette, TopBar};
@@ -30,6 +30,21 @@ const HEALTH_LIMITS: PanelLimits = PanelLimits {
     width_fraction: 0.9,
     height_fraction: 0.7,
 };
+
+/// Límites de la columna izquierda: nunca tapa más de media ventana ni baja de lo legible.
+const SIDEBAR_LIMITS: PanelLimits = PanelLimits {
+    min_width: 220.0,
+    max_width: 560.0,
+    min_height: 0.0,
+    max_height: 0.0,
+    default_width: 320.0,
+    default_height: 0.0,
+    width_fraction: 0.45,
+    height_fraction: 0.0,
+};
+
+/// Clave de `localStorage` de la ubicación de la consulta.
+const QUERY_PLACEMENT_KEY: &str = "arka.layout.query-placement";
 
 /// `true` cuando la columna izquierda se superpone como overlay (<= 900 px).
 fn narrow_viewport() -> bool {
@@ -75,6 +90,22 @@ pub fn MapScreen() -> impl IntoView {
 
     let create_connection = move |_| workspace.dialog.set(Some(Dialog::New));
 
+    // La ubicación de la consulta (lado, arriba o centro) se recuerda entre sesiones.
+    if let Some(saved) = load_pref(QUERY_PLACEMENT_KEY) {
+        let placement = QueryPlacement::from_key(&saved);
+        workspace.query_placement.set(placement);
+        if !placement.is_center() {
+            workspace.query_docked.set(placement);
+        }
+    }
+    Effect::new(move |_| {
+        let placement = workspace.query_placement.get();
+        save_pref(QUERY_PLACEMENT_KEY, placement.key());
+        if !placement.is_center() {
+            workspace.query_docked.set(placement);
+        }
+    });
+
     let has_servers = Memo::new(move |_| {
         workspace
             .map
@@ -85,6 +116,9 @@ pub fn MapScreen() -> impl IntoView {
     let query_top = Memo::new(move |_| {
         query_open.get() && workspace.query_placement.get() == QueryPlacement::Top
     });
+    let query_center = Memo::new(move |_| {
+        query_open.get() && workspace.query_placement.get() == QueryPlacement::Center
+    });
     let origin = move || {
         let (x, y) = workspace.origin.get();
         format!("--origin:{x:.1}% {y:.1}%")
@@ -94,6 +128,7 @@ pub fn MapScreen() -> impl IntoView {
         <div
             class="app-body"
             class:app-body--sidebar-hidden=move || !workspace.sidebar_open.get()
+            style=move || format!("--sidebar-width:{:.0}px", workspace.sidebar_width.get())
         >
             <aside id="app-sidebar" class="server-column" aria-label=move || t("sidebar.navigation")>
                 <div class="side-brand">
@@ -139,6 +174,16 @@ pub fn MapScreen() -> impl IntoView {
                     </button>
                 </div>
             </aside>
+            // Separador de la columna izquierda: arrastre, flechas, Inicio/Fin y doble clic.
+            <Show when=move || workspace.sidebar_open.get()>
+                <PanelResizer
+                    edge=Signal::derive(|| Edge::Right)
+                    size=workspace.sidebar_width
+                    limits=SIDEBAR_LIMITS
+                    storage_key="arka.layout.sidebar-width"
+                    label="Redimensionar la columna de servidores"
+                />
+            </Show>
             <div
                 class="sidebar-backdrop"
                 aria-hidden="true"
@@ -151,6 +196,7 @@ pub fn MapScreen() -> impl IntoView {
                 class="main-row"
                 class:main-row--query=move || query_open.get()
                 class:main-row--query-top=move || query_top.get()
+                class:main-row--query-center=move || query_center.get()
             >
             <main class="stage arka-canvas" style=origin>
                 <div
@@ -162,8 +208,10 @@ pub fn MapScreen() -> impl IntoView {
                         when=move || has_servers.get()
                         fallback=move || view! {
                             <div class="map-empty">
-                                <img class="map-empty__logo" src=brand::logo_url() alt="Arka DB" width="148" height="148" />
-                                <h1>{move || t("map.empty_title")}</h1>
+                                <span class="map-empty__reticle">
+                                    <img class="map-empty__logo" src=brand::logo_url() alt="Arka DB" width="96" height="96" />
+                                </span>
+                                <h1 class="arka-name">{move || t("map.empty_title")}</h1>
                                 <p class="map-empty__lead">{move || t("map.empty_lead")}</p>
                                 <button type="button" class="button button--primary" on:click=create_connection>
                                     {move || t("map.first_connection")}

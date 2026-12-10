@@ -179,6 +179,7 @@ pub fn DdlDialog(table: TableRef, on_close: Callback<()>) -> impl IntoView {
                 aria-labelledby="ddl-title"
                 tabindex="-1"
                 node_ref=dialog_ref
+                on:keydown=crate::features::wizard::dialog::tab_trap(dialog_ref)
                 on:click=move |event| event.stop_propagation()
             >
                 <header class="schema-dialog__header">
@@ -197,7 +198,7 @@ pub fn DdlDialog(table: TableRef, on_close: Callback<()>) -> impl IntoView {
                         aria-label="Cerrar DDL"
                         on:click=move |_| close()
                     >
-                        "✕"
+                        {crate::features::wizard::dialog::close_icon()}
                     </button>
                 </header>
 

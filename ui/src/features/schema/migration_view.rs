@@ -501,6 +501,7 @@ pub fn DiffDialog(on_close: Callback<()>, on_plan: Callback<MigrationPlanDto>) -
                 aria-labelledby="schema-diff-title"
                 tabindex="-1"
                 node_ref=dialog_ref
+                on:keydown=crate::features::wizard::dialog::tab_trap(dialog_ref)
                 on:click=move |event| event.stop_propagation()
             >
                 <header class="schema-dialog__header">
@@ -516,7 +517,7 @@ pub fn DiffDialog(on_close: Callback<()>, on_plan: Callback<MigrationPlanDto>) -
                         aria-label="Cerrar comparación"
                         on:click=move |_| close()
                     >
-                        "✕"
+                        {crate::features::wizard::dialog::close_icon()}
                     </button>
                 </header>
 
@@ -805,6 +806,7 @@ pub fn PlanDialog(plan: MigrationPlanDto, on_close: Callback<()>) -> impl IntoVi
                 aria-labelledby="schema-plan-title"
                 tabindex="-1"
                 node_ref=dialog_ref
+                on:keydown=crate::features::wizard::dialog::tab_trap(dialog_ref)
                 on:click=move |event| event.stop_propagation()
             >
                 <header class="schema-dialog__header">
@@ -829,7 +831,7 @@ pub fn PlanDialog(plan: MigrationPlanDto, on_close: Callback<()>) -> impl IntoVi
                         aria-label="Cerrar plan"
                         on:click=move |_| close()
                     >
-                        "✕"
+                        {crate::features::wizard::dialog::close_icon()}
                     </button>
                 </header>
 
@@ -954,7 +956,11 @@ pub fn PlanDialog(plan: MigrationPlanDto, on_close: Callback<()>) -> impl IntoVi
                                             </button>
                                             <button
                                                 type="button"
-                                                class="button button--primary"
+                                                class=if destructive || typed_required.get_untracked() {
+                                                    "button button--danger"
+                                                } else {
+                                                    "button button--primary"
+                                                }
                                                 disabled=move || !typed_ok.get()
                                                 on:click=confirm_apply.clone()
                                             >
@@ -1086,7 +1092,7 @@ fn outcome_view(plan: &MigrationPlanDto, outcome: &MigrationOutcomeDto) -> AnyVi
 
     view! {
         <div class="schema-outcome schema-outcome--failed" role="alert">
-            <span class="schema-outcome__symbol" aria-hidden="true">"⛔"</span>
+            <span class="schema-outcome__symbol" aria-hidden="true">"✕"</span>
             <div>
                 <strong>"La migración no se aplicó completa"</strong>
                 {error}

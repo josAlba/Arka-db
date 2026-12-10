@@ -1347,6 +1347,7 @@ pub fn HistoryDialog() -> impl IntoView {
                 aria-labelledby="history-title"
                 tabindex="-1"
                 node_ref=dialog_ref
+                on:keydown=crate::features::wizard::dialog::tab_trap(dialog_ref)
             >
                 <div class="settings-header history-header">
                     <div>
@@ -1362,7 +1363,7 @@ pub fn HistoryDialog() -> impl IntoView {
                             aria-label=move || t("history.close")
                             on:click=move |_| close()
                         >
-                            "✕"
+                            {crate::features::wizard::dialog::close_icon()}
                         </button>
                     </div>
                 </div>

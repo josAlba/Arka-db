@@ -14,7 +14,10 @@ use super::complete::{apply_suggestion, completion_prefix, suggest, Suggestion};
 use super::dialect::SqlDialect;
 use super::highlight::{apply_statement_marks, highlight, Segment, TokenClass};
 pub use crate::features::query::model::{utf16_len, utf16_slice};
-use crate::features::query::model::{utf16_to_byte, StatementMark};
+use super::gutter::{line_class, line_states};
+use crate::features::query::model::{
+    statement_state_label, statement_state_symbol, utf16_to_byte, StatementMark,
+};
 
 /// Estado compartido entre el editor y el panel de consulta.
 #[derive(Clone, Copy)]
@@ -357,39 +360,33 @@ pub fn SqlEditor(
 
     view! {
         <div class="sql-editor">
-            <div class="sql-editor__header">
-                <label class="sql-editor__language">
-                    <span>"Lenguaje"</span>
-                    <select
-                        class="sql-editor__select"
-                        aria-label="Lenguaje del editor"
-                        prop:value=move || state.dialect.get().key()
-                        on:change=move |event| {
-                            state
-                                .dialect
-                                .set(SqlDialect::from_key(&event_target_value(&event)));
-                        }
-                    >
-                        {SqlDialect::all()
-                            .iter()
-                            .map(|dialect| {
-                                view! {
-                                    <option value=dialect.key()>{dialect.label()}</option>
-                                }
-                            })
-                            .collect_view()}
-                    </select>
-                </label>
-                <span class="sql-editor__badge" aria-live="polite">
-                    {move || state.dialect.get().label()}
-                </span>
-            </div>
-
             <div class="sql-editor__body">
                 <div class="sql-editor__gutter" aria-hidden="true" node_ref=gutter_ref>
+                    // F-07.8: cada sentencia marca su primera línea con icono y estado; las
+                    // líneas que la continúan heredan el tono. El texto llega por la barra de
+                    // estado del panel, así que el gutter es decorativo.
                     {move || {
+                        let states = state.text.with(|text| line_states(text, &marks.get()));
                         (1..=line_count.get())
-                            .map(|line| view! { <span>{line}</span> })
+                            .map(|line| {
+                                let entry = states.get(line - 1).copied().unwrap_or_default();
+                                let icon = entry
+                                    .state
+                                    .filter(|_| entry.starts)
+                                    .map(statement_state_symbol)
+                                    .unwrap_or("");
+                                let title = entry
+                                    .state
+                                    .filter(|_| entry.starts)
+                                    .map(statement_state_label)
+                                    .unwrap_or("");
+                                view! {
+                                    <span class=line_class(entry) title=title>
+                                        <span class="sql-gutter__icon">{icon}</span>
+                                        <span>{line}</span>
+                                    </span>
+                                }
+                            })
                             .collect_view()
                     }}
                 </div>

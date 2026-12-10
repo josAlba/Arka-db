@@ -23,9 +23,12 @@ pub enum QueryPlacement {
     Right,
     /// Franja horizontal encima del mapa y del grafo.
     Top,
+    /// Maximizada: ocupa todo el centro (el stage) y deja visible la columna izquierda.
+    Center,
 }
 
 impl QueryPlacement {
+    /// Ubicaciones acopladas que ofrece el conmutador; `Center` va en su propio botón.
     pub const ALL: [Self; 2] = [Self::Right, Self::Top];
 
     /// Clave i18n del botón que acopla el panel en esta ubicación.
@@ -33,6 +36,44 @@ impl QueryPlacement {
         match self {
             Self::Right => "query.placement.right",
             Self::Top => "query.placement.top",
+            Self::Center => "query.placement.center",
+        }
+    }
+
+    /// Clave estable para recordar la ubicación entre sesiones.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Right => "right",
+            Self::Top => "top",
+            Self::Center => "center",
+        }
+    }
+
+    /// Ubicación guardada; lo desconocido vuelve a la de por defecto.
+    pub fn from_key(key: &str) -> Self {
+        match key {
+            "top" => Self::Top,
+            "center" => Self::Center,
+            _ => Self::Right,
+        }
+    }
+
+    pub const fn is_center(self) -> bool {
+        matches!(self, Self::Center)
+    }
+
+    /// Maximizar/restaurar (Ctrl/⌘+Mayús+M): desde un acople va al centro recordando el
+    /// acople; desde el centro vuelve al acople recordado. Devuelve `(nueva, recordada)`.
+    pub const fn maximize_toggle(self, docked: Self) -> (Self, Self) {
+        match self {
+            Self::Center => (
+                match docked {
+                    Self::Center => Self::Right,
+                    other => other,
+                },
+                docked,
+            ),
+            other => (Self::Center, other),
         }
     }
 
@@ -44,7 +85,7 @@ impl QueryPlacement {
     pub const fn toggle(self) -> Self {
         match self {
             Self::Right => Self::Top,
-            Self::Top => Self::Right,
+            Self::Top | Self::Center => Self::Right,
         }
     }
 }
@@ -101,8 +142,14 @@ pub struct Workspace {
     pub query_placement: RwSignal<QueryPlacement>,
     /// El panel de consulta está visible dentro de la base abierta (F-06).
     pub query_visible: RwSignal<bool>,
+    /// Último acople lateral o superior, al que vuelve «Restaurar» desde el centro.
+    pub query_docked: RwSignal<QueryPlacement>,
     /// Ancho del panel de consulta acoplado a la derecha, en píxeles.
     pub query_width: RwSignal<f64>,
+    /// Alto del editor SQL sobre los resultados, en píxeles.
+    pub editor_height: RwSignal<f64>,
+    /// Ancho de la columna izquierda (servidores, tablas), en píxeles.
+    pub sidebar_width: RwSignal<f64>,
     /// Alto del panel de consulta acoplado arriba, en píxeles.
     pub query_height: RwSignal<f64>,
     /// Ancho del asistente acoplado a la derecha, en píxeles (F-14).
@@ -147,7 +194,10 @@ impl Workspace {
             editor_sql: RwSignal::new(None),
             query_placement: RwSignal::new(QueryPlacement::default()),
             query_visible: RwSignal::new(true),
+            query_docked: RwSignal::new(QueryPlacement::Right),
             query_width: RwSignal::new(620.0),
+            editor_height: RwSignal::new(220.0),
+            sidebar_width: RwSignal::new(320.0),
             query_height: RwSignal::new(320.0),
             assistant_width: RwSignal::new(380.0),
             assistant_height: RwSignal::new(240.0),
@@ -509,9 +559,52 @@ mod tests {
     }
 
     #[test]
+    fn f_06_1_maximize_goes_to_the_center_and_restores_the_dock() {
+        assert_eq!(
+            QueryPlacement::Right.maximize_toggle(QueryPlacement::Right),
+            (QueryPlacement::Center, QueryPlacement::Right)
+        );
+        assert_eq!(
+            QueryPlacement::Top.maximize_toggle(QueryPlacement::Right),
+            (QueryPlacement::Center, QueryPlacement::Top)
+        );
+        assert_eq!(
+            QueryPlacement::Center.maximize_toggle(QueryPlacement::Top),
+            (QueryPlacement::Top, QueryPlacement::Top)
+        );
+        // Un recuerdo inválido nunca deja el panel atrapado en el centro.
+        assert_eq!(
+            QueryPlacement::Center
+                .maximize_toggle(QueryPlacement::Center)
+                .0,
+            QueryPlacement::Right
+        );
+        assert_eq!(QueryPlacement::Center.toggle(), QueryPlacement::Right);
+    }
+
+    #[test]
+    fn f_06_1_query_placement_round_trips_its_storage_key() {
+        for placement in [QueryPlacement::Right, QueryPlacement::Top, QueryPlacement::Center] {
+            assert_eq!(QueryPlacement::from_key(placement.key()), placement);
+        }
+        assert_eq!(QueryPlacement::from_key("basura"), QueryPlacement::Right);
+        assert!(QueryPlacement::Center.is_center());
+        assert!(!QueryPlacement::Right.is_center());
+    }
+
+    #[test]
+    fn f_03_3_layout_sizes_start_at_their_defaults() {
+        let workspace = Workspace::new();
+        assert_eq!(workspace.sidebar_width.get_untracked(), 320.0);
+        assert_eq!(workspace.editor_height.get_untracked(), 220.0);
+        assert_eq!(workspace.query_docked.get_untracked(), QueryPlacement::Right);
+    }
+
+    #[test]
     fn f_06_1_query_placement_labels_match_their_side() {
         assert_eq!(QueryPlacement::Right.label_key(), "query.placement.right");
         assert_eq!(QueryPlacement::Top.label_key(), "query.placement.top");
+        assert_eq!(QueryPlacement::Center.label_key(), "query.placement.center");
         assert_eq!(
             QueryPlacement::ALL,
             [QueryPlacement::Right, QueryPlacement::Top]

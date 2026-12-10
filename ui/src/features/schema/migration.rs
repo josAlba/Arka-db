@@ -249,7 +249,7 @@ pub fn risk_symbol(risk: RiskDto) -> &'static str {
     match risk {
         RiskDto::Safe => "✓",
         RiskDto::Warning => "!",
-        RiskDto::Breaking => "⛔",
+        RiskDto::Breaking => "✕",
     }
 }
 
@@ -595,7 +595,8 @@ mod tests {
 
         assert_eq!(kind_symbol(ChangeKindDto::Added), "+");
         assert_eq!(kind_label(ChangeKindDto::Removed), "Eliminado");
-        assert_eq!(risk_symbol(RiskDto::Breaking), "⛔");
+        // Rediseño: texto, no emoji (⛔ se pintaba como emoji).
+        assert_eq!(risk_symbol(RiskDto::Breaking), "✕");
         assert_eq!(risk_label(RiskDto::Warning), "Atención");
         assert_eq!(risk_class(RiskDto::Safe), "safe");
     }

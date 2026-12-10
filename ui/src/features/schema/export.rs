@@ -3,7 +3,9 @@
 //! Exportación del grafo ER (F-04.5): Mermaid, DBML y SVG.
 //!
 //! Son funciones puras sobre `SchemaGraphDto`, fáciles de probar sin DOM. El SVG usa los
-//! tamaños y posiciones que ya calculó el núcleo; la UI solo añade la descarga.
+//! tamaños y posiciones que ya calculó el núcleo y los colores del tema activo (`SvgPalette`,
+//! leída de `tokens.css` por la vista): aquí no hay ningún color escrito. La UI solo añade la
+//! descarga. El PNG lo rasteriza la placa estelar (`plate`) con su propio pintor de canvas.
 
 use arka_db_contract::catalog::{ColumnDto, TableDto};
 use arka_db_contract::schema::{CardinalityDto, SchemaGraphDto};
@@ -12,8 +14,7 @@ use crate::features::download::build_filename;
 
 pub use crate::features::download::download;
 
-/// Formatos de exportación del ERD. PNG queda fuera de esta oleada: se exporta SVG, que es
-/// vectorial y se puede rasterizar fuera de la app.
+/// Formatos de texto del ERD. El PNG no pasa por aquí: lo pinta el canvas de la placa.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErdFormat {
     Mermaid,
@@ -47,18 +48,23 @@ impl ErdFormat {
         }
     }
 
-    pub fn render(self, graph: &SchemaGraphDto) -> String {
+    pub fn render(self, graph: &SchemaGraphDto, palette: &SvgPalette) -> String {
         match self {
             Self::Mermaid => to_mermaid(graph),
             Self::Dbml => to_dbml(graph),
-            Self::Svg => to_svg(graph),
+            Self::Svg => to_svg(graph, palette),
         }
     }
 }
 
 /// Nombre del ERD: `conexión-base-erd-YYYYMMDD-HHMM.ext`.
 pub fn default_filename(connection: &str, database: &str, format: ErdFormat) -> String {
-    build_filename(&[connection, database, "erd"], format.extension())
+    erd_filename(connection, database, format.extension())
+}
+
+/// Nombre del ERD con cualquier extensión (también `png`).
+pub fn erd_filename(connection: &str, database: &str, extension: &str) -> String {
+    build_filename(&[connection, database, "erd"], extension)
 }
 
 /* Mermaid --------------------------------------------------------------- */
@@ -189,17 +195,36 @@ fn reference_columns(label: &str) -> Option<(String, String, String, String)> {
 
 /* SVG ------------------------------------------------------------------- */
 
-const SVG_BACKGROUND: &str = "#17110d";
-const SVG_NODE: &str = "#211812";
-const SVG_LINE: &str = "#5a4032";
-const SVG_TEXT: &str = "#f7eee6";
-const SVG_MUTED: &str = "#cbb8a8";
-const SVG_ACCENT: &str = "#ff7a18";
+/// Colores y fuentes del SVG, resueltos desde los tokens del tema activo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SvgPalette {
+    pub background: String,
+    pub node: String,
+    pub line: String,
+    pub text: String,
+    pub muted: String,
+    pub accent: String,
+    pub font_ui: String,
+    pub font_mono: String,
+}
+
 const NODE_HEADER: f64 = 26.0;
 const NODE_LINE: f64 = 16.0;
 
 /// SVG autónomo con nodos, columnas, aristas y la cardinalidad en el punto medio.
-pub fn to_svg(graph: &SchemaGraphDto) -> String {
+pub fn to_svg(graph: &SchemaGraphDto, palette: &SvgPalette) -> String {
+    let SvgPalette {
+        background,
+        node: node_fill,
+        line,
+        text,
+        muted,
+        accent,
+        font_ui,
+        font_mono,
+    } = palette;
+    let font_ui = xml_escape(font_ui);
+    let font_mono = xml_escape(font_mono);
     let width = graph.width.max(320.0);
     let height = graph.height.max(200.0);
     let mut out = String::new();
@@ -219,7 +244,7 @@ pub fn to_svg(graph: &SchemaGraphDto) -> String {
         ))
     ));
     out.push_str(&format!(
-        "  <rect width=\"{width}\" height=\"{height}\" fill=\"{SVG_BACKGROUND}\"/>\n"
+        "  <rect width=\"{width}\" height=\"{height}\" fill=\"{background}\"/>\n"
     ));
 
     // Aristas primero para que los nodos queden por encima.
@@ -239,11 +264,11 @@ pub fn to_svg(graph: &SchemaGraphDto) -> String {
         }
         out.push_str(&format!(
             "    <line x1=\"{x1}\" y1=\"{y1}\" x2=\"{x2}\" y2=\"{y2}\" \
-             stroke=\"{SVG_LINE}\" stroke-width=\"1.5\"/>\n"
+             stroke=\"{line}\" stroke-width=\"1.5\"/>\n"
         ));
         out.push_str(&format!(
-            "    <text x=\"{mid_x}\" y=\"{}\" fill=\"{SVG_ACCENT}\" font-size=\"11\" \
-             font-family=\"monospace\" text-anchor=\"middle\">{}</text>\n",
+            "    <text x=\"{mid_x}\" y=\"{}\" fill=\"{accent}\" font-size=\"11\" \
+             font-family=\"{font_mono}\" text-anchor=\"middle\">{}</text>\n",
             mid_y - 4.0,
             xml_escape(edge.cardinality.label()),
         ));
@@ -257,12 +282,12 @@ pub fn to_svg(graph: &SchemaGraphDto) -> String {
         ));
         out.push_str(&format!(
             "    <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"8\" \
-             fill=\"{SVG_NODE}\" stroke=\"{SVG_LINE}\"/>\n",
+             fill=\"{node_fill}\" stroke=\"{line}\"/>\n",
             node.x, node.y, node.width, node.height,
         ));
         out.push_str(&format!(
-            "    <text x=\"{}\" y=\"{}\" fill=\"{SVG_TEXT}\" font-size=\"13\" \
-             font-weight=\"600\" font-family=\"sans-serif\">{}</text>\n",
+            "    <text x=\"{}\" y=\"{}\" fill=\"{text}\" font-size=\"15\" \
+             font-weight=\"600\" font-family=\"{font_ui}\">{}</text>\n",
             node.x + 10.0,
             node.y + 18.0,
             xml_escape(&truncate(&node.table.name, node.width, 7.6)),
@@ -277,8 +302,8 @@ pub fn to_svg(graph: &SchemaGraphDto) -> String {
             let y = node.y + NODE_HEADER + index as f64 * NODE_LINE + 11.0;
             let badge = column_key(&node.table, column);
             out.push_str(&format!(
-                "    <text x=\"{}\" y=\"{y}\" fill=\"{SVG_MUTED}\" font-size=\"11\" \
-                 font-family=\"monospace\">{}</text>\n",
+                "    <text x=\"{}\" y=\"{y}\" fill=\"{muted}\" font-size=\"11\" \
+                 font-family=\"{font_mono}\">{}</text>\n",
                 node.x + 10.0,
                 xml_escape(&format!(
                     "{}{}",
@@ -452,6 +477,19 @@ mod tests {
         }
     }
 
+    fn palette() -> SvgPalette {
+        SvgPalette {
+            background: "var-bg".to_owned(),
+            node: "var-node".to_owned(),
+            line: "var-line".to_owned(),
+            text: "var-text".to_owned(),
+            muted: "var-muted".to_owned(),
+            accent: "var-accent".to_owned(),
+            font_ui: "Hanken Grotesk, sans-serif".to_owned(),
+            font_mono: "JetBrains Mono, monospace".to_owned(),
+        }
+    }
+
     #[test]
     fn f_04_5_mermaid_lists_tables_columns_and_relationships() {
         let mermaid = to_mermaid(&graph());
@@ -475,13 +513,17 @@ mod tests {
 
     #[test]
     fn f_04_5_svg_uses_dto_geometry_and_cardinality() {
-        let svg = to_svg(&graph());
+        let svg = to_svg(&graph(), &palette());
         assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""));
         assert!(svg.contains("viewBox=\"0 0 520 200\""));
         assert!(svg.contains(">customers</text>"));
         assert!(svg.contains(">orders</text>"));
         assert!(svg.contains(">1:N</text>"));
-        assert!(svg.contains("stroke=\"#5a4032\"") || svg.contains("fill=\"#211812\""));
+        // Los colores vienen del tema (tokens), nunca de constantes en Rust.
+        assert!(svg.contains("stroke=\"var-line\""));
+        assert!(svg.contains("fill=\"var-node\""));
+        assert!(svg.contains("font-family=\"Hanken Grotesk, sans-serif\""));
+        assert!(!svg.contains('#'), "sin hex sueltos: {svg}");
         assert!(svg.ends_with("</svg>\n"));
     }
 
@@ -491,7 +533,7 @@ mod tests {
         graph.nodes[0].table.name = "weird & <name>".to_owned();
         graph.nodes[0].table.columns[0].name = "id \"x\"".to_owned();
 
-        let svg = to_svg(&graph);
+        let svg = to_svg(&graph, &palette());
         assert!(svg.contains("weird &amp; &lt;name&gt;"));
         assert!(!svg.contains("weird & <name>"));
 
@@ -509,5 +551,6 @@ mod tests {
         let name = default_filename("Tienda", "shop", ErdFormat::Svg);
         assert!(name.starts_with("tienda-shop-erd-"), "{name}");
         assert!(name.ends_with(".svg"), "{name}");
+        assert!(erd_filename("Tienda", "shop", "png").ends_with(".png"));
     }
 }

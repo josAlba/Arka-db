@@ -10,6 +10,8 @@ use arka_db_contract::connection::{
 };
 use arka_db_contract::map::{ServerNodeDto, ServerStatusDto};
 
+use crate::features::map::plate::server_code;
+
 const SEP: char = '\u{1f}';
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -56,6 +58,48 @@ pub struct Row {
     pub look: Option<(EngineKindDto, Option<String>, Option<String>)>,
     /// Favorito de una fila de conexión.
     pub favorite: bool,
+    /// Código estable `S-xx` de una fila de conexión; el mismo que su placa en el mapa.
+    pub code: Option<String>,
+    /// Estado de una fila de conexión (nunca solo por color: la vista añade forma y texto).
+    pub status: Option<RowStatus>,
+}
+
+/// Estado de un servidor tal y como lo pinta la columna.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RowStatus {
+    Online,
+    Error,
+    Offline,
+}
+
+impl From<ServerStatusDto> for RowStatus {
+    fn from(status: ServerStatusDto) -> Self {
+        match status {
+            ServerStatusDto::Online => Self::Online,
+            ServerStatusDto::Error => Self::Error,
+            ServerStatusDto::Offline => Self::Offline,
+        }
+    }
+}
+
+impl RowStatus {
+    /// Texto del estado; acompaña siempre a la marca visual.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Online => "En línea",
+            Self::Error => "Con error",
+            Self::Offline => "Sin conexión",
+        }
+    }
+
+    /// Clase CSS que da forma (no solo color) a la marca de estado.
+    pub fn class(self) -> &'static str {
+        match self {
+            Self::Online => "online",
+            Self::Error => "error",
+            Self::Offline => "offline",
+        }
+    }
 }
 
 fn key(parts: &[&str]) -> String {
@@ -217,6 +261,8 @@ impl Builder<'_> {
             read_only: false,
             look: None,
             favorite: false,
+            code: None,
+            status: None,
         });
         expanded
     }
@@ -448,6 +494,13 @@ pub fn rows(
         rows: Vec::new(),
     };
 
+    // El código sigue el orden del mapa, no el de la columna: así coincide con la placa.
+    let codes: HashMap<&str, String> = servers
+        .iter()
+        .enumerate()
+        .map(|(index, server)| (server.id.as_str(), server_code(index)))
+        .collect();
+
     for block in blocks(servers, targets) {
         let group_start = builder.rows.len();
         let label = block.group.label.clone();
@@ -480,6 +533,8 @@ pub fn rows(
                         summary.and_then(|summary| summary.color.clone()),
                     ));
                     row.favorite = summary.is_some_and(|summary| summary.favorite);
+                    row.code = codes.get(server.id.as_str()).cloned();
+                    row.status = Some(server.status.into());
                     row.read_only = summary
                         .map(|summary| summary.read_only)
                         .unwrap_or(server.read_only);
@@ -777,5 +832,30 @@ mod tests {
             .expect("fila de conexión");
         assert!(row.read_only);
         assert!(!row.production);
+    }
+
+    /// F-03.2: la fila de conexión lleva el mismo código `S-xx` que su placa (orden del
+    /// mapa, no de la columna) y su estado, que la vista pinta con forma y texto.
+    #[test]
+    fn f_03_2_connection_rows_carry_the_map_code_and_status() {
+        let (mut down, down_summary) = connection("c1", "zeta", EnvironmentDto::Dev, None, false);
+        down.status = ServerStatusDto::Offline;
+        let connections = vec![
+            (down, down_summary),
+            connection("c2", "alfa", EnvironmentDto::Dev, None, false),
+        ];
+        let expanded: HashSet<String> = [group_key(EnvironmentDto::Dev)].into_iter().collect();
+        let rows: Vec<_> = tree(connections, &expanded)
+            .into_iter()
+            .filter(|row| matches!(row.kind, RowKind::Connection(_)))
+            .collect();
+
+        // La columna ordena por nombre (alfa, zeta) pero el código es el del mapa.
+        assert_eq!(rows[0].label, "alfa");
+        assert_eq!(rows[0].code.as_deref(), Some("S-02"));
+        assert_eq!(rows[0].status, Some(RowStatus::Online));
+        assert_eq!(rows[1].code.as_deref(), Some("S-01"));
+        assert_eq!(rows[1].status, Some(RowStatus::Offline));
+        assert_eq!(RowStatus::Offline.label(), "Sin conexión");
     }
 }

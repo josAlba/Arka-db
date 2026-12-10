@@ -264,6 +264,79 @@ fn canonical_index(phase: QueryPhaseDtoKind) -> usize {
     }
 }
 
+/// Tramo de una fase sobre la regla de coordenadas, en porcentaje del eje.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RulerSegment {
+    pub phase: QueryPhaseDtoKind,
+    pub status: QueryPhaseStatusDto,
+    pub left: f64,
+    pub width: f64,
+}
+
+/// Fracción del eje que se reserva a la fase en curso, que aún no tiene duración.
+const RUNNING_SHARE: f64 = 0.15;
+
+/// Escala del eje en milisegundos: la suma de las fases medidas o el total, lo que sea mayor.
+pub fn ruler_scale(phases: &[PhaseView], total_ms: Option<u64>) -> u64 {
+    let measured: u64 = phases.iter().filter_map(|phase| phase.duration_ms).sum();
+    measured.max(total_ms.unwrap_or(0))
+}
+
+/// Coloca las fases medidas sobre el eje en orden canónico (F-07.7).
+///
+/// Las fases omitidas no ocupan eje. La fase en curso, sin duración todavía, ocupa el tramo
+/// final; si no hay nada medido, ocupa el eje entero (progreso indeterminado).
+pub fn ruler_segments(phases: &[PhaseView], total_ms: Option<u64>) -> Vec<RulerSegment> {
+    let scale = ruler_scale(phases, total_ms) as f64;
+    let running = phases
+        .iter()
+        .find(|phase| phase.status == QueryPhaseStatusDto::Running && phase.duration_ms.is_none());
+    let measured_share = match (running.is_some(), scale > 0.0) {
+        (true, true) => 1.0 - RUNNING_SHARE,
+        (true, false) => 0.0,
+        (false, _) => 1.0,
+    };
+
+    let mut segments = Vec::new();
+    let mut cursor = 0.0;
+    if scale > 0.0 {
+        for phase in phases {
+            let Some(duration) = phase.duration_ms else {
+                continue;
+            };
+            let width = duration as f64 / scale * measured_share * 100.0;
+            segments.push(RulerSegment {
+                phase: phase.phase,
+                status: phase.status,
+                left: cursor,
+                width,
+            });
+            cursor += width;
+        }
+    }
+    if let Some(running) = running {
+        segments.push(RulerSegment {
+            phase: running.phase,
+            status: running.status,
+            left: cursor,
+            width: (100.0 - cursor).max(0.0),
+        });
+    }
+    segments
+}
+
+/// Marcas del eje: origen, mitad y fondo de escala, con su cifra en milisegundos.
+pub fn ruler_ticks(scale_ms: u64) -> Vec<(f64, String)> {
+    if scale_ms == 0 {
+        return Vec::new();
+    }
+    vec![
+        (0.0, "0".to_owned()),
+        (50.0, format_duration(scale_ms / 2)),
+        (100.0, format_duration(scale_ms)),
+    ]
+}
+
 /// Texto de la línea viva que anuncia la fase actual o el cierre.
 fn live_text(phases: &[PhaseView], total_ms: Option<u64>) -> String {
     if let Some(running) = phases
@@ -280,13 +353,13 @@ fn live_text(phases: &[PhaseView], total_ms: Option<u64>) -> String {
         return format!("Error en {}: {detail}.", label(failed.phase));
     }
     if let Some(total) = total_ms {
-        return format!("Consulta completada en {}.", format_duration(total));
+        return format!("Ejecución terminada en {}.", format_duration(total));
     }
     if phases
         .iter()
         .any(|phase| phase.status == QueryPhaseStatusDto::Done)
     {
-        return "Consulta completada.".to_owned();
+        return "Ejecución terminada.".to_owned();
     }
     "Consulta pendiente.".to_owned()
 }
@@ -320,9 +393,51 @@ pub fn QueryTimeline(
                     </button>
                 </header>
 
-                <p class="query-timeline__live" aria-live="polite">
+                // Plegada, la línea de tiempo es una sola fila: el texto vivo sigue para los
+                // lectores de pantalla y la regla se oculta para dejar sitio al grid.
+                <p
+                    class="query-timeline__live"
+                    class:arka-sr-only=move || !open.get()
+                    aria-live="polite"
+                >
                     {move || live_text(&phases.get(), total_ms.get())}
                 </p>
+
+                // Regla de coordenadas: cada fase ocupa su tramo del eje; la lista accesible
+                // de abajo da las mismas cifras en texto, así que la regla es decorativa.
+                <div class="query-ruler" aria-hidden="true" class:arka-sr-only=move || !open.get()>
+                    <div class="query-ruler__axis">
+                        {move || {
+                            ruler_segments(&phases.get(), total_ms.get())
+                                .into_iter()
+                                .map(|segment| {
+                                    let class = format!(
+                                        "query-ruler__segment {}",
+                                        status_class(segment.status)
+                                            .replace("query-timeline__row--", "query-ruler__segment--"),
+                                    );
+                                    let style = format!(
+                                        "left:{:.3}%;width:{:.3}%",
+                                        segment.left, segment.width,
+                                    );
+                                    view! { <span class=class style=style title=label(segment.phase)></span> }
+                                })
+                                .collect_view()
+                        }}
+                    </div>
+                    {move || {
+                        ruler_ticks(ruler_scale(&phases.get(), total_ms.get()))
+                            .into_iter()
+                            .map(|(position, text)| {
+                                view! {
+                                    <span class="query-ruler__tick" style=format!("left:{position}%")>
+                                        {text}
+                                    </span>
+                                }
+                            })
+                            .collect_view()
+                    }}
+                </div>
 
                 <Show when=move || open.get()>
                     <ol
@@ -361,8 +476,12 @@ pub fn QueryTimeline(
                                             .unwrap_or_default(),
                                     );
                                     let detail = phase.detail;
+                                    let code = format!("{:02}", canonical_index(phase.phase) + 1);
                                     view! {
                                         <li role="listitem" class=row_class aria-label=aria>
+                                            <span class="query-timeline__index" aria-hidden="true">
+                                                {code}
+                                            </span>
                                             <span
                                                 class="query-timeline__icon"
                                                 aria-hidden="true"
@@ -673,6 +792,85 @@ mod tests {
         ))];
 
         assert_eq!(fail_running(&current, Some("boom".to_owned())), current);
+    }
+
+    fn phase_view(
+        phase: QueryPhaseDtoKind,
+        status: QueryPhaseStatusDto,
+        duration_ms: Option<u64>,
+    ) -> PhaseView {
+        PhaseView {
+            phase,
+            status,
+            duration_ms,
+            detail: None,
+        }
+    }
+
+    #[test]
+    fn f_07_7_ruler_places_measured_phases_in_order_over_the_whole_axis() {
+        let phases = vec![
+            phase_view(QueryPhaseDtoKind::Connect, QueryPhaseStatusDto::Done, Some(10)),
+            phase_view(QueryPhaseDtoKind::Prepare, QueryPhaseStatusDto::Skipped, None),
+            phase_view(QueryPhaseDtoKind::Execute, QueryPhaseStatusDto::Done, Some(30)),
+        ];
+        let segments = ruler_segments(&phases, Some(40));
+
+        assert_eq!(segments.len(), 2, "lo omitido no ocupa eje");
+        assert_eq!(segments[0].phase, QueryPhaseDtoKind::Connect);
+        assert_eq!(segments[0].left, 0.0);
+        assert_eq!(segments[0].width, 25.0);
+        assert_eq!(segments[1].left, 25.0);
+        assert_eq!(segments[1].width, 75.0);
+    }
+
+    #[test]
+    fn f_07_7_ruler_uses_the_larger_of_measured_and_total() {
+        let phases = vec![phase_view(
+            QueryPhaseDtoKind::Execute,
+            QueryPhaseStatusDto::Done,
+            Some(50),
+        )];
+        assert_eq!(ruler_scale(&phases, Some(200)), 200);
+        assert_eq!(ruler_scale(&phases, None), 50);
+        assert_eq!(ruler_segments(&phases, Some(200))[0].width, 25.0);
+    }
+
+    #[test]
+    fn f_07_7_ruler_reserves_the_tail_for_the_running_phase() {
+        let phases = vec![
+            phase_view(QueryPhaseDtoKind::Connect, QueryPhaseStatusDto::Done, Some(20)),
+            phase_view(QueryPhaseDtoKind::Execute, QueryPhaseStatusDto::Running, None),
+        ];
+        let segments = ruler_segments(&phases, None);
+        assert_eq!(segments.len(), 2);
+        assert!((segments[0].width - 85.0).abs() < 1e-9);
+        assert_eq!(segments[1].status, QueryPhaseStatusDto::Running);
+        assert!((segments[1].left - 85.0).abs() < 1e-9);
+        assert!((segments[1].width - 15.0).abs() < 1e-9);
+
+        // Sin nada medido, la fase en curso ocupa todo el eje.
+        let only_running = vec![phase_view(
+            QueryPhaseDtoKind::Connect,
+            QueryPhaseStatusDto::Running,
+            None,
+        )];
+        let segments = ruler_segments(&only_running, None);
+        assert_eq!(segments.len(), 1);
+        assert_eq!((segments[0].left, segments[0].width), (0.0, 100.0));
+    }
+
+    #[test]
+    fn f_07_7_ruler_ticks_label_origin_middle_and_full_scale_in_ms() {
+        assert!(ruler_ticks(0).is_empty());
+        assert_eq!(
+            ruler_ticks(1_200),
+            vec![
+                (0.0, "0".to_owned()),
+                (50.0, "600 ms".to_owned()),
+                (100.0, "1,2 s".to_owned()),
+            ]
+        );
     }
 
     #[test]

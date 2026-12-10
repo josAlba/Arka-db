@@ -10,8 +10,8 @@ use arka_db_contract::query::{
 use arka_db_contract::ErrorDto;
 
 /// Alto fijo de una fila del grid, en píxeles. Debe coincidir con `.query-grid tbody td` en
-/// `styles/app.css`: la virtualización calcula el rango visible con este valor.
-pub const ROW_HEIGHT: f64 = 28.0;
+/// `styles/query.css`: la virtualización calcula el rango visible con este valor.
+pub const ROW_HEIGHT: f64 = 24.0;
 
 /// Filas extra que se pintan por encima y por debajo del área visible, para que un scroll
 /// rápido nunca muestre huecos antes de que llegue el siguiente frame.
@@ -513,7 +513,7 @@ pub fn execution_sql<'a>(sql: &'a str, selection: &'a str, all: bool) -> (&'a st
     if !all && !selection.trim().is_empty() {
         (selection, "Selección")
     } else {
-        (sql, "Consulta completa")
+        (sql, "Script entero")
     }
 }
 
@@ -632,11 +632,11 @@ mod tests {
 
         let (text, scope) = execution_sql(sql, "  \n\t ", false);
         assert_eq!(text, sql);
-        assert_eq!(scope, "Consulta completa");
+        assert_eq!(scope, "Script entero");
 
         let (text, scope) = execution_sql(sql, "select 2", true);
         assert_eq!(text, sql);
-        assert_eq!(scope, "Consulta completa");
+        assert_eq!(scope, "Script entero");
     }
 
     #[test]

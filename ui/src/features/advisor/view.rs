@@ -574,6 +574,7 @@ pub fn OptimizeDialog() -> impl IntoView {
                 aria-labelledby="advisor-title"
                 tabindex="-1"
                 node_ref=dialog_ref
+                on:keydown=crate::features::wizard::dialog::tab_trap(dialog_ref)
             >
                 <div class="settings-header advisor-header">
                     <div class="advisor-header__main">
@@ -590,7 +591,7 @@ pub fn OptimizeDialog() -> impl IntoView {
                             aria-label=move || t("advisor.close")
                             on:click=move |_| close()
                         >
-                            "✕"
+                            {crate::features::wizard::dialog::close_icon()}
                         </button>
                     </div>
                 </div>
