@@ -31,8 +31,11 @@ La confirmación destructiva era un booleano `confirmDestructive` que cualquier 
   mostrar el estado por sentencia; el motor es la última defensa.
 - **Negativas**: una llamada IPC extra (`preview`) antes de ejecutar; offsets en bytes que la UI convierte a UTF-16;
   `DELIMITER` de MySQL y cuerpos procedurales fuera de `$tag$` no se dividen (se ejecutan como una sola sentencia).
-- **Neutrales**: `ANALYZE` se trata como escritura de forma conservadora; `EXPLAIN ANALYZE SELECT` se bloquea en
-  conexiones locked.
+- **Neutrales**: `ANALYZE` se trata como escritura de forma conservadora. *Enmienda (#48)*: dentro de un `EXPLAIN`,
+  `ANALYZE` es una opción del plan, así que `EXPLAIN ANALYZE SELECT` es lectura (el motor en solo lectura sigue siendo
+  la garantía); `EXPLAIN ANALYZE DELETE/UPDATE/INSERT` sigue siendo escritura. La detección conservadora incluye
+  además `SELECT … INTO`, `REPLACE INTO`/`REPLACE t`, `LOAD DATA|XML`, `LOAD 'lib'` y `EXECUTE`; `REPLACE(…)` como
+  función de texto no cuenta.
 
 ## Alternativas consideradas
 | Alternativa | Por qué no |

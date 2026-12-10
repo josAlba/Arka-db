@@ -101,9 +101,13 @@ impl SqlStatement {
     /// Escritura conservadora: cualquier keyword mutadora fuera de cadenas y comentarios.
     ///
     /// No depende solo del primer keyword: así se detectan `SELECT 1; DELETE …`,
-    /// `WITH … (DELETE …) SELECT …`, `EXPLAIN ANALYZE DELETE …` y `SELECT … FOR UPDATE`.
+    /// `WITH … (DELETE …) SELECT …`, `EXPLAIN ANALYZE DELETE …`, `SELECT … FOR UPDATE`,
+    /// `SELECT … INTO`, `REPLACE`, `LOAD DATA` y `EXECUTE`. `EXPLAIN ANALYZE SELECT` es lectura:
+    /// dentro de un `EXPLAIN`, `ANALYZE` es una opción del plan y no la sentencia `ANALYZE`.
     pub fn is_write(&self) -> bool {
-        self.kind.is_write() || has_write_keyword(&tokenize(&self.text), true)
+        let tokens = tokenize(&self.text);
+        let explain = tokens.first().is_some_and(|token| token.word == "EXPLAIN");
+        self.kind.is_write() || has_write_keyword(&tokens, !explain)
     }
 
     /// Detección conservadora: ante duda, se pide confirmación.
@@ -179,6 +183,18 @@ fn has_write_keyword(tokens: &[Token], include_analyze: bool) -> bool {
             return tokens
                 .get(index + 1)
                 .is_some_and(|next| matches!(next.word.as_str(), "UPDATE" | "SHARE" | "KEY"));
+        }
+        let next = tokens.get(index + 1).map(|next| next.word.as_str());
+        match word {
+            // `SELECT … INTO tabla|OUTFILE|@var`, `INSERT/REPLACE/MERGE … INTO`.
+            "INTO" => return true,
+            // `REPLACE INTO t …` / `REPLACE t SET …`; `REPLACE(texto, …)` es una función de lectura.
+            "REPLACE" => return index == 0 || next == Some("INTO"),
+            // `LOAD DATA|XML …` de MySQL y `LOAD 'librería'` de PostgreSQL.
+            "LOAD" => return index == 0 || matches!(next, Some("DATA" | "XML")),
+            // `EXECUTE plan(…)` ejecuta una sentencia preparada que puede mutar.
+            "EXECUTE" | "EXEC" => return index == 0,
+            _ => {}
         }
         if word == "SHARE" {
             // `FOR KEY SHARE` y `FOR SHARE` bloquean filas: son escrituras conservadoras.
@@ -486,6 +502,47 @@ mod tests {
         for sql in writes {
             let statement = SqlStatement::new(sql).expect("sentencia válida");
             assert!(statement.is_write(), "debería ser escritura: {sql}");
+        }
+    }
+
+    /// #48 · `REPLACE`, `SELECT … INTO`, `LOAD DATA` y `EXECUTE` mutan datos o archivos.
+    #[test]
+    fn f_07_8_write_scan_detects_replace_select_into_load_and_execute() {
+        let writes = [
+            "REPLACE INTO customers (id, name) VALUES (1, 'Ana')",
+            "REPLACE customers SET name = 'Ana'",
+            "SELECT * INTO archived_customers FROM customers",
+            "SELECT * FROM customers INTO OUTFILE '/tmp/customers.csv'",
+            "SELECT name INTO @name FROM customers LIMIT 1",
+            "LOAD DATA INFILE '/tmp/customers.csv' INTO TABLE customers",
+            "LOAD DATA LOCAL INFILE 'c.csv' REPLACE INTO TABLE customers",
+            "LOAD XML INFILE '/tmp/c.xml' INTO TABLE customers",
+            "LOAD 'auto_explain'",
+            "EXECUTE purge_customers(1)",
+            "ANALYZE customers",
+        ];
+
+        for sql in writes {
+            let statement = SqlStatement::new(sql).expect("sentencia válida");
+            assert!(statement.is_write(), "debería ser escritura: {sql}");
+        }
+    }
+
+    /// #48 · `EXPLAIN ANALYZE SELECT` solo lee; `REPLACE(...)` como función de texto tampoco escribe.
+    #[test]
+    fn f_07_8_explain_analyze_select_and_replace_function_are_reads() {
+        let reads = [
+            "EXPLAIN ANALYZE SELECT * FROM customers",
+            "EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM customers",
+            "EXPLAIN ANALYZE WITH active AS (SELECT 1) SELECT * FROM active",
+            "SELECT REPLACE(name, 'a', 'b') FROM customers",
+            "SELECT * FROM customers WHERE REPLACE(phone, ' ', '') = '600'",
+            "SELECT payload FROM jobs WHERE kind = 'load'",
+        ];
+
+        for sql in reads {
+            let statement = SqlStatement::new(sql).expect("sentencia válida");
+            assert!(!statement.is_write(), "no debería ser escritura: {sql}");
         }
     }
 
