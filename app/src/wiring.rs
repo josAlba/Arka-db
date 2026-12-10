@@ -64,6 +64,7 @@ use arka_db_core::keyvalue::application::{
     ScanRedisKeysHandler,
 };
 use arka_db_core::map::application::ServerMapHandler;
+use arka_db_core::query::application::SessionInvalidator;
 use arka_db_core::query::{
     ConfirmationSigner, ConnectionReader as QueryConnectionReader, ExecuteQueryHandler,
     PreviewQueryHandler, QueryExecutor, QueryRecorder,
@@ -119,7 +120,10 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
     let catalog_router = Arc::new(CatalogReaderRouter::new(Arc::clone(&clock)));
     // Una sola caché de catálogo: el mapa la usa en lote y leer/refrescar invalida su entrada.
     let catalog_reader: Arc<dyn CatalogReader> = Arc::new(MapCatalogCache::new(catalog_router));
-    let query_executor: Arc<dyn QueryExecutor> = Arc::new(QueryExecutorRouter::new());
+    let query_router = Arc::new(QueryExecutorRouter::new());
+    // El restore descarta las sesiones que cachea el ejecutor SQL (#69): misma instancia.
+    let query_sessions: Arc<dyn SessionInvalidator> = query_router.clone();
+    let query_executor: Arc<dyn QueryExecutor> = query_router;
     let data_router = Arc::new(DataRouter::new());
     let data_reader: Arc<dyn DataReader> = data_router.clone();
     let data_writer: Arc<dyn DataWriter> = data_router;
@@ -326,17 +330,20 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
         Arc::clone(&clock),
         Arc::new(UuidIdGenerator::new()),
     ))?;
-    bus.register_command::<StartRestore, _>(StartRestoreHandler::new(
-        Arc::clone(&connections_reader),
-        Arc::clone(&secrets_reader),
-        dump_runner,
-        restore_runner,
-        Arc::clone(&backup_jobs),
-        Arc::clone(&backup_history),
-        Arc::clone(&session),
-        Arc::clone(&clock),
-        Arc::new(UuidIdGenerator::new()),
-    ))?;
+    bus.register_command::<StartRestore, _>(
+        StartRestoreHandler::new(
+            Arc::clone(&connections_reader),
+            Arc::clone(&secrets_reader),
+            dump_runner,
+            restore_runner,
+            Arc::clone(&backup_jobs),
+            Arc::clone(&backup_history),
+            Arc::clone(&session),
+            Arc::clone(&clock),
+            Arc::new(UuidIdGenerator::new()),
+        )
+        .with_session_invalidator(query_sessions),
+    )?;
     bus.register_query::<ReadBackupJob, _>(ReadBackupJobHandler::new(backup_jobs))?;
     bus.register_query::<ListBackups, _>(ListBackupsHandler::new(backup_history))?;
     register_assistant(

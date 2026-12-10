@@ -18,6 +18,7 @@ use crate::backup::domain::{
 };
 use crate::connections::application::{ConnectionReader, SecretReader, SessionUnlocks};
 use crate::connections::domain::{ConnectionProfile, EngineKind, ServerTarget};
+use crate::query::application::SessionInvalidator;
 use crate::shared::{AppResult, Clock, Ctx, DomainError, Handler, IdGenerator};
 
 pub struct StartRestoreHandler {
@@ -30,6 +31,7 @@ pub struct StartRestoreHandler {
     session: Arc<dyn SessionUnlocks>,
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdGenerator>,
+    sessions: Option<Arc<dyn SessionInvalidator>>,
 }
 
 impl StartRestoreHandler {
@@ -55,6 +57,19 @@ impl StartRestoreHandler {
             session,
             clock,
             ids,
+            sessions: None,
+        }
+    }
+
+    /// Cierra y descarta las sesiones cacheadas de la conexión alrededor del restore (#69).
+    pub fn with_session_invalidator(mut self, sessions: Arc<dyn SessionInvalidator>) -> Self {
+        self.sessions = Some(sessions);
+        self
+    }
+
+    fn invalidate_sessions(&self, profile: &ConnectionProfile) {
+        if let Some(sessions) = &self.sessions {
+            sessions.invalidate(profile.id());
         }
     }
 
@@ -99,10 +114,14 @@ impl StartRestoreHandler {
             }
         }
 
+        // Antes: libera el fichero (Windows no reemplaza un archivo abierto). Después: la primera
+        // consulta abre una sesión nueva y ve los datos restaurados.
+        self.invalidate_sessions(&profile);
         let result = self
             .restore_runner
             .restore(&profile, &secrets, &request, ctx)
             .await;
+        self.invalidate_sessions(&profile);
         let duration = elapsed_ms(self.clock.now().as_unix_millis(), started);
 
         match result {
@@ -369,6 +388,36 @@ mod tests {
 
         assert_eq!(harness.dumps.calls(), 0);
         assert_eq!(harness.restores.calls(), 1);
+    }
+
+    #[derive(Default)]
+    struct RecordingInvalidator(std::sync::Mutex<Vec<String>>);
+
+    impl crate::query::application::SessionInvalidator for RecordingInvalidator {
+        fn invalidate(&self, connection: &ConnectionId) {
+            self.0
+                .lock()
+                .expect("lock")
+                .push(connection.as_str().to_owned());
+        }
+    }
+
+    #[test]
+    fn f_18_2_issue_69_restore_invalidates_cached_sessions_before_and_after() {
+        let invalidator = Arc::new(RecordingInvalidator::default());
+        let harness = harness(Environment::Dev);
+        let handler = harness
+            .handler
+            .with_session_invalidator(invalidator.clone());
+
+        pollster::block_on(handler.handle(StartRestore(dto(None)), &Ctx::new()))
+            .expect("restauración");
+
+        assert_eq!(
+            invalidator.0.lock().expect("lock").clone(),
+            vec!["conn-1".to_owned(), "conn-1".to_owned()],
+            "se cierran las sesiones antes del reemplazo y se descartan después"
+        );
     }
 
     #[test]

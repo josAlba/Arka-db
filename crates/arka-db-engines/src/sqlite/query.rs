@@ -45,6 +45,12 @@ impl Default for SqliteQueryExecutor {
     }
 }
 
+impl arka_db_core::query::application::SessionInvalidator for SqliteQueryExecutor {
+    fn invalidate(&self, connection: &arka_db_core::connections::ConnectionId) {
+        self.sessions.remove_connection(connection.as_str());
+    }
+}
+
 #[async_trait::async_trait]
 impl QueryExecutor for SqliteQueryExecutor {
     async fn execute(
@@ -619,6 +625,65 @@ mod tests {
             "la reutilización no debe pagar apertura: {second_connect:?}"
         );
         assert_eq!(second.rows(), 1);
+    }
+
+    #[tokio::test]
+    async fn f_18_2_issue_69_after_a_restore_the_first_query_sees_the_new_data() {
+        use arka_db_core::query::application::SessionInvalidator;
+
+        let directory = tempfile::tempdir().expect("temp dir");
+        let path = directory.path().join("query.db");
+        seed(&path);
+        let executor = SqliteQueryExecutor::new();
+        let profile = profile(&path, Environment::Dev);
+        let secrets = ConnectionSecrets::default();
+        let count = SqlStatement::new("SELECT COUNT(*) FROM customers").expect("SQL");
+        executor
+            .execute(
+                &profile,
+                &secrets,
+                &count,
+                QueryOptions::default(),
+                &Ctx::new(),
+            )
+            .await
+            .expect("sesión cacheada");
+
+        // Restore: se escribe una copia y se mueve encima con `rename`, como el adaptador.
+        let restored = directory.path().join("restored.db");
+        let connection = Connection::open(&restored).expect("abrir");
+        connection
+            .execute_batch(
+                "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+                 INSERT INTO customers (name) VALUES ('Ana'), ('Luis'), ('Eva');",
+            )
+            .expect("datos");
+        drop(connection);
+        executor.invalidate(profile.id());
+        std::fs::rename(&restored, &path).expect("reemplazo");
+        executor.invalidate(profile.id());
+
+        let sink = Arc::new(RecordingSink::default());
+        executor
+            .execute(
+                &profile,
+                &secrets,
+                &count,
+                QueryOptions::default(),
+                &Ctx::with_sink(sink.clone()),
+            )
+            .await
+            .expect("consulta tras el restore");
+        let events = sink.events.lock().expect("lock").clone();
+        let rows = events
+            .iter()
+            .find(|event| event.kind == QUERY_ROWS)
+            .expect("filas");
+        assert_eq!(
+            rows.payload["rows"][0][0],
+            json!({ "kind": "int", "value": 3 }),
+            "la sesión antigua veía el inodo anterior"
+        );
     }
 
     #[tokio::test]

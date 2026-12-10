@@ -12,6 +12,6 @@ pub use dto::{
 pub use execute::ExecuteQueryHandler;
 pub use ports::{
     ConfirmationSigner, ConnectionReader, QueryExecutor, QueryRecord, QueryRecordState,
-    QueryRecorder, QueryRisk,
+    QueryRecorder, QueryRisk, SessionInvalidator,
 };
 pub use preview::{PreviewQueryHandler, CONFIRMATION_TTL_MS};

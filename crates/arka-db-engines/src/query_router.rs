@@ -66,6 +66,15 @@ impl QueryExecutorRouter {
     }
 }
 
+/// Tras un restore, ningún motor reutiliza sesiones abiertas antes (#69).
+impl arka_db_core::query::application::SessionInvalidator for QueryExecutorRouter {
+    fn invalidate(&self, connection: &arka_db_core::connections::ConnectionId) {
+        self.sqlite.invalidate(connection);
+        self.mysql.invalidate(connection);
+        self.postgres.invalidate(connection);
+    }
+}
+
 impl Default for QueryExecutorRouter {
     fn default() -> Self {
         Self::new()
