@@ -263,98 +263,100 @@ impl ConnectionReader for SqliteProfileRepository {
 
 impl ConnectionWriter for SqliteProfileRepository {
     fn update(&self, profile: &ConnectionProfile) -> AppResult<()> {
-        let connection = self.lock()?;
-        let target = profile.location().display_target();
-
-        let result = connection.execute(
+        let mut connection = self.lock()?;
+        write_profile(
+            &mut connection,
+            "update",
             "UPDATE connection_profiles
              SET name = ?2, engine = ?3, location = ?4, username = ?5,
                  environment = ?6, read_only = ?7, group_name = ?8, favorite = ?9,
                  environment_label = ?10
              WHERE id = ?1",
-            params![
-                profile.id().as_str(),
-                profile.name().as_str(),
-                engine_to_str(profile.engine()),
-                target,
-                profile
-                    .location()
-                    .server_target()
-                    .and_then(|target| target.username()),
-                environment_to_str(profile.environment()),
-                i64::from(profile.read_only().is_locked()),
-                profile.group().map(ConnectionGroup::as_str),
-                i64::from(profile.favorite()),
-                profile.environment_label().map(EnvironmentLabel::as_str),
-            ],
-        );
-
-        match result {
-            Ok(_) => write_options(&connection, profile),
-            Err(rusqlite::Error::SqliteFailure(inner, _))
-                if inner.code == ErrorCode::ConstraintViolation =>
-            {
-                Err(DomainError::new(
-                    "connections.duplicate-name",
-                    "Ya existe una conexión con ese nombre",
-                )
-                .with_detail("name", profile.name().as_str()))
-            }
-            Err(error) => Err(storage("update", error)),
-        }
+            profile,
+        )
     }
 
     fn save(&self, profile: &ConnectionProfile) -> AppResult<()> {
-        let connection = self.lock()?;
-        let target = profile.location().display_target();
-
-        let result = connection.execute(
+        let mut connection = self.lock()?;
+        write_profile(
+            &mut connection,
+            "save",
             "INSERT INTO connection_profiles
                  (id, name, engine, location, username, environment, read_only,
                   group_name, favorite, environment_label)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![
-                profile.id().as_str(),
-                profile.name().as_str(),
-                engine_to_str(profile.engine()),
-                target,
-                profile
-                    .location()
-                    .server_target()
-                    .and_then(|target| target.username()),
-                environment_to_str(profile.environment()),
-                i64::from(profile.read_only().is_locked()),
-                profile.group().map(ConnectionGroup::as_str),
-                i64::from(profile.favorite()),
-                profile.environment_label().map(EnvironmentLabel::as_str),
-            ],
-        );
-
-        match result {
-            Ok(_) => write_options(&connection, profile),
-            Err(rusqlite::Error::SqliteFailure(inner, _))
-                if inner.code == ErrorCode::ConstraintViolation =>
-            {
-                Err(DomainError::new(
-                    "connections.duplicate-name",
-                    "Ya existe una conexión con ese nombre",
-                )
-                .with_detail("name", profile.name().as_str()))
-            }
-            Err(error) => Err(storage("save", error)),
-        }
+            profile,
+        )
     }
 
     fn delete(&self, id: &ConnectionId) -> AppResult<()> {
         let connection = self.lock()?;
-        connection
+        let deleted = connection
             .execute(
                 "DELETE FROM connection_profiles WHERE id = ?1",
                 [id.as_str()],
             )
             .map_err(|error| storage("delete", error))?;
+        if deleted == 0 {
+            return Err(not_found(id));
+        }
         Ok(())
     }
+}
+
+/// Escribe el perfil y sus opciones (TLS, SSH, apariencia) en una sola transacción (#53): si
+/// falla cualquiera de las dos sentencias, no queda un perfil a medias. Un `UPDATE` que no toca
+/// ninguna fila es `connections.not-found`, no un no-op silencioso.
+fn write_profile(
+    connection: &mut Connection,
+    stage: &'static str,
+    sql: &str,
+    profile: &ConnectionProfile,
+) -> AppResult<()> {
+    let transaction = connection
+        .transaction()
+        .map_err(|error| storage(stage, error))?;
+    let written = transaction
+        .execute(
+            sql,
+            params![
+                profile.id().as_str(),
+                profile.name().as_str(),
+                engine_to_str(profile.engine()),
+                profile.location().display_target(),
+                profile
+                    .location()
+                    .server_target()
+                    .and_then(|target| target.username()),
+                environment_to_str(profile.environment()),
+                i64::from(profile.read_only().is_locked()),
+                profile.group().map(ConnectionGroup::as_str),
+                i64::from(profile.favorite()),
+                profile.environment_label().map(EnvironmentLabel::as_str),
+            ],
+        )
+        .map_err(|error| match error {
+            rusqlite::Error::SqliteFailure(inner, _)
+                if inner.code == ErrorCode::ConstraintViolation =>
+            {
+                DomainError::new(
+                    "connections.duplicate-name",
+                    "Ya existe una conexión con ese nombre",
+                )
+                .with_detail("name", profile.name().as_str())
+            }
+            error => storage(stage, error),
+        })?;
+    if written == 0 {
+        return Err(not_found(profile.id()));
+    }
+    write_options(&transaction, profile)?;
+    transaction.commit().map_err(|error| storage(stage, error))
+}
+
+fn not_found(id: &ConnectionId) -> DomainError {
+    DomainError::new("connections.not-found", "La conexión no existe")
+        .with_detail("id", id.as_str())
 }
 
 type StoredProfile = (String, String, String, String, Option<String>, String, i64);
@@ -532,6 +534,72 @@ mod tests {
         blocker.join().expect("bloqueador");
 
         saved.expect("sin database is locked");
+    }
+
+    /// #53 · Actualizar o borrar un id inexistente no es un no-op silencioso.
+    #[test]
+    fn f_01_5_update_and_delete_of_a_missing_id_return_not_found() {
+        let repository = SqliteProfileRepository::in_memory().expect("repo");
+        let missing = profile("conn-404", "Fantasma");
+
+        let update = repository.update(&missing).expect_err("no existe");
+        assert_eq!(update.code(), "connections.not-found");
+        assert_eq!(
+            update.details().get("id").map(String::as_str),
+            Some("conn-404")
+        );
+
+        let delete = repository
+            .delete(&ConnectionId::new("conn-404").expect("id"))
+            .expect_err("no existe");
+        assert_eq!(delete.code(), "connections.not-found");
+    }
+
+    /// Hace fallar la escritura de opciones (TLS/SSH/apariencia) con un trigger de prueba.
+    fn break_options_writes(repository: &SqliteProfileRepository) {
+        repository
+            .lock()
+            .expect("lock")
+            .execute_batch(
+                "CREATE TRIGGER fail_options BEFORE UPDATE OF tls ON connection_profiles
+                 BEGIN SELECT RAISE(ABORT, 'opciones rotas'); END;",
+            )
+            .expect("trigger");
+    }
+
+    /// #53 · Perfil y opciones se guardan en una transacción: si fallan las opciones, no queda
+    /// un perfil nuevo a medias ni una edición aplicada solo en parte.
+    #[test]
+    fn f_01_5_a_failure_writing_options_does_not_leave_a_half_saved_profile() {
+        let repository = SqliteProfileRepository::in_memory().expect("repo");
+        repository
+            .save(&profile("conn-1", "Tienda"))
+            .expect("save inicial");
+        break_options_writes(&repository);
+
+        repository
+            .save(&profile("conn-2", "Almacén"))
+            .expect_err("las opciones fallan");
+        assert!(
+            repository
+                .find(&ConnectionId::new("conn-2").expect("id"))
+                .expect("find")
+                .is_none(),
+            "el insert del perfil se revierte"
+        );
+
+        repository
+            .update(&profile("conn-1", "Tienda renombrada"))
+            .expect_err("las opciones fallan");
+        let kept = repository
+            .find(&ConnectionId::new("conn-1").expect("id"))
+            .expect("find")
+            .expect("existe");
+        assert_eq!(
+            kept.name().as_str(),
+            "Tienda",
+            "el update del perfil se revierte"
+        );
     }
 
     #[test]
