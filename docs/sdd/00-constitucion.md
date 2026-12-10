@@ -21,7 +21,8 @@ Principios **no negociables**. Un PR que viole alguno se rechaza aunque funcione
 - Los IDs cruzan contextos; los agregados no.
 
 ## IV. CQRS
-- **Commands** cambian estado y devuelven `Result<() | Id>`; nunca devuelven modelos de lectura.
+- **Commands** cambian estado y devuelven `Result<() | Id>`; nunca devuelven modelos de lectura. La única excepción
+  son los recibos de comando cerrados de [ADR-0018](../adr/0018-recibos-de-comando.md) (efecto de la propia mutación).
 - **Queries** no tienen efectos secundarios y devuelven *read models* (DTOs planos y serializables).
 - Un handler por mensaje. Los buses son la única puerta de entrada desde la UI (vía IPC).
 - Las consultas pesadas se pagan con read models y proyecciones; la UI no hace `JOIN`s mentales.
@@ -106,7 +107,7 @@ arka-db-ui ──► arka-db-contract (solo contrato tipado)
 - La UI solo conoce `arka-db-contract`; no accede a base de datos, disco ni red directamente.
 
 ### CQRS obligatorio
-- Un `Command` muta y devuelve `Result<() | Id>`; **nunca** un read model.
+- Un `Command` muta y devuelve `Result<() | Id>`; **nunca** un read model (recibos cerrados: ADR-0018).
 - Una `Query` no muta nada y devuelve un DTO plano; **nunca** escribe ni abre transacciones de escritura.
 - Un handler por mensaje; los buses son la única entrada desde IPC.
 - Los handlers de aplicación dependen de puertos, no de implementaciones.
@@ -131,7 +132,7 @@ arka-db-ui ──► arka-db-contract (solo contrato tipado)
 | Dominio sin E/S/async/reloj/serde | Análisis de imports y tipos | `crates/arka-db-core/tests/architecture.rs` |
 | Aplicación sin infraestructura | Imports y `Cargo.toml` | `crates/arka-db-core/tests/architecture.rs` |
 | Queries no escriben | Handlers de query sin puertos de escritura | `crates/arka-db-core/tests/architecture.rs` |
-| Commands no devuelven read models | Tipos de salida de commands | Revisión + test de contrato |
+| Commands no devuelven read models | `CommandOutput` = `()`/`MutationId`/recibos de ADR-0018 | `crates/arka-db-core/tests/cqrs.rs` |
 | Puertos pequeños | Tamaño y cohesión de traits | Revisión + `clippy` |
 | Contract tests de adaptadores | Cada puerto tiene suite compartida | `crates/arka-db-infra/tests/contract` |
 | Cobertura | Dominio + aplicación ≥ 90 % | `cargo llvm-cov` en CI |

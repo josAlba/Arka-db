@@ -47,8 +47,9 @@ impl MessageKind {
     }
 }
 
-/// Salidas admitidas para un comando: nada, el id de lo creado o el resultado declarado de una
-/// consola (la respuesta textual de un comando Redis, que no se puede obtener con una query).
+/// Salidas admitidas para un comando: nada, el id de lo creado o un recibo de comando de la lista
+/// cerrada de ADR-0018 (`DataApplyResultDto`, `MigrationOutcomeDto`, `RedisReplyDto`): el efecto de
+/// esa misma mutación, que no se puede obtener con una query. `tests/cqrs.rs` bloquea nuevos recibos.
 pub trait CommandOutput: Serialize + DeserializeOwned {}
 
 impl CommandOutput for () {}
@@ -86,7 +87,7 @@ pub trait Message: Serialize + DeserializeOwned + Send + 'static {
 }
 
 /// Marca un [`Message`] como comando: su salida solo puede ser `()`, [`MutationId`] o un tipo que
-/// implemente [`CommandOutput`] explícitamente (la respuesta de una consola).
+/// implemente [`CommandOutput`] como recibo autorizado por ADR-0018.
 pub trait CommandMessage: Message<Output: CommandOutput> {}
 
 /// Marca un [`Message`] como consulta: no muta y devuelve un DTO plano.

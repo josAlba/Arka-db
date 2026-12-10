@@ -115,6 +115,7 @@ pub struct DataApplyResultDto {
     pub sql_preview: String,
 }
 
+/// Recibo de comando (ADR-0018): filas afectadas y SQL ejecutado en esta aplicación.
 impl CommandOutput for DataApplyResultDto {}
 
 #[cfg(test)]

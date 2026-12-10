@@ -170,7 +170,9 @@ pub trait Handler<M: Message>: Send + Sync {
 
 - `Bus::register::<M, _>(handler)` (un handler por mensaje; duplicados = pánico en arranque).
 - `dispatch_json(kind, type, payload, ctx)` valida que el tipo exista y sea de la clase indicada.
-- **Commands** mutan y devuelven `()` o un id; **queries** devuelven DTOs y no mutan.
+- **Commands** mutan y devuelven `()` o un id; **queries** devuelven DTOs y no mutan. `data.apply`,
+  `schema.apply_migration` y `redis.command` devuelven un recibo de comando cerrado
+  ([ADR-0018](../adr/0018-recibos-de-comando.md)).
 - `Ctx` lleva streaming (`ctx.emit(chunk)` → `tauri::ipc::Channel`) y cancelación cooperativa
   (`cancel_stream` → `ctx.is_cancelled()`).
 - Middlewares del bus para auditoría y tiempos.
