@@ -437,12 +437,17 @@ para no bloquear mi trabajo.
 ### F-07.1 Streaming de resultados
 - Los `RowBatch` llegan por IPC y se pintan en el grid sin esperar al final.
 - Barra de estado: filas recibidas, tiempo transcurrido, estado (`running`, `cancelling`, `done`, `error`).
-- Límite de filas configurable (por defecto 10 000) y «traer más» con paginación por cursor/offset seguro.
+- Límite de filas configurable (por defecto 10 000) y «traer más» con paginación por cursor/offset seguro. La UI envía
+  el ajuste «Límite de filas» como `maxRows` en cada `query.execute`; el dominio lo acota a 100 000 aunque el cliente
+  IPC pida más (#46).
 - La UI mantiene el scroll y la selección al llegar nuevas filas.
 
 ### F-07.2 Cancelación y timeout
 - Botón «Cancelar» y `Esc`; cancelación cooperativa del driver (cancel token, `KILL QUERY`, interrupción SQLite).
-- Timeout por sentencia y por conexión; al cancelar, la conexión sigue usable.
+- Timeout por sentencia y por conexión; al cancelar, la conexión sigue usable. El ajuste «Timeout de sentencia»
+  viaja como `statementTimeoutMs` (0 = sin límite, máximo una hora); al vencer, el adaptador corta la sentencia con el
+  mismo mecanismo que «Cancelar» (`pg_cancel`, `KILL QUERY`, `sqlite3_interrupt`) y devuelve el error estable
+  `query.timeout` (#46).
 - Estado visible en el mapa (la tarjeta pasa a `querying` y vuelve).
 
 ### F-07.3 Result sets y mensajes

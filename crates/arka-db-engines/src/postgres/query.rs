@@ -135,12 +135,14 @@ impl QueryExecutor for PostgresQueryExecutor {
         };
         let stop = Arc::new(AtomicBool::new(false));
         let cancel_now = Arc::new(AtomicBool::new(false));
+        let deadline = Arc::new(crate::StatementDeadline::start(&options));
         let cancel_task = spawn_cancel_watcher(
             cancel_token,
             connector,
             ctx.clone(),
             Arc::clone(&stop),
             Arc::clone(&cancel_now),
+            Arc::clone(&deadline),
         );
 
         let outcome = run_query(
@@ -155,6 +157,13 @@ impl QueryExecutor for PostgresQueryExecutor {
 
         stop.store(true, Ordering::SeqCst);
         let _ = cancel_task.await;
+        // Si el vigilante llegó a disparar, la sentencia superó el tiempo máximo aunque el driver
+        // devuelva algo (MySQL responde `SLEEP` interrumpido con una fila): es un timeout.
+        let outcome = if deadline.fired() {
+            Err(options.timeout_error())
+        } else {
+            outcome
+        };
 
         if let (Some(key), Err(error)) = (&key, &outcome) {
             if is_connection_failure(error) {
@@ -188,10 +197,11 @@ fn spawn_cancel_watcher(
     ctx: Ctx,
     stop: Arc<AtomicBool>,
     cancel_now: Arc<AtomicBool>,
+    deadline: Arc<crate::StatementDeadline>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
-            if cancel_now.load(Ordering::SeqCst) || ctx.is_cancelled() {
+            if cancel_now.load(Ordering::SeqCst) || ctx.is_cancelled() || deadline.expired() {
                 let _ = tokio::time::timeout(CANCEL_TIMEOUT, token.cancel_query(connector)).await;
                 break;
             }

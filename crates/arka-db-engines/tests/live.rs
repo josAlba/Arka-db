@@ -581,6 +581,52 @@ fn f_07_1_live_large_results_stream_and_large_sql_executes() {
     });
 }
 
+/// #46 · El timeout de sentencia corta la consulta con `query.timeout` en PostgreSQL y MySQL.
+#[test]
+#[ignore = "necesita servidores reales"]
+fn f_07_2_live_statement_timeout_cancels_with_a_stable_error() {
+    runtime().block_on(async {
+        let secret = password("arka-secret");
+        let options = QueryOptions::default().with_statement_timeout_ms(200);
+
+        if let Some(p) = port("ARKA_LIVE_POSTGRES") {
+            let profile = profile(ConnectionProfile::postgres, p, Some("shop"), Some("arka"));
+            let executor = PostgresQueryExecutor::new();
+            let statement = SqlStatement::new("SELECT pg_sleep(10)").expect("SQL");
+            let started = Instant::now();
+            let error = executor
+                .execute(&profile, &secret, &statement, options, &Ctx::new())
+                .await
+                .expect_err("timeout PostgreSQL");
+            assert_eq!(error.code(), "query.timeout");
+            assert!(started.elapsed() < Duration::from_secs(3));
+            let next = SqlStatement::new("SELECT 1").expect("SQL");
+            executor
+                .execute(&profile, &secret, &next, options, &Ctx::new())
+                .await
+                .expect("la sesión PostgreSQL sigue usable");
+        }
+
+        if let Some(p) = port("ARKA_LIVE_MYSQL") {
+            let profile = profile(ConnectionProfile::mysql, p, None, Some("arka"));
+            let executor = MySqlQueryExecutor::new();
+            let statement = SqlStatement::new("SELECT SLEEP(10)").expect("SQL");
+            let started = Instant::now();
+            let error = executor
+                .execute(&profile, &secret, &statement, options, &Ctx::new())
+                .await
+                .expect_err("timeout MySQL");
+            assert_eq!(error.code(), "query.timeout");
+            assert!(started.elapsed() < Duration::from_secs(3));
+            let next = SqlStatement::new("SELECT 1").expect("SQL");
+            executor
+                .execute(&profile, &secret, &next, options, &Ctx::new())
+                .await
+                .expect("la sesión MySQL sigue usable");
+        }
+    });
+}
+
 #[test]
 #[ignore = "necesita servidores reales"]
 fn f_07_2_live_cancellation_stops_a_long_query() {

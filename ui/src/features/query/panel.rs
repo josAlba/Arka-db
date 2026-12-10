@@ -5,6 +5,7 @@
 //! Todo el estado del panel vive aquí; la ejecución real la hace el motor por `dispatch_stream`
 //! y los `RowBatch` se pintan sin esperar al resumen final.
 
+use arka_db_contract::assistant::SettingsDto;
 use arka_db_contract::assistant::SqlRewriteSuggestionDto;
 use arka_db_contract::catalog::DatabaseDto;
 use arka_db_contract::query::{
@@ -28,7 +29,7 @@ use super::model::{
 use super::timeline::{apply_phase, fail_running, finalize, PhaseView, QueryTimeline};
 use crate::features::map::{QueryPlacement, Workspace};
 use crate::features::resize::{Edge, PanelLimits, PanelResizer};
-use crate::features::settings::{Shell, Tab};
+use crate::features::settings::{Preferences, Shell, Tab};
 use crate::i18n::{t, tf};
 use crate::ipc;
 
@@ -111,6 +112,8 @@ struct QueryState {
     unlock_open: RwSignal<bool>,
     unlock_name: RwSignal<String>,
     unlock_error: RwSignal<Option<String>>,
+    /// Ajustes guardados: aportan «Límite de filas» y «Timeout de sentencia» (#46).
+    settings: Option<RwSignal<SettingsDto>>,
 }
 
 impl QueryState {
@@ -157,6 +160,7 @@ impl QueryState {
             unlock_open: RwSignal::new(false),
             unlock_name: RwSignal::new(String::new()),
             unlock_error: RwSignal::new(None),
+            settings: use_context::<Shell>().map(|shell| shell.settings),
         }
     }
 
@@ -351,6 +355,11 @@ impl QueryState {
         let request_id = format!("q-{}", js_sys::Date::now() as u64);
         self.request_id.set(Some(request_id.clone()));
         let continue_on_error = self.continue_on_error.get_untracked();
+        let (max_rows, statement_timeout_ms) = self
+            .settings
+            .map(|settings| Preferences::from_settings(&settings.get_untracked()))
+            .unwrap_or_default()
+            .execution_limits();
 
         let state = self;
         let event_connection = connection.clone();
@@ -360,7 +369,8 @@ impl QueryState {
                 connection,
                 database,
                 sql,
-                None,
+                max_rows,
+                statement_timeout_ms,
                 continue_on_error,
                 confirmation,
                 move |event| state.on_event(event_connection.clone(), event),

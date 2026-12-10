@@ -74,9 +74,13 @@ impl QueryExecutor for SqliteQueryExecutor {
         let sql = statement.text().to_owned();
         let kind = statement.kind();
         let ctx = ctx.clone();
+        let deadline = Arc::new(crate::StatementDeadline::start(&options));
+        let watched = Arc::clone(&deadline);
 
-        tokio::task::spawn_blocking(move || {
-            run(&sessions, key, &path, read_only, &sql, kind, options, &ctx)
+        let outcome = tokio::task::spawn_blocking(move || {
+            run(
+                &sessions, key, &path, read_only, &sql, kind, options, &ctx, watched,
+            )
         })
         .await
         .map_err(|error| {
@@ -85,7 +89,14 @@ impl QueryExecutor for SqliteQueryExecutor {
                 "La ejecución de SQLite se interrumpió",
             )
             .with_detail("cause", error.to_string())
-        })?
+        })?;
+        // Si el vigilante llegó a disparar, la sentencia superó el tiempo máximo aunque el driver
+        // devuelva algo (MySQL responde `SLEEP` interrumpido con una fila): es un timeout.
+        if deadline.fired() {
+            Err(options.timeout_error())
+        } else {
+            outcome
+        }
     }
 }
 
@@ -99,6 +110,7 @@ fn run(
     kind: StatementKind,
     options: QueryOptions,
     ctx: &Ctx,
+    deadline: Arc<crate::StatementDeadline>,
 ) -> AppResult<QueryOutcome> {
     let mut timeline = crate::PhaseTimeline::new(ctx);
 
@@ -177,6 +189,9 @@ fn run(
     };
     timeline.done(QueryPhase::Prepare, prepare_started, None)?;
 
+    // Vigila cancelación y tiempo máximo en las dos ramas (con y sin filas).
+    let interrupt = InterruptGuard::start(connection.get_interrupt_handle(), ctx.clone(), deadline);
+
     if statement.column_count() == 0 {
         timeline.start(QueryPhase::Execute)?;
         let execute_started = Instant::now();
@@ -193,6 +208,7 @@ fn run(
                 let _ = timeline.skipped(QueryPhase::Stream, "la ejecución falló");
                 let _ = timeline.start(QueryPhase::Finish);
                 let finish_started = Instant::now();
+                drop(interrupt);
                 drop(statement);
                 drop(connection);
                 let _ = timeline.done(QueryPhase::Finish, finish_started, None);
@@ -208,6 +224,7 @@ fn run(
         timeline.skipped(QueryPhase::Stream, "la sentencia no devuelve filas")?;
         timeline.start(QueryPhase::Finish)?;
         let finish_started = Instant::now();
+        drop(interrupt);
         drop(statement);
         drop(connection);
         timeline.done(QueryPhase::Finish, finish_started, None)?;
@@ -223,8 +240,6 @@ fn run(
         .collect::<AppResult<Vec<_>>>()?;
 
     crate::emit_started(ctx, &columns, kind)?;
-
-    let _interrupt = InterruptGuard::start(connection.get_interrupt_handle(), ctx.clone());
 
     timeline.start(QueryPhase::Execute)?;
     let execute_started = Instant::now();
@@ -361,6 +376,7 @@ fn run(
 
     timeline.start(QueryPhase::Finish)?;
     let finish_started = Instant::now();
+    drop(interrupt);
     drop(rows);
     drop(statement);
     drop(connection);
@@ -441,19 +457,23 @@ fn is_connection_failure(error: &rusqlite::Error) -> bool {
     )
 }
 
-/// Hilo que llama a `sqlite3_interrupt` mientras el contexto siga cancelado.
+/// Hilo que llama a `sqlite3_interrupt` cuando el contexto se cancela o vence el tiempo máximo.
 struct InterruptGuard {
     stop: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl InterruptGuard {
-    fn start(interrupt: rusqlite::InterruptHandle, ctx: Ctx) -> Self {
+    fn start(
+        interrupt: rusqlite::InterruptHandle,
+        ctx: Ctx,
+        deadline: Arc<crate::StatementDeadline>,
+    ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
         let handle = std::thread::spawn(move || {
             while !thread_stop.load(Ordering::SeqCst) {
-                if ctx.is_cancelled() {
+                if ctx.is_cancelled() || deadline.expired() {
                     interrupt.interrupt();
                     break;
                 }
@@ -859,5 +879,80 @@ mod tests {
 
         let outcome = handle.await.expect("tarea").expect("consulta");
         assert!(outcome.cancelled());
+    }
+
+    /// #46 · El timeout de sentencia interrumpe la consulta con `query.timeout` y la sesión sigue usable.
+    #[tokio::test]
+    async fn f_07_2_statement_timeout_cancels_with_a_stable_error() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let path = directory.path().join("query.db");
+        seed(&path);
+        let executor = SqliteQueryExecutor::new();
+        let profile = profile(&path, Environment::Dev);
+        let slow = SqlStatement::new(
+            "WITH RECURSIVE counter(x) AS (
+                 SELECT 1
+                 UNION ALL
+                 SELECT x + 1 FROM counter WHERE x < 1000000000
+             )
+             SELECT sum(x) FROM counter",
+        )
+        .expect("SQL");
+
+        let started = Instant::now();
+        let error = executor
+            .execute(
+                &profile,
+                &ConnectionSecrets::default(),
+                &slow,
+                QueryOptions::default().with_statement_timeout_ms(100),
+                &Ctx::new(),
+            )
+            .await
+            .expect_err("timeout");
+
+        assert_eq!(error.code(), "query.timeout");
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        let next = executor
+            .execute(
+                &profile,
+                &ConnectionSecrets::default(),
+                &SqlStatement::new("SELECT count(*) FROM customers").expect("SQL"),
+                QueryOptions::default().with_statement_timeout_ms(5_000),
+                &Ctx::new(),
+            )
+            .await
+            .expect("la sesión sigue usable");
+        assert_eq!(next.rows(), 1);
+    }
+
+    /// #46 · El timeout también corta una escritura larga (sentencia sin columnas).
+    #[tokio::test]
+    async fn f_07_2_statement_timeout_also_applies_to_statements_without_rows() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let path = directory.path().join("query.db");
+        seed(&path);
+        let slow_insert = SqlStatement::new(
+            "INSERT INTO customers (name)
+             WITH RECURSIVE counter(x) AS (
+                 SELECT 1 UNION ALL SELECT x + 1 FROM counter WHERE x < 1000000000
+             )
+             SELECT 'n' || x FROM counter",
+        )
+        .expect("SQL");
+
+        let error = SqliteQueryExecutor::new()
+            .execute(
+                &profile(&path, Environment::Dev),
+                &ConnectionSecrets::default(),
+                &slow_insert,
+                QueryOptions::default().with_statement_timeout_ms(100),
+                &Ctx::new(),
+            )
+            .await
+            .expect_err("timeout");
+
+        assert_eq!(error.code(), "query.timeout");
     }
 }

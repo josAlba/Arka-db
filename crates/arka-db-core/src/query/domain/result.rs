@@ -2,6 +2,8 @@
 
 //! Valores, metadatos y resumen de un resultado (F-07.1, F-07.2).
 
+use std::time::Duration;
+
 use crate::shared::{AppResult, DomainError};
 
 use super::StatementKind;
@@ -257,25 +259,61 @@ impl QueryOutcome {
     }
 }
 
-/// Opciones de ejecución por sentencia.
+/// Opciones de ejecución por sentencia (F-07.2, #46).
+///
+/// Las dos se acotan aquí y no en la UI: un cliente IPC no puede pedir más de
+/// [`QueryOptions::MAX_ROWS`] filas ni un tiempo máximo superior a una hora.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QueryOptions {
     pub max_rows: u32,
+    /// Tiempo máximo de una sentencia en milisegundos; `0` = sin límite.
+    statement_timeout_ms: u32,
 }
 
 impl QueryOptions {
     pub const DEFAULT_MAX_ROWS: u32 = 10_000;
+    /// Tope duro de filas por sentencia (el mismo que el ajuste «Límite de filas»).
+    pub const MAX_ROWS: u32 = 100_000;
+    /// Tope del tiempo máximo de sentencia (el mismo que el ajuste «Timeout de sentencia»).
+    pub const MAX_STATEMENT_TIMEOUT_MS: u32 = 3_600_000;
 
+    /// `0` usa el valor por defecto; por encima de [`Self::MAX_ROWS`] se acota.
     pub fn new(max_rows: u32) -> Self {
         if max_rows == 0 {
             Self::default()
         } else {
-            Self { max_rows }
+            Self {
+                max_rows: max_rows.min(Self::MAX_ROWS),
+                ..Self::default()
+            }
         }
     }
 
     pub fn from_optional(max_rows: Option<u32>) -> Self {
         max_rows.map(Self::new).unwrap_or_default()
+    }
+
+    /// `0` desactiva el límite; por encima de una hora se acota.
+    pub fn with_statement_timeout_ms(self, statement_timeout_ms: u32) -> Self {
+        Self {
+            statement_timeout_ms: statement_timeout_ms.min(Self::MAX_STATEMENT_TIMEOUT_MS),
+            ..self
+        }
+    }
+
+    /// Tiempo máximo de la sentencia, si hay límite.
+    pub fn statement_timeout(&self) -> Option<Duration> {
+        (self.statement_timeout_ms > 0)
+            .then(|| Duration::from_millis(u64::from(self.statement_timeout_ms)))
+    }
+
+    /// Error estable cuando el motor cancela la sentencia por superar el tiempo máximo.
+    pub fn timeout_error(&self) -> DomainError {
+        DomainError::new(
+            "query.timeout",
+            "La sentencia superó el tiempo máximo de ejecución y se canceló",
+        )
+        .with_detail("timeoutMs", self.statement_timeout_ms.to_string())
     }
 }
 
@@ -283,6 +321,7 @@ impl Default for QueryOptions {
     fn default() -> Self {
         Self {
             max_rows: Self::DEFAULT_MAX_ROWS,
+            statement_timeout_ms: 0,
         }
     }
 }
@@ -298,6 +337,51 @@ mod tests {
         assert_eq!(QueryOptions::new(500).max_rows, 500);
         assert_eq!(QueryOptions::from_optional(Some(100)).max_rows, 100);
         assert_eq!(QueryOptions::from_optional(None).max_rows, 10_000);
+    }
+
+    /// #46 · Un cliente IPC no puede pedir más de 100 000 filas: se acota en el dominio.
+    #[test]
+    fn f_07_2_max_rows_is_capped_at_one_hundred_thousand() {
+        assert_eq!(QueryOptions::MAX_ROWS, 100_000);
+        assert_eq!(QueryOptions::new(100_000).max_rows, 100_000);
+        assert_eq!(QueryOptions::new(100_001).max_rows, 100_000);
+        assert_eq!(QueryOptions::new(u32::MAX).max_rows, 100_000);
+        assert_eq!(
+            QueryOptions::from_optional(Some(4_000_000_000)).max_rows,
+            100_000
+        );
+    }
+
+    /// #46 · `statement_timeout_ms` viaja en las opciones; 0 = sin límite y se acota a una hora.
+    #[test]
+    fn f_07_2_statement_timeout_is_optional_and_capped_at_one_hour() {
+        assert_eq!(QueryOptions::default().statement_timeout(), None);
+        assert_eq!(
+            QueryOptions::default()
+                .with_statement_timeout_ms(0)
+                .statement_timeout(),
+            None
+        );
+        let options = QueryOptions::new(500).with_statement_timeout_ms(1_500);
+        assert_eq!(options.max_rows, 500);
+        assert_eq!(
+            options.statement_timeout(),
+            Some(std::time::Duration::from_millis(1_500))
+        );
+        assert_eq!(
+            QueryOptions::default()
+                .with_statement_timeout_ms(u32::MAX)
+                .statement_timeout(),
+            Some(std::time::Duration::from_millis(3_600_000))
+        );
+    }
+
+    #[test]
+    fn f_07_2_a_timed_out_statement_has_a_stable_error() {
+        let error = QueryOptions::default()
+            .with_statement_timeout_ms(250)
+            .timeout_error();
+        assert_eq!(error.code(), "query.timeout");
     }
 
     #[test]

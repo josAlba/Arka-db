@@ -797,6 +797,7 @@ pub async fn execute_query_stream<F>(
     database: Option<String>,
     sql: String,
     max_rows: Option<u32>,
+    statement_timeout_ms: Option<u32>,
     continue_on_error: bool,
     confirmation: Option<QueryConfirmationDto>,
     on_event: F,
@@ -810,6 +811,7 @@ where
         database,
         sql,
         max_rows,
+        statement_timeout_ms,
         continue_on_error,
         confirmation,
     })?;
