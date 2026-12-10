@@ -1,0 +1,654 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-10T19:45:00Z",
+  "title": "Design System: Arka DB",
+  "extensions": {
+    "colorMeta": {
+      "brand-orange": {
+        "role": "primary",
+        "displayName": "Naranja Arka",
+        "canonical": "#ff7a18",
+        "tonalRamp": [
+          "#7a1010",
+          "#b21e1e",
+          "#d93a00",
+          "#f25c05",
+          "#ff7a18",
+          "#ff9a3d",
+          "#ffd3a6",
+          "#fff7ef"
+        ]
+      },
+      "brand-orange-hover": {
+        "role": "primary",
+        "displayName": "Naranja Brasa Clara",
+        "canonical": "#ff9a3d"
+      },
+      "brand-orange-pressed": {
+        "role": "primary",
+        "displayName": "Naranja Forja",
+        "canonical": "#f25c05"
+      },
+      "accent-ink": {
+        "role": "primary",
+        "displayName": "Tinta Ascua",
+        "canonical": "#1a0d02"
+      },
+      "glow-amber": {
+        "role": "secondary",
+        "displayName": "Ámbar Resplandor",
+        "canonical": "#ffb36b",
+        "tonalRamp": [
+          "#4a2a0c",
+          "#7a4614",
+          "#a8621c",
+          "#d48530",
+          "#ffb36b",
+          "#ffc996",
+          "#ffdfc0",
+          "#fff3e6"
+        ]
+      },
+      "fog": {
+        "role": "neutral",
+        "displayName": "Niebla",
+        "canonical": "#5a6477",
+        "tonalRamp": [
+          "#1d212a",
+          "#2f3541",
+          "#434b5b",
+          "#5a6477",
+          "#747e90",
+          "#8f98a8",
+          "#b4bac6",
+          "#dde0e6"
+        ]
+      },
+      "night": {
+        "role": "neutral",
+        "displayName": "Noche",
+        "canonical": "#0a1021",
+        "tonalRamp": [
+          "#0a1021",
+          "#0e1629",
+          "#131e35",
+          "#15213a",
+          "#16233d",
+          "#1b2a47",
+          "#24374f",
+          "#34496a"
+        ]
+      },
+      "plate": {
+        "role": "neutral",
+        "displayName": "Placa",
+        "canonical": "#0e1629"
+      },
+      "surface": {
+        "role": "neutral",
+        "displayName": "Superficie",
+        "canonical": "#131e35"
+      },
+      "surface-raised": {
+        "role": "neutral",
+        "displayName": "Superficie Alzada",
+        "canonical": "#1b2a47"
+      },
+      "elevated": {
+        "role": "neutral",
+        "displayName": "Elevada",
+        "canonical": "#15213a"
+      },
+      "indigo-rail": {
+        "role": "neutral",
+        "displayName": "Índigo Carril",
+        "canonical": "#16233d"
+      },
+      "chart-blue": {
+        "role": "neutral",
+        "displayName": "Azul Carta",
+        "canonical": "#24374f"
+      },
+      "stardust": {
+        "role": "neutral",
+        "displayName": "Tiza Estelar",
+        "canonical": "#f2f2e9",
+        "tonalRamp": [
+          "#8d97a9",
+          "#bfc5d0",
+          "#d9dcd8",
+          "#e6e7df",
+          "#ebeae0",
+          "#f2f2e9",
+          "#f3f2ea",
+          "#fbfaf5"
+        ]
+      },
+      "text-secondary": {
+        "role": "neutral",
+        "displayName": "Gris Plata",
+        "canonical": "#bfc5d0"
+      },
+      "text-tertiary": {
+        "role": "neutral",
+        "displayName": "Gris Polvo",
+        "canonical": "#8d97a9"
+      },
+      "line": {
+        "role": "neutral",
+        "displayName": "Línea",
+        "canonical": "#22334d"
+      },
+      "line-strong": {
+        "role": "neutral",
+        "displayName": "Línea Fuerte",
+        "canonical": "#34496a"
+      },
+      "grid-dot": {
+        "role": "neutral",
+        "displayName": "Punto de Retícula",
+        "canonical": "#1a2640"
+      },
+      "ok": {
+        "role": "status",
+        "displayName": "Correcto",
+        "canonical": "#5fd3a5"
+      },
+      "warn": {
+        "role": "status",
+        "displayName": "Aviso",
+        "canonical": "#f2c14e"
+      },
+      "danger": {
+        "role": "status",
+        "displayName": "Peligro",
+        "canonical": "#ff6b5e"
+      },
+      "info": {
+        "role": "status",
+        "displayName": "Información",
+        "canonical": "#8ab8ff"
+      },
+      "day-accent": {
+        "role": "primary",
+        "displayName": "Naranja Tostado (carta diurna)",
+        "canonical": "#c44a00"
+      },
+      "day-accent-hover": {
+        "role": "primary",
+        "displayName": "Naranja Tostado Hondo (carta diurna)",
+        "canonical": "#a83f00"
+      },
+      "day-related": {
+        "role": "secondary",
+        "displayName": "Ámbar Dorado (carta diurna)",
+        "canonical": "#b07d1e"
+      },
+      "day-related-ink": {
+        "role": "secondary",
+        "displayName": "Ámbar Tinta (carta diurna)",
+        "canonical": "#85620f"
+      },
+      "day-rest": {
+        "role": "neutral",
+        "displayName": "Niebla de Día",
+        "canonical": "#8b93a3"
+      },
+      "day-paper": {
+        "role": "neutral",
+        "displayName": "Papel Tiza",
+        "canonical": "#f3f2ea"
+      },
+      "day-plate": {
+        "role": "neutral",
+        "displayName": "Placa de Día",
+        "canonical": "#fbfaf5"
+      },
+      "day-rail": {
+        "role": "neutral",
+        "displayName": "Carril de Día",
+        "canonical": "#e8e7dc"
+      },
+      "day-ink": {
+        "role": "neutral",
+        "displayName": "Tinta Índigo",
+        "canonical": "#0f1b33"
+      },
+      "day-ink-secondary": {
+        "role": "neutral",
+        "displayName": "Tinta Índigo Media",
+        "canonical": "#35425b"
+      },
+      "day-ink-tertiary": {
+        "role": "neutral",
+        "displayName": "Tinta Índigo Suave",
+        "canonical": "#56627a"
+      },
+      "day-line": {
+        "role": "neutral",
+        "displayName": "Línea de Día",
+        "canonical": "#d4d5cb"
+      },
+      "day-hairline": {
+        "role": "neutral",
+        "displayName": "Hairline de Día",
+        "canonical": "#c9ccc4"
+      }
+    },
+    "semanticAliases": [
+      {
+        "name": "--accent",
+        "dark": "var(--brand-500)",
+        "light": "#c44a00",
+        "purpose": "Acción, selección y foco."
+      },
+      {
+        "name": "--related",
+        "dark": "var(--glow-amber)",
+        "light": "#b07d1e",
+        "purpose": "Astros, líneas y chips relacionados con la selección."
+      },
+      {
+        "name": "--related-ink",
+        "dark": "var(--related)",
+        "light": "#85620f",
+        "purpose": "Texto relacionado (5:1 sobre papel en claro)."
+      },
+      {
+        "name": "--related-soft",
+        "dark": "color-mix(in oklab, var(--glow-amber) 16%, transparent)",
+        "light": "color-mix(in oklab, #b07d1e 18%, transparent)",
+        "purpose": "Tinte ámbar suave."
+      },
+      {
+        "name": "--rest",
+        "dark": "var(--fog)",
+        "light": "#8b93a3",
+        "purpose": "Lo no relacionado o caído; visible, nunca oculto."
+      },
+      {
+        "name": "--selection",
+        "dark": "color-mix(in oklab, var(--brand-500) 28%, transparent)",
+        "light": "color-mix(in oklab, #ff7a18 22%, transparent)",
+        "purpose": "Tinte de fila/celda seleccionada."
+      },
+      {
+        "name": "--focus-ring",
+        "dark": "color-mix(in oklab, var(--brand-400) 80%, transparent)",
+        "light": "color-mix(in oklab, #c44a00 60%, transparent)",
+        "purpose": "Contorno de foco de 2 px."
+      },
+      {
+        "name": "--hairline",
+        "dark": "color-mix(in oklab, var(--chart-blue) 80%, var(--stardust) 8%)",
+        "light": "#c9ccc4",
+        "purpose": "Borde de 1 px de placas, columnas y diálogos."
+      }
+    ],
+    "magnitudes": {
+      "erd": [
+        {
+          "name": "--mag-0",
+          "value": "14px"
+        },
+        {
+          "name": "--mag-1",
+          "value": "11px"
+        },
+        {
+          "name": "--mag-2",
+          "value": "9px"
+        },
+        {
+          "name": "--mag-3",
+          "value": "7px"
+        },
+        {
+          "name": "--mag-4",
+          "value": "5px"
+        },
+        {
+          "name": "--mag-5",
+          "value": "3px"
+        }
+      ],
+      "sky": [
+        {
+          "name": "--sky-mag-0",
+          "value": "30px"
+        },
+        {
+          "name": "--sky-mag-1",
+          "value": "21px"
+        },
+        {
+          "name": "--sky-mag-2",
+          "value": "14px"
+        },
+        {
+          "name": "--sky-mag-3",
+          "value": "9px"
+        },
+        {
+          "name": "--sky-mag-4",
+          "value": "5.5px"
+        },
+        {
+          "name": "--sky-mag-5",
+          "value": "3px"
+        }
+      ],
+      "note": "Ambas crecen con sqrt(zoom) entre x0.75 y x2.4; en el cielo, magnitudes 0-2 con resplandor de tiza al triple de radio."
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Cifras protagonistas en salud y onboarding; escaso."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Título de diálogos y wizard."
+      },
+      "title": {
+        "displayName": "Nombre de objeto",
+        "purpose": "Servidores, bases y tablas en semibold, estilo normal."
+      },
+      "body": {
+        "displayName": "Cuerpo",
+        "purpose": "Texto base de la app."
+      },
+      "body-dense": {
+        "displayName": "Cuerpo denso",
+        "purpose": "Botones, filas de árbol y opciones."
+      },
+      "label": {
+        "displayName": "Etiqueta de carta",
+        "purpose": "Versalitas espaciadas: grupos, títulos de tarjeta, pills y leyendas."
+      },
+      "mono": {
+        "displayName": "Mono tabular",
+        "purpose": "Cifras, códigos, tipos, celdas de resultados y SQL."
+      }
+    },
+    "shadows": [
+      {
+        "name": "shadow-1",
+        "value": "0 1px 2px #02050d66",
+        "purpose": "Separación mínima de controles."
+      },
+      {
+        "name": "shadow-2",
+        "value": "0 10px 28px #02050d80, 0 2px 6px #02050d59",
+        "purpose": "Menús, popovers y tarjetas flotantes."
+      },
+      {
+        "name": "shadow-3",
+        "value": "0 28px 72px #02050d99, 0 8px 20px #02050d66",
+        "purpose": "Diálogos y paleta de comandos."
+      },
+      {
+        "name": "glow-running",
+        "value": "0 0 0 1px color-mix(in oklab, var(--glow-amber) 45%, transparent)",
+        "purpose": "Placa o nodo en ejecución."
+      },
+      {
+        "name": "focus-ring",
+        "value": "outline: 2px solid var(--focus-ring); outline-offset: 2px",
+        "purpose": "Foco visible global."
+      },
+      {
+        "name": "field-focus",
+        "value": "0 0 0 3px color-mix(in oklab, var(--accent) 22%, transparent)",
+        "purpose": "Anillo de foco de campos de texto."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-out",
+        "value": "cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "Salida exponencial, sin rebote; única curva del sistema."
+      },
+      {
+        "name": "motion-instant",
+        "value": "90ms ease-out",
+        "purpose": "Respuestas inmediatas."
+      },
+      {
+        "name": "motion-quick",
+        "value": "160ms",
+        "purpose": "Hover, color y borde de controles."
+      },
+      {
+        "name": "motion-smooth",
+        "value": "320ms",
+        "purpose": "Entrada de diálogos, cambios de layout."
+      },
+      {
+        "name": "motion-spring-snappy",
+        "value": "420ms",
+        "purpose": "Desplazamientos cortos."
+      },
+      {
+        "name": "motion-spring-soft",
+        "value": "520ms",
+        "purpose": "Desplazamientos amplios."
+      },
+      {
+        "name": "motion-draw",
+        "value": "640ms",
+        "purpose": "Trazado de líneas y zoom de placa."
+      },
+      {
+        "name": "motion-dawn",
+        "value": "1100ms",
+        "purpose": "Amanecer de la carta: astros por magnitud, brillantes primero."
+      },
+      {
+        "name": "motion-reduced",
+        "value": "120ms ease-out",
+        "purpose": "Sustituye a todas con prefers-reduced-motion o data-motion=reduced."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "xs",
+        "value": "640px"
+      },
+      {
+        "name": "sm",
+        "value": "720px"
+      },
+      {
+        "name": "sm-plus",
+        "value": "760px"
+      },
+      {
+        "name": "md",
+        "value": "900px",
+        "purpose": "La columna izquierda pasa a superponerse."
+      },
+      {
+        "name": "md-plus",
+        "value": "960px"
+      },
+      {
+        "name": "lg",
+        "value": "1100px"
+      },
+      {
+        "name": "xl",
+        "value": "1280px"
+      },
+      {
+        "name": "xxl",
+        "value": "1400px"
+      },
+      {
+        "name": "short",
+        "value": "max-height: 700px"
+      }
+    ],
+    "icons": {
+      "style": "SVG de trazo 24x24, currentColor, stroke-width 1.75 (2 en el primario de la barra superior), round caps/joins, vertical-align -0.15em",
+      "source": "ui/src/features/map/glyphs.rs"
+    },
+    "chartMarks": {
+      "grid": "retícula 1 px, paso 80-160 px en pantalla",
+      "crossings": "cruz de brazo 2.5 px en cada intersección",
+      "ticks": "ticks mayores/menores en reglas superior e izquierda + escuadra de esquina",
+      "starField": "un punto tenue determinista como mucho por celda de 56-112 px, 3 brillos (alfa 0.24/0.34/0.46, radio 0.7/0.9/1.1), fuera de los cúmulos, sin animación"
+    }
+  },
+  "components": [
+    {
+      "name": "Botón primario",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Acción principal de la vista (p. ej. «Nueva conexión»); el único naranja accionable.",
+      "html": "<button class=\"ds-btn ds-btn-primary\">Nueva conexión</button>",
+      "css": ".ds-btn { display:inline-flex; align-items:center; justify-content:center; gap:8px; min-height:32px; padding:6px 14px; border:1px solid var(--line-strong, #34496a); border-radius:4px; font-family:'Hanken Grotesk', system-ui, sans-serif; font-size:13px; font-weight:600; letter-spacing:0.01em; cursor:pointer; transition: background-color 160ms cubic-bezier(0.16,1,0.3,1), border-color 160ms cubic-bezier(0.16,1,0.3,1), box-shadow 160ms cubic-bezier(0.16,1,0.3,1); } .ds-btn-primary { border-color:var(--accent, #ff7a18); background:var(--accent, #ff7a18); color:var(--accent-ink, #1a0d02); font-weight:700; } .ds-btn-primary:hover { border-color:var(--accent-hover, #ff9a3d); background:var(--accent-hover, #ff9a3d); box-shadow:0 6px 18px color-mix(in oklab, var(--accent, #ff7a18) 28%, transparent); } .ds-btn-primary:active { background:var(--accent-pressed, #f25c05); } .ds-btn-primary:focus-visible { outline:2px solid color-mix(in oklab, #ff9a3d 80%, transparent); outline-offset:2px; }"
+    },
+    {
+      "name": "Nueva conexión (barra superior)",
+      "kind": "button",
+      "refersTo": "button-primary-topbar",
+      "description": "Instancia canónica del primario: arriba a la derecha, con icono + de trazo.",
+      "html": "<button class=\"ds-topnew\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 5v14M5 12h14\"/></svg><span>Nueva conexión</span></button>",
+      "css": ".ds-topnew { display:inline-flex; align-items:center; gap:8px; min-height:34px; padding:6px 14px 6px 10px; border:1px solid var(--accent, #ff7a18); border-radius:4px; background:var(--accent, #ff7a18); color:var(--accent-ink, #1a0d02); font-family:'Hanken Grotesk', system-ui, sans-serif; font-size:13px; font-weight:700; letter-spacing:0.01em; white-space:nowrap; cursor:pointer; transition: background-color 160ms cubic-bezier(0.16,1,0.3,1), box-shadow 160ms cubic-bezier(0.16,1,0.3,1); } .ds-topnew svg { vertical-align:-0.15em; } .ds-topnew:hover { background:var(--accent-hover, #ff9a3d); border-color:var(--accent-hover, #ff9a3d); box-shadow:0 6px 18px color-mix(in oklab, #ff7a18 28%, transparent); } .ds-topnew:active { background:var(--accent-pressed, #f25c05); } .ds-topnew:focus-visible { outline:2px solid color-mix(in oklab, #ff9a3d 80%, transparent); outline-offset:2px; }"
+    },
+    {
+      "name": "Botón",
+      "kind": "button",
+      "refersTo": "button",
+      "description": "Acción secundaria sobre la carta; el borde vira a naranja en hover.",
+      "html": "<button class=\"ds-btn-default\">Probar conexión</button>",
+      "css": ".ds-btn-default { display:inline-flex; align-items:center; min-height:32px; padding:6px 14px; border:1px solid var(--line-strong, #34496a); border-radius:4px; background:color-mix(in oklab, var(--bg-2, #131e35) 70%, transparent); color:var(--fg-1, #f2f2e9); font-family:'Hanken Grotesk', system-ui, sans-serif; font-size:13px; font-weight:600; letter-spacing:0.01em; cursor:pointer; transition: background-color 160ms cubic-bezier(0.16,1,0.3,1), border-color 160ms cubic-bezier(0.16,1,0.3,1); } .ds-btn-default:hover { background:var(--bg-3, #1b2a47); border-color:color-mix(in oklab, var(--accent, #ff7a18) 70%, var(--line-strong, #34496a)); } .ds-btn-default:active { background:var(--bg-2, #131e35); } .ds-btn-default:focus-visible { outline:2px solid color-mix(in oklab, #ff9a3d 80%, transparent); outline-offset:2px; }"
+    },
+    {
+      "name": "Botón fantasma",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "Acción terciaria o de escape (Cancelar).",
+      "html": "<button class=\"ds-btn-ghost\">Cancelar</button>",
+      "css": ".ds-btn-ghost { min-height:32px; padding:6px 14px; border:1px solid transparent; border-radius:4px; background:transparent; color:var(--fg-2, #bfc5d0); font-family:'Hanken Grotesk', system-ui, sans-serif; font-size:13px; font-weight:600; cursor:pointer; transition: border-color 160ms cubic-bezier(0.16,1,0.3,1), color 160ms cubic-bezier(0.16,1,0.3,1); } .ds-btn-ghost:hover { border-color:var(--line, #22334d); color:var(--fg-1, #f2f2e9); } .ds-btn-ghost:focus-visible { outline:2px solid color-mix(in oklab, #ff9a3d 80%, transparent); outline-offset:2px; }"
+    },
+    {
+      "name": "Botón peligro",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "Acción destructiva; siempre abre el wizard de confirmación.",
+      "html": "<button class=\"ds-btn-danger\">Eliminar tabla…</button>",
+      "css": ".ds-btn-danger { min-height:32px; padding:6px 14px; border:1px solid color-mix(in oklab, var(--danger, #ff6b5e) 60%, transparent); border-radius:4px; background:transparent; color:var(--danger, #ff6b5e); font-family:'Hanken Grotesk', system-ui, sans-serif; font-size:13px; font-weight:600; cursor:pointer; transition: background-color 160ms cubic-bezier(0.16,1,0.3,1), border-color 160ms cubic-bezier(0.16,1,0.3,1); } .ds-btn-danger:hover { border-color:var(--danger, #ff6b5e); background:var(--danger-soft, #ff6b5e24); } .ds-btn-danger:focus-visible { outline:2px solid color-mix(in oklab, #ff9a3d 80%, transparent); outline-offset:2px; }"
+    },
+    {
+      "name": "Campo de texto",
+      "kind": "input",
+      "refersTo": "field",
+      "description": "Campo con rótulo encima; foco con borde naranja y anillo de 3 px.",
+      "html": "<label class=\"ds-field\"><span>Host</span><input class=\"ds-input\" placeholder=\"db.interno.lan\"></label>",
+      "css": ".ds-field { display:flex; flex-direction:column; gap:4px; font-family:'Hanken Grotesk', system-ui, sans-serif; } .ds-field > span { color:var(--fg-2, #bfc5d0); font-size:12px; font-weight:600; } .ds-input { width:100%; padding:7px 11px; border:1px solid var(--line, #22334d); border-radius:4px; background:color-mix(in oklab, var(--bg-0, #0a1021) 55%, transparent); color:var(--fg-1, #f2f2e9); caret-color:var(--accent, #ff7a18); font:inherit; font-size:14px; transition: border-color 160ms cubic-bezier(0.16,1,0.3,1); } .ds-input::placeholder { color:var(--fg-3, #8d97a9); } .ds-input:hover { border-color:var(--line-strong, #34496a); } .ds-input:focus-visible { outline:0; border-color:var(--accent, #ff7a18); box-shadow:0 0 0 3px color-mix(in oklab, var(--accent, #ff7a18) 22%, transparent); }"
+    },
+    {
+      "name": "Columna de servidores",
+      "kind": "nav",
+      "refersTo": "server-column",
+      "description": "Columna izquierda índigo: camino activo con tinte naranja suave sin borde; hoja seleccionada con tinte y borde naranja completo.",
+      "html": "<nav class=\"ds-col\"><div class=\"ds-group\">Producción</div><div class=\"ds-row ds-row-server ds-row-path\">orders-pg <span class=\"ds-code\">S-04</span></div><div class=\"ds-row ds-row-leaf ds-row-selected\">public.orders <span class=\"ds-code\">1.2M</span></div><div class=\"ds-row ds-row-server\">cache-redis <span class=\"ds-code\">S-05</span></div><div class=\"ds-row ds-row-server ds-row-down\">legacy-mysql <span class=\"ds-code\">S-06</span></div></nav>",
+      "css": ".ds-col { width:280px; padding:4px 8px; background:var(--bg-rail, #16233d); border-right:1px solid color-mix(in oklab, #24374f 80%, #f2f2e9 8%); font-family:'Hanken Grotesk', system-ui, sans-serif; } .ds-group { padding:8px 4px 4px; color:var(--fg-3, #8d97a9); font-size:11px; font-weight:600; letter-spacing:0.14em; text-transform:uppercase; } .ds-row { display:flex; align-items:center; justify-content:space-between; height:24px; padding:0 6px; border-radius:4px; color:var(--fg-2, #bfc5d0); font-size:13px; cursor:pointer; } .ds-row:hover { background:color-mix(in oklab, var(--bg-3, #1b2a47) 70%, transparent); color:var(--fg-1, #f2f2e9); } .ds-row-server { height:28px; color:var(--fg-1, #f2f2e9); font-size:16px; font-weight:600; } .ds-row-path { background:color-mix(in oklab, #ff7a18 9%, transparent); color:var(--fg-1, #f2f2e9); } .ds-row-path:hover { background:color-mix(in oklab, #ff7a18 14%, transparent); } .ds-row-leaf { padding-left:18px; } .ds-row-selected { color:var(--fg-1, #f2f2e9); background:color-mix(in oklab, #ff7a18 28%, transparent); box-shadow:inset 0 0 0 1px var(--accent, #ff7a18); } .ds-row-down { color:var(--rest, #5a6477); } .ds-code { font-family:'JetBrains Mono', ui-monospace, monospace; font-size:11px; font-weight:400; color:var(--fg-3, #8d97a9); font-variant-numeric:tabular-nums; } .ds-row:focus-visible { outline:2px solid color-mix(in oklab, #ff9a3d 80%, transparent); outline-offset:-2px; }"
+    },
+    {
+      "name": "Opción segmentada",
+      "kind": "chip",
+      "refersTo": "chip-choice",
+      "description": "Selector de pocas opciones (p. ej. ubicación del panel SQL).",
+      "html": "<div class=\"ds-choice\"><button class=\"is-on\">Derecha</button><button>Arriba</button><button>Centro</button></div>",
+      "css": ".ds-choice { display:inline-flex; gap:2px; padding:2px; border:1px solid var(--line, #22334d); border-radius:4px; background:var(--bg-0, #0a1021); font-family:'Hanken Grotesk', system-ui, sans-serif; } .ds-choice button { padding:5px 12px; border:1px solid transparent; border-radius:3px; background:transparent; color:var(--fg-2, #bfc5d0); font:inherit; font-size:13px; cursor:pointer; transition: background-color 160ms cubic-bezier(0.16,1,0.3,1), color 160ms cubic-bezier(0.16,1,0.3,1); } .ds-choice button:hover { color:var(--fg-1, #f2f2e9); } .ds-choice button.is-on { border-color:color-mix(in oklab, #ff7a18 60%, transparent); background:color-mix(in oklab, #ff7a18 28%, transparent); color:var(--fg-1, #f2f2e9); } .ds-choice button:focus-visible { outline:2px solid color-mix(in oklab, #ff9a3d 80%, transparent); outline-offset:2px; }"
+    },
+    {
+      "name": "Fila del ERD (tres luces)",
+      "kind": "custom",
+      "refersTo": "erd-row",
+      "description": "Lista de tablas del esquema: seleccionada naranja intenso, relacionada ámbar con cardinalidad, resto niebla.",
+      "html": "<ul class=\"ds-er\"><li class=\"ds-er-sel\"><i></i>orders<span>1.2M</span></li><li class=\"ds-er-rel\"><i></i>customers<b>1:N</b><span>84k</span></li><li class=\"ds-er-rel\"><i></i>products<b>N:M</b><span>3k</span></li><li class=\"ds-er-rest\"><i></i>audit_log<span>9M</span></li></ul>",
+      "css": ".ds-er { list-style:none; margin:0; padding:4px; width:280px; font-family:'Hanken Grotesk', system-ui, sans-serif; font-size:13px; } .ds-er li { display:flex; align-items:center; gap:8px; height:24px; padding:0 6px; border-radius:4px; } .ds-er i { width:7px; height:7px; border-radius:50%; background:currentColor; } .ds-er span { margin-left:auto; color:var(--fg-3, #8d97a9); font-family:'JetBrains Mono', ui-monospace, monospace; font-size:11px; font-variant-numeric:tabular-nums; } .ds-er b { padding:0 5px; border:1px solid var(--related, #ffb36b); border-radius:4px; color:var(--fg-1, #f2f2e9); font-size:11px; font-weight:400; line-height:16px; } .ds-er-sel { background:color-mix(in oklab, #ff7a18 28%, transparent); color:var(--fg-1, #f2f2e9); } .ds-er-sel i { color:#ff7a18; } .ds-er-rel { color:var(--fg-1, #f2f2e9); } .ds-er-rel i { color:var(--related-ink, #ffb36b); } .ds-er-rest { color:var(--fg-3, #8d97a9); } .ds-er-rest i { color:var(--rest, #5a6477); }"
+    },
+    {
+      "name": "Lectura de salud",
+      "kind": "custom",
+      "refersTo": "health-row",
+      "description": "Salud como lista con reglas finas: rótulo de carta, cifra clave en mono y pares etiqueta/cifra.",
+      "html": "<div class=\"ds-hread\"><section class=\"ds-hrow\"><h3>Conexiones</h3><p class=\"ds-hlead\"><span class=\"ds-num\">42</span> de <span class=\"ds-num\">200</span></p><dl class=\"ds-hfacts\"><div><dt>activas</dt><dd class=\"ds-num\">12</dd></div><div><dt>en espera</dt><dd class=\"ds-num\">3</dd></div></dl></section><section class=\"ds-hrow\"><h3>Caché</h3><p class=\"ds-hlead\"><span class=\"ds-num\">99,2 %</span></p><dl class=\"ds-hfacts\"><div><dt>lecturas</dt><dd class=\"ds-num\">1,8M</dd></div></dl></section></div>",
+      "css": ".ds-hread { display:grid; grid-template-columns:minmax(120px,max-content) minmax(140px,max-content) minmax(0,1fr); column-gap:32px; border-top:1px solid color-mix(in oklab, #24374f 80%, #f2f2e9 8%); font-family:'Hanken Grotesk', system-ui, sans-serif; } .ds-hrow { display:grid; grid-column:1 / -1; grid-template-columns:subgrid; align-items:baseline; padding:12px 0; border-bottom:1px solid color-mix(in oklab, #24374f 80%, #f2f2e9 8%); } .ds-hrow h3 { margin:0; color:var(--fg-3, #8d97a9); font-size:11px; font-weight:600; letter-spacing:0.14em; text-transform:uppercase; } .ds-hlead { margin:0; color:var(--fg-1, #f2f2e9); font-size:16px; font-weight:600; white-space:nowrap; } .ds-hfacts { display:flex; flex-wrap:wrap; gap:4px 24px; margin:0; } .ds-hfacts div { display:inline-flex; gap:8px; align-items:baseline; } .ds-hfacts dt { color:var(--fg-3, #8d97a9); font-size:12px; } .ds-hfacts dd { margin:0; color:var(--fg-1, #f2f2e9); font-size:13px; } .ds-num { font-family:'JetBrains Mono', ui-monospace, monospace; font-variant-numeric:tabular-nums; font-weight:500; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "El atlas estelar",
+    "overview": "Arka DB es un atlas. Cada servidor es una carta celeste impresa sobre noche azul; cada base y cada tabla, un astro cuya magnitud (su diámetro) dice su volumen de datos. La interfaz no es un gestor gris de árbol + pestañas ni un dashboard neón: es una carta de navegación densa, legible en sesiones largas con luz baja, donde la jerarquía se lee por escala y el color se reserva para decir qué está en foco. El tema claro es la misma carta de día: papel tiza, tinta índigo y el mismo naranja de marca, oscurecido para contraste.\n\nLa densidad es alta y de teclado: filas de 24 px en el árbol, controles de 32 px, tipografía de trabajo a 13–14 px. La profundidad viene de hairlines de carta y de una retícula de coordenadas tenue, no de tarjetas flotantes. Lo único que brilla es lo que el usuario ha elegido (naranja) y su vecindario (ámbar); todo lo demás se imprime en niebla, y lo caído también, pero nunca desaparece.\n\nEl movimiento es de salida exponencial y sin rebote. La animación firma es el «amanecer»: al abrir la app (o una base) los astros aparecen por magnitud, brillantes primero, una sola vez. Con movimiento reducido toda duración colapsa a 120 ms.",
+    "keyCharacteristics": [
+      "Fondo noche con retícula de coordenadas de 96 px; placas con hairline de 1 px en lugar de sombras.",
+      "Naranja de marca solo para acción, selección y foco; ámbar para lo relacionado; niebla para el resto.",
+      "Magnitud = volumen: seis diámetros de astro escalados con el zoom; rampa contrastada en el cielo de inicio (30 → 3 px, con halo en los mayores) y rampa contenida en el ERD (14 → 3 px).",
+      "Una sola familia sans (Hanken Grotesk) para UI y nombres; JetBrains Mono tabular para datos, cifras, códigos y SQL.",
+      "Etiquetas de carta en versalitas espaciadas (11 px, 0.14em).",
+      "Tema claro «carta diurna» y oscuro «carta nocturna» con los mismos roles; los lienzos canvas leen los tokens en vivo."
+    ],
+    "rules": [
+      {
+        "name": "The Tres Luces Rule",
+        "body": "Hay exactamente tres niveles de foco: naranja intenso para lo seleccionado/accionable, ámbar para lo relacionado y niebla para el resto. El naranja nunca indica «relacionado» ni decora; el ámbar nunca es botón.",
+        "section": "colors"
+      },
+      {
+        "name": "The Niebla No Oculta Rule",
+        "body": "Lo no relacionado y lo caído se pintan en niebla (alfa 0.35 en el ERD; grayscale(1) y opacidad 0.62 en placas offline), pero siguen visibles, legibles y seleccionables.",
+        "section": "colors"
+      },
+      {
+        "name": "The Tokens Únicos Rule",
+        "body": "Ningún hex fuera de docs/brand/tokens.css; los renderers canvas leen las custom properties del tema activo (starmap::palette::Palette::read) y no escriben colores en Rust.",
+        "section": "colors"
+      },
+      {
+        "name": "The Sin Serif Ni Itálica Rule",
+        "body": "Decisión del usuario (2026-12-10): ninguna serif ni itálica en la interfaz. Los nombres de servidores, bases y tablas van en Hanken Grotesk semibold, estilo normal. El énfasis se hace con peso, color o mono, nunca con cursiva. Los vacíos se dicen igual: NULL y el nil de Redis van en niebla (--rest), peso 500, tracking 0.06em (NULL a 0.92em); los comentarios SQL, en fg-3 a peso 400.",
+        "section": "typography"
+      },
+      {
+        "name": "The Cifra en Columna Rule",
+        "body": "Toda cifra, código o dato que se compare verticalmente va en JetBrains Mono con tabular-nums; las tablas HTML heredan tabular-nums globalmente.",
+        "section": "typography"
+      },
+      {
+        "name": "The Hairline Antes Que Sombra Rule",
+        "body": "Placas, columnas, filas de salud y cabeceras se separan con hairline de 1 px y cambio tonal; una placa de carta nunca es una tarjeta flotante con sombra.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do usar el naranja de marca solo para acción primaria, selección y foco; un único botón primario por vista.",
+      "Do pintar lo relacionado en ámbar (--related) y todo lo demás en niebla (--rest), manteniéndolo visible.",
+      "Do mostrar en el inicio todos los servidores en la columna izquierda y en el mapa, sin aristas entre placas.",
+      "Do rotular cada arista del vecindario en el ERD con 1:1, 1:N o N:M.",
+      "Do escribir nombres de objetos en Hanken Grotesk semibold y datos, cifras, códigos y SQL en JetBrains Mono tabular.",
+      "Do separar superficies con hairline de 1 px y cambio tonal; reservar --shadow-2/3 para lo que flota.",
+      "Do hacer redimensionables la columna izquierda, los paneles y las columnas de la rejilla, y recordar el tamaño.",
+      "Do ofrecer el panel SQL a la derecha, arriba, en el centro o en ventana propia sin perder su estado.",
+      "Do leer los colores del canvas desde las custom properties del tema activo y respetar prefers-reduced-motion y data-motion=\"reduced\".",
+      "Do acompañar cada color de estado con icono o texto.",
+      "Do dibujar iconos como SVG de trazo (1.75, currentColor, extremos redondeados).",
+      "Do usar --related-ink para texto relacionado y --related para astros, líneas y chips."
+    ],
+    "donts": [
+      "Don't usar serif ni itálica en ningún texto de la interfaz (decisión del usuario).",
+      "Don't usar el naranja para «relacionado», para decorar ni para estados de error.",
+      "Don't ocultar servidores caídos ni tablas no relacionadas: van en niebla.",
+      "Don't dibujar líneas entre servidores o bases en el mapa de inicio.",
+      "Don't marcar la selección con barra lateral de color; usa tinte más borde interior completo.",
+      "Don't introducir hex fuera de docs/brand/tokens.css ni colores escritos en Rust.",
+      "Don't usar animaciones con rebote; solo --ease-out (cubic-bezier(0.16, 1, 0.3, 1)).",
+      "Don't usar colores de motor para expresar estado.",
+      "Don't usar emoji ni glifos Unicode (✓, ✕, ✦, →, +…) como iconos.",
+      "Don't usar la rampa --sky-mag en el ERD ni --mag en el cielo de inicio."
+    ]
+  }
+}
