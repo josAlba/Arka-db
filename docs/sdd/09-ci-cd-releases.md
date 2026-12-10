@@ -12,6 +12,10 @@
 
 Flujo: `feature/*` → PR a `develop` → `release/x.y.z` → PR a `main` → tag `vX.Y.Z` → workflow de release → merge back a `develop`.
 
+La única rama de integración es `develop`: `ci.yml` e `integration.yml` se disparan en los PR a `main` y `develop`.
+El test `ci_and_integration_target_the_develop_branch` (`app/tests/bundle.rs`) falla si un workflow o este documento
+vuelve a usar otro nombre. Si el remoto conserva una rama histórica con otro nombre, se renombra a `develop` (#42).
+
 ## Pipelines (GitHub Actions)
 
 ### `ci.yml` (push y PR a `main`/`develop`)
@@ -31,7 +35,7 @@ Matriz `ubuntu-latest`, `macos-latest`, `windows-latest` con Rust estable, targe
 12. `arka-db --smoke-ui` en Linux, macOS y Windows (job `ui-smoke`): abre la ventana y falla si la interfaz no llega a
     llamar al motor. Sin instaladores en cada PR.
 
-### `integration.yml` (PR a `main`/`developer` y nightly)
+### `integration.yml` (PR a `main`/`develop` y nightly)
 - Servicios Docker de GitHub Actions: PostgreSQL 17, MySQL 8.4, MariaDB y Redis 7 (con `requirepass`).
 - `cargo test -p arka-db-engines --test live -- --ignored --nocapture`.
 - `architecture`, `cqrs` y `cargo test --workspace` en el mismo job; falla si un contract test no pasa.
