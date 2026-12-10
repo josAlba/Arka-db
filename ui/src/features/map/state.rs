@@ -109,6 +109,8 @@ pub enum Dialog {
     Edit(String),
     /// Copias de seguridad y restauración de una conexión (F-18).
     Backup(String),
+    /// Confirmar el borrado de una conexión guardada (F-01.3).
+    Delete(String),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -552,6 +554,28 @@ impl Workspace {
     /// Abre el diálogo de copias y restauración para una conexión guardada.
     pub fn open_backup(self, connection: String) {
         self.dialog.set(Some(Dialog::Backup(connection)));
+    }
+
+    /// Pide confirmación para borrar una conexión con el diálogo propio de la app.
+    pub fn ask_delete(self, connection: String) {
+        self.dialog.set(Some(Dialog::Delete(connection)));
+    }
+
+    /// Borra la conexión ya confirmada: sale de su base si estaba abierta y cierra el diálogo.
+    pub fn delete_connection(self, connection: String) {
+        let open = self
+            .open
+            .with_untracked(|open| open.as_ref().is_some_and(|db| db.connection == connection));
+        if open {
+            self.leave();
+        }
+        self.dialog.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Err(error) = ipc::delete_connection(connection).await {
+                self.error.set(Some(error.message().to_owned()));
+            }
+            self.refresh();
+        });
     }
 
     /// Abre el historial global: no exige una base abierta y comparte el filtro por conexión.

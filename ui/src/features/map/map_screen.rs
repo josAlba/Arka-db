@@ -18,7 +18,7 @@ use crate::features::resize::{load_pref, save_pref, Edge, PanelLimits, PanelResi
 use crate::features::schema::SchemaView;
 use crate::features::settings::{SettingsDialog, Shell};
 use crate::features::topbar::{CommandPalette, TopBar};
-use crate::features::tree::TreeView;
+use crate::features::tree::{DeleteConnectionDialog, TreeView};
 use crate::features::wizard::ConnectionDialog;
 use crate::i18n::t;
 
@@ -321,6 +321,14 @@ pub fn MapScreen() -> impl IntoView {
                         .into_any(),
                         None => ().into_any(),
                     }
+                }
+                Dialog::Delete(connection) => {
+                    let name = workspace
+                        .targets
+                        .with_untracked(|targets| targets.get(&connection).map(|s| s.name.clone()))
+                        .unwrap_or_else(|| connection.clone());
+                    view! { <DeleteConnectionDialog connection=connection name=name /> }
+                        .into_any()
                 }
                 dialog => view! { <ConnectionDialog dialog=dialog /> }.into_any(),
             })}

@@ -11,7 +11,7 @@ use crate::features::icons::{identity, ConnectionIcon};
 use crate::features::logos::{self, Logo};
 use crate::features::map::glyphs::{self, CHEVRON, CLOSE, COPY, LOCK, PENCIL, STAR};
 use crate::features::map::sky_link::{set_sky_focus, sky_focus, SkyFocus};
-use crate::features::map::{Dialog, Workspace};
+use crate::features::map::Workspace;
 use crate::features::tree::keyboard::{self, Nav, NavRow};
 use crate::features::tree::model::{self, Row, RowKind};
 use crate::i18n::{t, tf};
@@ -94,41 +94,8 @@ fn connection_actions(
     };
 
     let delete = {
-        let (id, name) = (id.clone(), name.clone());
-        move |_| {
-            let confirmed = web_sys::window().is_some_and(|window| {
-                window
-                    .confirm_with_message(&tf("sidebar.delete_confirm", &[("name", &name)]))
-                    .unwrap_or(false)
-            });
-            if !confirmed {
-                return;
-            }
-
-            let open = workspace
-                .open
-                .with_untracked(|open| open.as_ref().is_some_and(|db| db.connection == id));
-            if open {
-                workspace.leave();
-            }
-            let edited = workspace.dialog.with_untracked(|dialog| match dialog {
-                Some(Dialog::Edit(open))
-                | Some(Dialog::Appearance(open))
-                | Some(Dialog::Backup(open)) => open == &id,
-                _ => false,
-            });
-            if edited {
-                workspace.dialog.set(None);
-            }
-
-            let id = id.clone();
-            wasm_bindgen_futures::spawn_local(async move {
-                if let Err(error) = ipc::delete_connection(id).await {
-                    workspace.error.set(Some(error.message().to_owned()));
-                }
-                workspace.refresh();
-            });
-        }
+        let id = id.clone();
+        move |_| workspace.ask_delete(id.clone())
     };
 
     let favorite_aria = move || {
@@ -816,5 +783,18 @@ mod tests {
         assert!(sky_matches(Some(&base), Some(&base)));
         assert!(!sky_matches(Some(&base), Some(&server)));
         assert!(!sky_matches(None, Some(&base)));
+    }
+
+    /// F-01.3: la X de la fila abre el diálogo propio de la app. `window.confirm` no se muestra
+    /// en el webview de Tauri (macOS devuelve `false`), así que el borrado no hacía nada.
+    #[test]
+    fn f_01_3_delete_asks_with_an_in_app_dialog_not_window_confirm() {
+        let source = include_str!("tree_view.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap_or_default();
+        assert!(!production.contains("confirm_with_message"));
+        assert!(production.contains("workspace.ask_delete("));
+        let screen = include_str!("../map/map_screen.rs");
+        assert!(screen.contains("Dialog::Delete(connection)"));
+        assert!(screen.contains("<DeleteConnectionDialog"));
     }
 }

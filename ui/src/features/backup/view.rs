@@ -910,7 +910,7 @@ pub fn BackupDialog(
                 <div class="settings-header backup-header">
                     <div>
                         <h2 id="backup-title">
-                            t("backup.title_prefix") <span class="backup-header__connection">{name.clone()}</span>
+                            {move || t("backup.title_prefix")}<span class="backup-header__connection">{name.clone()}</span>
                         </h2>
                         <p class="backup-subtitle">
                             {engine_label}
@@ -970,5 +970,19 @@ pub fn BackupDialog(
                 </div>
             </div>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// F-18: el título del diálogo se traduce; antes salía el literal `t("backup.title_prefix")`.
+    #[test]
+    fn f_18_backup_title_is_translated_not_literal() {
+        let source = include_str!("view.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap_or_default();
+        assert!(
+            !production.contains("\n                            t(\"backup.title_prefix\") <span")
+        );
+        assert!(production.contains("{move || t(\"backup.title_prefix\")}"));
     }
 }

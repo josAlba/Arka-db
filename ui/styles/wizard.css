@@ -1024,3 +1024,14 @@ select.field option {
 .wz-flow.is-hidden {
   display: none;
 }
+
+/* Confirmación de borrado de conexión: panel estrecho, solo texto y dos acciones. */
+.delete-dialog {
+  width: min(440px, 100%);
+}
+
+.delete-dialog .wz-body p {
+  margin: 0;
+  color: var(--fg-2);
+  line-height: 1.5;
+}
