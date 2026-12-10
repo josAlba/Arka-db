@@ -122,14 +122,6 @@ fn optional_secret_change(secret: Option<Secret>) -> SecretChange {
     }
 }
 
-fn required_secret_change(secret: Secret) -> SecretChange {
-    if secret.0.is_empty() {
-        SecretChange::Delete
-    } else {
-        SecretChange::Set(secret.0)
-    }
-}
-
 /// Actualiza el perfil completo conservando los secretos que no se envían.
 ///
 /// Si el cambio altera el destino, el entorno, el nombre, TLS o el túnel SSH, revoca el
@@ -232,10 +224,13 @@ fn secret_changes(draft: &ConnectionDraft) -> Vec<(SecretKind, SecretChange)> {
                 ));
             }
             SshAuthDto::Password { password } => {
-                changes.push((
-                    SecretKind::SshPassword,
-                    required_secret_change(password.clone()),
-                ));
+                // El formulario de edición no recibe el secreto: vacío conserva el del llavero.
+                let change = if password.0.is_empty() {
+                    SecretChange::Keep
+                } else {
+                    SecretChange::Set(password.0.clone())
+                };
+                changes.push((SecretKind::SshPassword, change));
                 changes.push((SecretKind::SshPassphrase, SecretChange::Delete));
             }
         },
@@ -480,7 +475,7 @@ mod tests {
     use crate::connections::domain::{
         Environment, EnvironmentLabel, ReadOnlyPolicy, ServerTarget, SshTunnel,
     };
-    use arka_db_contract::connection::{EngineKindDto, EnvironmentDto, TlsModeDto};
+    use arka_db_contract::connection::{EngineKindDto, EnvironmentDto, SshTunnelDto, TlsModeDto};
 
     struct FixedIds(&'static str);
 
@@ -625,6 +620,71 @@ mod tests {
         assert_eq!(
             secrets
                 .get(existing.id(), SecretKind::Password)
+                .expect("get")
+                .as_deref(),
+            Some("nueva")
+        );
+    }
+
+    /// Editar una conexión con túnel SSH por contraseña sin reescribirla conserva la del llavero:
+    /// el formulario de edición nunca recibe el secreto y lo envía vacío.
+    #[test]
+    fn f_01_1_update_with_blank_ssh_password_keeps_the_stored_one() {
+        let repository = Arc::new(FakeRepository::default());
+        let secrets = Arc::new(FakeSecrets::default());
+        let existing = postgres(Environment::Dev);
+        repository.save(&existing).expect("semilla");
+        secrets
+            .set(existing.id(), SecretKind::SshPassword, "tunel")
+            .expect("secreto");
+        let handler = UpdateConnectionHandler::new(
+            repository.clone(),
+            secrets.clone(),
+            Arc::new(FakeSessionUnlocks::default()),
+        );
+
+        let mut edit = draft("Tienda", "db.local");
+        edit.ssh = Some(SshTunnelDto {
+            host: "bastion.local".to_owned(),
+            port: 22,
+            user: "ana".to_owned(),
+            auth: SshAuthDto::Password {
+                password: Secret(String::new()),
+            },
+        });
+        pollster::block_on(handler.handle(
+            UpdateConnection {
+                connection: "conn-1".to_owned(),
+                draft: edit.clone(),
+            },
+            &Ctx::new(),
+        ))
+        .expect("update");
+        assert_eq!(
+            secrets
+                .get(existing.id(), SecretKind::SshPassword)
+                .expect("get")
+                .as_deref(),
+            Some("tunel")
+        );
+
+        edit.ssh = Some(SshTunnelDto {
+            auth: SshAuthDto::Password {
+                password: Secret("nueva".to_owned()),
+            },
+            ..edit.ssh.clone().expect("túnel")
+        });
+        pollster::block_on(handler.handle(
+            UpdateConnection {
+                connection: "conn-1".to_owned(),
+                draft: edit,
+            },
+            &Ctx::new(),
+        ))
+        .expect("update");
+        assert_eq!(
+            secrets
+                .get(existing.id(), SecretKind::SshPassword)
                 .expect("get")
                 .as_deref(),
             Some("nueva")
