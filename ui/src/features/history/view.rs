@@ -18,7 +18,7 @@ use super::model::{
     clamp_page, filter_audit, filter_history, filter_saved, format_count, format_duration,
     format_timestamp, history_state_class, history_state_label, history_state_symbol, next_page,
     outcome_class, outcome_label, outcome_symbol, page_offset, page_summary, parse_tags,
-    previous_page, risk_class, risk_counts, risk_label, risk_summary, risk_symbol,
+    previous_page, risk_class, risk_counts, risk_label, risk_summary, risk_symbol, saveable_sql,
     statement_kind_label, truncate_chars, validate_saved_query, GAP, PAGE_SIZE,
 };
 use crate::features::map::Workspace;
@@ -860,8 +860,8 @@ pub fn HistoryDialog() -> impl IntoView {
     };
 
     let saved_panel = move || {
-        let current_sql = move || workspace.editor_sql.get().unwrap_or_default();
-        let has_current = move || !current_sql().trim().is_empty();
+        let current_sql = move || workspace.current_sql.with(|sql| saveable_sql(sql));
+        let has_current = move || current_sql().is_some();
         let toolbar = view! {
             <div class="history-toolbar">
                 {connection_select()}
@@ -887,8 +887,7 @@ pub fn HistoryDialog() -> impl IntoView {
                         }
                     }
                     on:click=move |_| {
-                        let sql = current_sql();
-                        if !sql.trim().is_empty() {
+                        if let Some(sql) = current_sql() {
                             open_save_form(
                                 runtime,
                                 sql,

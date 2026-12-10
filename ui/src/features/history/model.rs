@@ -310,6 +310,12 @@ pub fn validate_query_name(name: &str) -> Result<String, String> {
     Ok(name.to_owned())
 }
 
+/// SQL del editor que «Guardar consulta actual» puede guardar (#70): el texto tal cual, si no
+/// está vacío.
+pub fn saveable_sql(editor: &str) -> Option<String> {
+    (!editor.trim().is_empty()).then(|| editor.to_owned())
+}
+
 /// Valida lo imprescindible antes de enviar `SaveQuery`.
 pub fn validate_saved_query(name: &str, sql: &str) -> Result<String, String> {
     let name = validate_query_name(name)?;
@@ -451,6 +457,17 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn f_11_2_issue_70_the_editor_sql_is_saveable_when_it_has_content() {
+        assert_eq!(
+            saveable_sql("  SELECT 1  "),
+            Some("  SELECT 1  ".to_owned()),
+            "se guarda tal cual está en el editor"
+        );
+        assert_eq!(saveable_sql(""), None);
+        assert_eq!(saveable_sql(" \n\t "), None);
+    }
 
     fn history_entry(id: &str, sql: &str, state: QueryHistoryStateDto) -> QueryHistoryEntryDto {
         QueryHistoryEntryDto {
