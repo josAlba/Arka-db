@@ -92,7 +92,12 @@ impl Handler<data_dto::DataApply> for ApplyDataChangesHandler {
                 .into_iter()
                 .map(change_from_dto)
                 .collect::<AppResult<Vec<_>>>()?;
-            patches.push(RowPatch::new(primary_key, changes)?);
+            let expected = row
+                .expected
+                .into_iter()
+                .map(change_from_dto)
+                .collect::<AppResult<Vec<_>>>()?;
+            patches.push(RowPatch::new(primary_key, changes)?.with_expected(expected)?);
         }
 
         let request = DataApplyRequest::new(
@@ -192,6 +197,7 @@ mod tests {
                     column: "name".to_owned(),
                     value: CellValueDto::Text("Ana".to_owned()),
                 }],
+                expected: Vec::new(),
             }],
             confirm_typed: confirm_typed.map(str::to_owned),
         }
@@ -216,6 +222,25 @@ mod tests {
             requests[0].patches()[0].primary_key()[0].value(),
             &CellValue::Int(7)
         );
+    }
+
+    #[test]
+    fn f_08_4_issue_67_original_values_reach_the_writer() {
+        let writer = Arc::new(FakeWriter::default());
+        let handler = handler(profile(Environment::Dev), Arc::clone(&writer));
+        let mut message = message(None);
+        message.changes[0].expected = vec![ColumnChangeDto {
+            column: "name".to_owned(),
+            value: CellValueDto::Text("Eva".to_owned()),
+        }];
+
+        pollster::block_on(handler.handle(message, &Ctx::new())).expect("aplicar");
+
+        let requests = writer.requests.lock().expect("lock").clone();
+        let expected = requests[0].patches()[0].expected();
+        assert_eq!(expected.len(), 1);
+        assert_eq!(expected[0].column(), "name");
+        assert_eq!(expected[0].value(), &CellValue::Text("Eva".to_owned()));
     }
 
     #[test]

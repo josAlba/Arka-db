@@ -373,6 +373,7 @@ impl DataIssue {
             "data.no-changes" => "Sin cambios",
             "data.duplicate-column" => "Columna duplicada",
             "data.execution-failed" => "El motor rechazó la operación",
+            "data.conflict" => "Conflicto de edición",
             "ipc.not-tauri" => "Sin motor Tauri",
             _ => "No se pudo completar la operación",
         }
@@ -391,6 +392,9 @@ impl DataIssue {
                 Some("La tabla necesita una clave primaria para construir un WHERE seguro.")
             }
             "data.no-changes" => Some("El borrador no contiene filas modificadas."),
+            "data.conflict" => Some(
+                "Otra persona cambió o borró la fila desde que se cargó; no se ha sobrescrito nada. Recarga y revisa el valor actual.",
+            ),
             "data.execution-failed" => Some(
                 "Puede ser un conflicto de concurrencia: la fila cambió desde que se cargó. Recarga y revisa el valor actual.",
             ),
@@ -430,11 +434,16 @@ impl DraftError {
 }
 
 /// Borrador de una fila: PK original y columnas modificadas. `changes` vacío es un borrado.
+///
+/// `expected` lleva los valores originales de las columnas editadas y de la columna de versión
+/// (`version`, `updated_at`…) si existe: el motor los pone en el `WHERE` y devuelve
+/// `data.conflict` si otra persona cambió la fila (F-08.4, #67).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RowDraft {
     pub row: usize,
     pub primary_key: Vec<ColumnChangeDto>,
     pub changes: Vec<ColumnChangeDto>,
+    pub expected: Vec<ColumnChangeDto>,
 }
 
 impl RowDraft {
@@ -446,8 +455,57 @@ impl RowDraft {
         RowChangeDto {
             primary_key: self.primary_key.clone(),
             changes: self.changes.clone(),
+            expected: self.expected.clone(),
         }
     }
+}
+
+/// Columnas que suelen versionar una fila; si existen, su valor original también se protege.
+const VERSION_COLUMNS: &[&str] = &[
+    "version",
+    "row_version",
+    "rowversion",
+    "lock_version",
+    "updated_at",
+    "modified_at",
+    "last_modified",
+];
+
+/// Valores originales para la concurrencia optimista: las columnas editadas (en orden) y las de
+/// versión, sin repetir columnas ni incluir la PK, que ya va en el `WHERE`.
+fn expected_values(
+    columns: &[ColumnMetaDto],
+    values: &[CellValueDto],
+    primary_key: &[String],
+    changes: &[ColumnChangeDto],
+) -> Vec<ColumnChangeDto> {
+    let changed = changes.iter().map(|change| change.column.as_str());
+    let versions = columns
+        .iter()
+        .map(|column| column.name.as_str())
+        .filter(|name| {
+            VERSION_COLUMNS
+                .iter()
+                .any(|version| name.eq_ignore_ascii_case(version))
+        });
+    let mut expected: Vec<ColumnChangeDto> = Vec::new();
+    for name in changed.chain(versions) {
+        if primary_key.iter().any(|key| key == name)
+            || expected.iter().any(|existing| existing.column == name)
+        {
+            continue;
+        }
+        let Some(index) = columns.iter().position(|column| column.name == name) else {
+            continue;
+        };
+        if let Some(value) = values.get(index) {
+            expected.push(ColumnChangeDto {
+                column: name.to_owned(),
+                value: value.clone(),
+            });
+        }
+    }
+    expected
 }
 
 /// Borrador acumulado por índice de fila visible. Se vacía al cambiar de tabla.
@@ -497,12 +555,14 @@ impl Draft {
         if changes.is_empty() {
             self.rows.remove(&row);
         } else {
+            let expected = expected_values(columns, values, primary_key, &changes);
             self.rows.insert(
                 row,
                 RowDraft {
                     row,
                     primary_key: key,
                     changes,
+                    expected,
                 },
             );
         }
@@ -518,12 +578,14 @@ impl Draft {
         primary_key: &[String],
     ) -> Result<(), DraftError> {
         let key = self.key_changes(columns, values, primary_key)?;
+        let expected = expected_values(columns, values, primary_key, &[]);
         self.rows.insert(
             row,
             RowDraft {
                 row,
                 primary_key: key,
                 changes: Vec::new(),
+                expected,
             },
         );
         Ok(())
@@ -850,6 +912,59 @@ mod tests {
             )
             .expect("vuelta");
         assert!(draft.is_empty());
+    }
+
+    #[test]
+    fn f_08_4_issue_67_drafts_send_the_original_values_and_the_version_column() {
+        let columns = columns(&[
+            ("id", "INTEGER"),
+            ("name", "TEXT"),
+            ("email", "TEXT"),
+            ("updated_at", "TIMESTAMP"),
+        ]);
+        let mut row = values();
+        row.push(CellValueDto::Timestamp("2026-01-01 10:00:00".to_owned()));
+        let mut draft = Draft::default();
+
+        draft
+            .set_cell(
+                0,
+                &columns,
+                &row,
+                &pk(),
+                "email",
+                CellValueDto::Text("ana@example.com".to_owned()),
+            )
+            .expect("cambio");
+        let dto = &draft.changes()[0];
+        let expected: Vec<_> = dto
+            .expected
+            .iter()
+            .map(|change| (change.column.as_str(), change.value.clone()))
+            .collect();
+        assert_eq!(
+            expected,
+            vec![
+                ("email", CellValueDto::Null),
+                (
+                    "updated_at",
+                    CellValueDto::Timestamp("2026-01-01 10:00:00".to_owned())
+                ),
+            ],
+            "el original (aunque sea NULL) y la versión protegen contra lost updates"
+        );
+
+        draft.delete(0, &columns, &row, &pk()).expect("borrado");
+        let dto = &draft.changes()[0];
+        assert_eq!(dto.expected.len(), 1);
+        assert_eq!(dto.expected[0].column, "updated_at");
+    }
+
+    #[test]
+    fn f_08_4_issue_67_conflicts_are_explained() {
+        let conflict = DataIssue::new("data.conflict", "");
+        assert_eq!(conflict.title(), "Conflicto de edición");
+        assert!(conflict.explanation().contains("Recarga"));
     }
 
     #[test]

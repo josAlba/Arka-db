@@ -21,8 +21,8 @@ use arka_db_core::shared::{AppResult, Ctx, DomainError};
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Pool, Row, TxOpts, Value};
 
-use super::catalog::{connect_cancellable, mysql_error};
-use crate::data_sql::{guard_write, preview, qualified_name, DataDialect};
+use super::catalog::{connect_cancellable, connect_for_data_writes, mysql_error};
+use crate::data_sql::{ensure_row_matched, guard_write, preview, qualified_name, DataDialect};
 
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -92,7 +92,7 @@ impl DataWriter for MySqlData {
         guard_write(profile, request)?;
         let target = network_target(profile)?;
         let (pool, mut connection) =
-            connect_cancellable(target, profile.tls(), secrets, false, ctx).await?;
+            connect_for_data_writes(target, profile.tls(), secrets, ctx).await?;
         let schema = schema_for(request.schema(), request.database(), target)?;
 
         let stop = Arc::new(AtomicBool::new(false));
@@ -251,7 +251,7 @@ async fn apply_connected(
         .map_err(|error| mysql_data_error(error, ctx))?;
     let mut affected = 0u64;
 
-    for patch in request.patches() {
+    for (row, patch) in request.patches().iter().enumerate() {
         if ctx.is_cancelled() {
             let _ = transaction.rollback().await;
             return Err(cancelled());
@@ -261,7 +261,14 @@ async fn apply_connected(
             let _ = transaction.rollback().await;
             return Err(mysql_data_error(error, ctx));
         }
-        affected = affected.saturating_add(transaction.affected_rows());
+        // Con CLIENT_FOUND_ROWS, `affected_rows` cuenta filas encontradas: reescribir el mismo
+        // valor no se confunde con un conflicto.
+        let changed = transaction.affected_rows();
+        if let Err(conflict) = ensure_row_matched(changed, row) {
+            let _ = transaction.rollback().await;
+            return Err(conflict);
+        }
+        affected = affected.saturating_add(changed);
     }
 
     transaction
@@ -386,7 +393,12 @@ fn validate_patch(patch: &RowPatch, shape: &TableShape, table: &str) -> AppResul
         )
         .with_detail("table", table));
     }
-    for edit in patch.primary_key().iter().chain(patch.changes().iter()) {
+    for edit in patch
+        .primary_key()
+        .iter()
+        .chain(patch.changes().iter())
+        .chain(patch.expected().iter())
+    {
         if !shape.has_column(edit.column()) {
             return Err(unknown_column(edit.column()));
         }
@@ -405,6 +417,7 @@ fn patch_sql(schema: &str, table: &str, patch: &RowPatch) -> AppResult<(String, 
             conditions.push(format!("{} = ?", dialect.quote(edit.column())?));
             values.push(mysql_value(edit.value())?);
         }
+        push_expected(patch, &mut conditions, &mut values)?;
         return Ok((
             format!("DELETE FROM {target} WHERE {}", conditions.join(" AND ")),
             values,
@@ -421,6 +434,7 @@ fn patch_sql(schema: &str, table: &str, patch: &RowPatch) -> AppResult<(String, 
         conditions.push(format!("{} = ?", dialect.quote(edit.column())?));
         values.push(mysql_value(edit.value())?);
     }
+    push_expected(patch, &mut conditions, &mut values)?;
 
     Ok((
         format!(
@@ -430,6 +444,27 @@ fn patch_sql(schema: &str, table: &str, patch: &RowPatch) -> AppResult<(String, 
         ),
         values,
     ))
+}
+
+/// Valores originales en el `WHERE` (concurrencia optimista, #67). `<=>` es la igualdad
+/// NULL-safe; un JSON se compara por su texto normalizado, que es el que se leyó.
+fn push_expected(
+    patch: &RowPatch,
+    conditions: &mut Vec<String>,
+    values: &mut Vec<Value>,
+) -> AppResult<()> {
+    let dialect = DataDialect::MySql;
+    for edit in patch.expected() {
+        let column = dialect.quote(edit.column())?;
+        let column = if matches!(edit.value(), CellValue::Json(_)) {
+            format!("CAST({column} AS CHAR)")
+        } else {
+            column
+        };
+        conditions.push(dialect.null_safe_equals(&column, "?"));
+        values.push(mysql_value(edit.value())?);
+    }
+    Ok(())
 }
 
 fn mysql_value(value: &CellValue) -> AppResult<Value> {
@@ -651,4 +686,35 @@ fn mysql_data_error(error: mysql_async::Error, ctx: &Ctx) -> DomainError {
         "No se pudo ejecutar la operación de datos MySQL",
     )
     .with_detail("cause", mapped.message().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use arka_db_core::data::CellEdit;
+
+    #[test]
+    fn f_08_4_issue_67_original_values_use_the_null_safe_operator() {
+        let edit = |column: &str, value: CellValue| CellEdit::new(column, value).expect("celda");
+        let patch = RowPatch::new(
+            vec![edit("id", CellValue::Int(1))],
+            vec![edit("name", CellValue::Text("Ana".to_owned()))],
+        )
+        .expect("fila")
+        .with_expected(vec![
+            edit("name", CellValue::Text("Eva".to_owned())),
+            edit("meta", CellValue::Json("{\"a\": 1}".to_owned())),
+        ])
+        .expect("originales");
+
+        let (sql, values) = patch_sql("shop", "customers", &patch).expect("sql");
+
+        assert_eq!(
+            sql,
+            "UPDATE `shop`.`customers` SET `name` = ? WHERE `id` = ? AND `name` <=> ? \
+             AND CAST(`meta` AS CHAR) <=> ?"
+        );
+        assert_eq!(values.len(), 4);
+    }
 }

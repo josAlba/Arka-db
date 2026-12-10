@@ -234,9 +234,26 @@ async fn connect_within(
 ) -> AppResult<(Pool, Conn)> {
     bounded_connect(
         "mysql",
-        open_connection(target, tls, secrets, read_only),
+        open_connection(target, tls, secrets, read_only, false),
         ctx,
         limit,
+    )
+    .await
+}
+
+/// Conexión para la edición de datos: `CLIENT_FOUND_ROWS` hace que `affected_rows` cuente las
+/// filas encontradas por el `WHERE`, que es lo que necesita la concurrencia optimista (#67).
+pub(crate) async fn connect_for_data_writes(
+    target: &ServerTarget,
+    tls: TlsMode,
+    secrets: &ConnectionSecrets,
+    ctx: &Ctx,
+) -> AppResult<(Pool, Conn)> {
+    bounded_connect(
+        "mysql",
+        open_connection(target, tls, secrets, false, true),
+        ctx,
+        CONNECT_TIMEOUT,
     )
     .await
 }
@@ -246,6 +263,7 @@ async fn open_connection(
     tls: TlsMode,
     secrets: &ConnectionSecrets,
     read_only: bool,
+    found_rows: bool,
 ) -> AppResult<(Pool, Conn)> {
     let verify = tls == TlsMode::VerifyFull;
     let encrypted = SslOpts::default()
@@ -265,7 +283,8 @@ async fn open_connection(
             .user(target.username())
             .pass(secrets.password.as_deref())
             .db_name(target.database().map(str::to_owned))
-            .ssl_opts(ssl);
+            .ssl_opts(ssl)
+            .client_found_rows(found_rows);
         if read_only {
             // Se aplica a cada conexión que abra el pool: no basta con la primera.
             builder = builder.init(vec!["SET SESSION TRANSACTION READ ONLY"]);
