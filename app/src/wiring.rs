@@ -242,11 +242,14 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
         Arc::clone(&secrets_reader),
         Arc::clone(&keyvalue_reader),
     ))?;
-    bus.register_command::<RunRedisCommand, _>(RunRedisCommandHandler::new(
-        Arc::clone(&connections_reader),
-        Arc::clone(&secrets_reader),
-        redis_commands,
-    ))?;
+    bus.register_command::<RunRedisCommand, _>(
+        RunRedisCommandHandler::new(
+            Arc::clone(&connections_reader),
+            Arc::clone(&secrets_reader),
+            redis_commands,
+        )
+        .with_session_unlocks(Arc::clone(&session)),
+    )?;
     bus.register_query::<OptimizeDatabase, _>(OptimizeDatabaseHandler::new(
         Arc::clone(&connections_reader),
         Arc::clone(&secrets_reader),
