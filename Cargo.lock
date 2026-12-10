@@ -116,6 +116,7 @@ dependencies = [
  "arka-db-core",
  "async-trait",
  "futures-util",
+ "libc",
  "mysql_async",
  "native-tls",
  "pollster",

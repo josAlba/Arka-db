@@ -226,13 +226,15 @@ pub(crate) fn pg_dump_args(
         DumpScope::Database => {}
         DumpScope::Schema => {
             let schema = request.schema().unwrap_or_default();
-            args.push(format!("--schema={schema}"));
+            args.push(format!("--schema={}", pg_pattern_ident(schema)));
         }
         DumpScope::Tables => {
             for table in request.tables() {
                 let name = match request.schema() {
-                    Some(schema) => format!("{schema}.{table}"),
-                    None => table.clone(),
+                    Some(schema) => {
+                        format!("{}.{}", pg_pattern_ident(schema), pg_pattern_ident(table))
+                    }
+                    None => pg_pattern_ident(table),
                 };
                 args.push(format!("--table={name}"));
             }
@@ -240,6 +242,15 @@ pub(crate) fn pg_dump_args(
     }
     args.push(format!("--file={}", output.to_string_lossy()));
     Ok(args)
+}
+
+/// Nombre literal para los patrones de `pg_dump` (`--table`, `--schema`) (#71).
+///
+/// Sin comillas, `*`, `?` y `.` son comodines/separadores y un nombre como `clientes*`
+/// volcaría otras tablas. Entre comillas dobles todo se compara literalmente; las comillas
+/// internas se duplican.
+pub(crate) fn pg_pattern_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 pub(crate) fn pg_restore_args(
@@ -389,7 +400,7 @@ mod tests {
         assert!(args.contains(&"--host=db.local".to_owned()));
         assert!(args.contains(&"--port=5432".to_owned()));
         assert!(args.contains(&"--username=ana".to_owned()));
-        assert!(args.contains(&"--schema=public".to_owned()));
+        assert!(args.contains(&"--schema=\"public\"".to_owned()));
         assert!(args.contains(&"--file=/tmp/dump.dump".to_owned()));
         assert!(
             args.iter().all(|argument| !argument.contains("hunter2")),
@@ -404,11 +415,36 @@ mod tests {
             .expect("argumentos");
 
         assert!(args.contains(&"--format=plain".to_owned()));
-        assert!(args.contains(&"--table=public.customers".to_owned()));
-        assert!(args.contains(&"--table=public.orders".to_owned()));
+        assert!(args.contains(&"--table=\"public\".\"customers\"".to_owned()));
+        assert!(args.contains(&"--table=\"public\".\"orders\"".to_owned()));
         assert!(args
             .iter()
             .all(|argument| !argument.starts_with("--table=.*")));
+    }
+
+    #[test]
+    fn f_18_1_issue_71_pg_dump_patterns_match_names_literally() {
+        let request = DumpRequest::new(
+            ConnectionId::new("conn-1").expect("id"),
+            DumpScope::Tables,
+            Some("ventas.2024".to_owned()),
+            vec!["clientes*".to_owned(), "dice \"hola\"?".to_owned()],
+            DumpContent::Schema,
+            DumpFormat::Sql,
+            "/tmp/shop.sql",
+            false,
+        )
+        .expect("petición");
+
+        let args = pg_dump_args(&request, &target(), "shop", Path::new("/tmp/dump.sql"))
+            .expect("argumentos");
+
+        assert!(
+            args.contains(&"--table=\"ventas.2024\".\"clientes*\"".to_owned()),
+            "los comodines y el punto no se interpretan: {args:?}"
+        );
+        assert!(args.contains(&"--table=\"ventas.2024\".\"dice \"\"hola\"\"?\"".to_owned()));
+        assert_eq!(pg_pattern_ident("a\"b"), "\"a\"\"b\"");
     }
 
     #[test]
