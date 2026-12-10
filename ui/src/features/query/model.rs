@@ -9,13 +9,75 @@ use arka_db_contract::query::{
 };
 use arka_db_contract::ErrorDto;
 
+use crate::i18n::{t, tf};
+
 /// Alto fijo de una fila del grid, en píxeles. Debe coincidir con `.query-grid tbody td` en
-/// `styles/app.css`: la virtualización calcula el rango visible con este valor.
-pub const ROW_HEIGHT: f64 = 28.0;
+/// `styles/query.css`: la virtualización calcula el rango visible con este valor.
+pub const ROW_HEIGHT: f64 = 24.0;
 
 /// Filas extra que se pintan por encima y por debajo del área visible, para que un scroll
 /// rápido nunca muestre huecos antes de que llegue el siguiente frame.
 pub const OVERSCAN_ROWS: usize = 10;
+
+/// Alto del viewport del grid tras medir su contenedor (#54).
+///
+/// Cambiar la consulta de derecha a arriba o plegar la columna izquierda cambia el alto del grid
+/// sin evento `resize` de ventana. Devuelve el alto nuevo si hay que recalcular el rango, o
+/// `None` si la medida no es útil (grid oculto, alto 0, valor no finito) o no ha cambiado.
+pub fn measured_viewport(current: f64, measured: f64) -> Option<f64> {
+    if !measured.is_finite() || measured <= 0.0 {
+        return None;
+    }
+    if current.is_finite() && (measured - current).abs() < 0.5 {
+        return None;
+    }
+    Some(measured)
+}
+
+/// Ejecución activa del panel: correlaciona cada evento de streaming con su petición (#50).
+///
+/// Cada ejecución recibe un id único aunque arranquen en el mismo milisegundo; los eventos y el
+/// cierre de una petición que ya no es la activa se descartan, así una ejecución vieja nunca
+/// inyecta filas ni apaga el estado de la nueva.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ActiveRun {
+    current: Option<String>,
+    sequence: u64,
+}
+
+impl ActiveRun {
+    /// Arranca una ejecución nueva y devuelve su id; la anterior deja de ser la activa.
+    pub fn begin(&mut self, now_ms: u64) -> String {
+        self.sequence = self.sequence.wrapping_add(1);
+        let id = format!("q-{now_ms}-{}", self.sequence);
+        self.current = Some(id.clone());
+        id
+    }
+
+    /// `true` si el evento pertenece a la ejecución activa.
+    pub fn accepts(&self, request_id: &str) -> bool {
+        self.current.as_deref() == Some(request_id)
+    }
+
+    /// Cierra la ejecución solo si es la activa; devuelve si la cerró.
+    pub fn finish(&mut self, request_id: &str) -> bool {
+        if self.accepts(request_id) {
+            self.current = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Olvida la ejecución activa (limpiar resultados o pedir otra confirmación).
+    pub fn clear(&mut self) {
+        self.current = None;
+    }
+
+    pub fn current(&self) -> Option<&str> {
+        self.current.as_deref()
+    }
+}
 
 /// Rango de filas `[start, end)` que hay que montar para un scroll dado (F-07.1/F-07.4).
 ///
@@ -345,24 +407,24 @@ pub fn statement_state_symbol(state: QueryStatementStateDto) -> &'static str {
 /// Nombre del estado de la sentencia; se muestra junto al icono, nunca solo con color.
 pub fn statement_state_label(state: QueryStatementStateDto) -> &'static str {
     match state {
-        QueryStatementStateDto::Pending => "pendiente",
-        QueryStatementStateDto::Running => "ejecutando",
-        QueryStatementStateDto::Ok => "correcta",
-        QueryStatementStateDto::Error => "error",
-        QueryStatementStateDto::Skipped => "omitida",
-        QueryStatementStateDto::Cancelled => "cancelada",
+        QueryStatementStateDto::Pending => t("query.statement_state.pending"),
+        QueryStatementStateDto::Running => t("query.statement_state.running"),
+        QueryStatementStateDto::Ok => t("query.statement_state.ok"),
+        QueryStatementStateDto::Error => t("query.statement_state.error"),
+        QueryStatementStateDto::Skipped => t("query.statement_state.skipped"),
+        QueryStatementStateDto::Cancelled => t("query.statement_state.cancelled"),
     }
 }
 
 /// Nombre legible de la clase de sentencia para el panel de confirmación.
 pub fn statement_kind_label(kind: StatementKindDto) -> &'static str {
     match kind {
-        StatementKindDto::Select => "consulta",
-        StatementKindDto::Insert => "inserción",
-        StatementKindDto::Update => "actualización",
-        StatementKindDto::Delete => "borrado",
-        StatementKindDto::Ddl => "DDL",
-        StatementKindDto::Other => "otra",
+        StatementKindDto::Select => t("query.statement_kind.select"),
+        StatementKindDto::Insert => t("query.statement_kind.insert"),
+        StatementKindDto::Update => t("query.statement_kind.update"),
+        StatementKindDto::Delete => t("query.statement_kind.delete"),
+        StatementKindDto::Ddl => t("query.statement_kind.ddl"),
+        StatementKindDto::Other => t("query.statement_kind.other"),
     }
 }
 
@@ -439,14 +501,16 @@ pub fn statement_status(statements: &[QueryStatementDto]) -> Option<String> {
             .error
             .as_ref()
             .map(|error| error.message.clone())
-            .unwrap_or_else(|| "la sentencia falló".to_owned());
-        return Some(format!(
-            "Sentencia {} de {}: {} · bytes {}–{}",
-            failed.index.saturating_add(1),
-            total,
-            detail,
-            failed.start,
-            failed.end,
+            .unwrap_or_else(|| t("query.statement.failed_detail").to_owned());
+        return Some(tf(
+            "query.statement.failed",
+            &[
+                ("number", &failed.index.saturating_add(1).to_string()),
+                ("total", &total.to_string()),
+                ("detail", &detail),
+                ("start", &failed.start.to_string()),
+                ("end", &failed.end.to_string()),
+            ],
         ));
     }
 
@@ -454,10 +518,12 @@ pub fn statement_status(statements: &[QueryStatementDto]) -> Option<String> {
         .iter()
         .find(|statement| statement.state == QueryStatementStateDto::Running)
     {
-        return Some(format!(
-            "Sentencia {} de {}",
-            running.index.saturating_add(1),
-            total,
+        return Some(tf(
+            "query.statement.running",
+            &[
+                ("number", &running.index.saturating_add(1).to_string()),
+                ("total", &total.to_string()),
+            ],
         ));
     }
 
@@ -465,14 +531,19 @@ pub fn statement_status(statements: &[QueryStatementDto]) -> Option<String> {
         .iter()
         .find(|statement| statement.state == QueryStatementStateDto::Cancelled)
     {
-        return Some(format!(
-            "Sentencia {} de {} cancelada",
-            cancelled.index.saturating_add(1),
-            total,
+        return Some(tf(
+            "query.statement.cancelled",
+            &[
+                ("number", &cancelled.index.saturating_add(1).to_string()),
+                ("total", &total.to_string()),
+            ],
         ));
     }
 
-    Some(format!("{total} sentencias"))
+    Some(tf(
+        "query.statement.total",
+        &[("total", &total.to_string())],
+    ))
 }
 
 /// Construye la confirmación firmada que viaja en `ExecuteQuery` (F-07.8).
@@ -486,14 +557,14 @@ pub fn confirmation_for(
     typed: &str,
 ) -> Result<QueryConfirmationDto, &'static str> {
     if !preview.requires_confirmation {
-        return Err("La consulta no requiere confirmación");
+        return Err(t("query.confirm.not_required"));
     }
 
     let token = preview
         .token
         .clone()
         .filter(|token| !token.is_empty())
-        .ok_or("El token de confirmación caducó; analiza el SQL otra vez")?;
+        .ok_or(t("query.confirm.token_expired"))?;
 
     let typed = if preview.requires_typed_confirmation {
         unlock_confirmation(connection_name, typed)?;
@@ -505,15 +576,21 @@ pub fn confirmation_for(
     Ok(QueryConfirmationDto { token, typed })
 }
 
-/// SQL que se ejecuta y ámbito que se anuncia en la barra de estado.
+/// SQL que se ejecuta y ámbito que se anuncia en la barra de estado (clave i18n:
+/// [`SCOPE_SELECTION`] o [`SCOPE_SCRIPT`]).
 ///
 /// `all` gana siempre; sin él, una selección con contenido real sustituye a la consulta
 /// completa. Una selección de solo espacios se ignora.
+/// Ámbito «selección» (clave i18n).
+pub const SCOPE_SELECTION: &str = "query.scope.selection";
+/// Ámbito «script entero» (clave i18n).
+pub const SCOPE_SCRIPT: &str = "query.scope.script";
+
 pub fn execution_sql<'a>(sql: &'a str, selection: &'a str, all: bool) -> (&'a str, &'static str) {
     if !all && !selection.trim().is_empty() {
-        (selection, "Selección")
+        (selection, SCOPE_SELECTION)
     } else {
-        (sql, "Consulta completa")
+        (sql, SCOPE_SCRIPT)
     }
 }
 
@@ -523,10 +600,10 @@ pub fn execution_sql<'a>(sql: &'a str, selection: &'a str, all: bool) -> (&'a st
 pub fn unlock_confirmation(connection_name: &str, input: &str) -> Result<(), &'static str> {
     let input = input.trim();
     if input.is_empty() {
-        return Err("Escribe el nombre exacto de la conexión");
+        return Err(t("query.confirm.type_name"));
     }
     if input != connection_name {
-        return Err("El nombre no coincide exactamente con el de la conexión");
+        return Err(t("query.confirm.name_mismatch"));
     }
     Ok(())
 }
@@ -628,15 +705,15 @@ mod tests {
         let sql = "select 1; select 2";
         let (text, scope) = execution_sql(sql, "select 2", false);
         assert_eq!(text, "select 2");
-        assert_eq!(scope, "Selección");
+        assert_eq!(scope, SCOPE_SELECTION);
 
         let (text, scope) = execution_sql(sql, "  \n\t ", false);
         assert_eq!(text, sql);
-        assert_eq!(scope, "Consulta completa");
+        assert_eq!(scope, SCOPE_SCRIPT);
 
         let (text, scope) = execution_sql(sql, "select 2", true);
         assert_eq!(text, sql);
-        assert_eq!(scope, "Consulta completa");
+        assert_eq!(scope, SCOPE_SCRIPT);
     }
 
     #[test]
@@ -954,5 +1031,77 @@ mod tests {
         assert!(!buffer.scheduled());
         assert!(buffer.push(vec![row(5)]));
         assert_eq!(buffer.drain(), vec![row(5)]);
+    }
+
+    /// #50: dos ejecuciones solapadas no mezclan filas ni estados.
+    #[test]
+    fn f_07_2_overlapping_runs_never_mix_rows_or_states() {
+        let mut run = ActiveRun::default();
+        let first = run.begin(1_000);
+        // La segunda arranca en el mismo milisegundo mientras llegan eventos de la primera.
+        let second = run.begin(1_000);
+        assert_ne!(first, second);
+
+        let mut rows = Vec::new();
+        for (request, row) in [(&first, 1), (&second, 2), (&first, 3), (&second, 4)] {
+            if run.accepts(request) {
+                rows.push(row);
+            }
+        }
+        assert_eq!(rows, [2, 4], "solo entran las filas de la ejecución activa");
+
+        // El resumen tardío de la primera no apaga la segunda.
+        assert!(!run.finish(&first));
+        assert_eq!(run.current(), Some(second.as_str()));
+
+        assert!(run.finish(&second));
+        assert_eq!(run.current(), None);
+        assert!(!run.accepts(&second), "tras cerrar, nada más entra");
+    }
+
+    #[test]
+    fn f_07_2_clearing_the_active_run_drops_late_events() {
+        let mut run = ActiveRun::default();
+        let id = run.begin(5);
+        run.clear();
+        assert!(!run.accepts(&id));
+        assert!(!run.finish(&id));
+    }
+
+    /// #54: cambiar placement o la columna recalcula el rango sin huecos ni filas de más.
+    #[test]
+    fn f_07_1_layout_change_recomputes_the_visible_range() {
+        let total = 10_000;
+        let scroll = ROW_HEIGHT * 100.0;
+
+        // Panel a la derecha, alto: 20 filas visibles.
+        let mut viewport = ROW_HEIGHT * 20.0;
+        assert_eq!(
+            visible_range(total, scroll, viewport, ROW_HEIGHT, 0),
+            (100, 120)
+        );
+
+        // Arriba, más bajo: el rango encoge sin esperar a un `resize` de ventana.
+        viewport = measured_viewport(viewport, ROW_HEIGHT * 10.0).expect("el alto cambió");
+        assert_eq!(
+            visible_range(total, scroll, viewport, ROW_HEIGHT, 0),
+            (100, 110)
+        );
+
+        // Plegar la columna lo hace crecer: ninguna fila visible queda sin montar.
+        viewport = measured_viewport(viewport, ROW_HEIGHT * 30.0).expect("el alto cambió");
+        assert_eq!(
+            visible_range(total, scroll, viewport, ROW_HEIGHT, 0),
+            (100, 130)
+        );
+    }
+
+    #[test]
+    fn f_07_1_useless_measurements_keep_the_viewport() {
+        assert_eq!(measured_viewport(400.0, 400.0), None);
+        assert_eq!(measured_viewport(400.0, 400.2), None);
+        assert_eq!(measured_viewport(400.0, 0.0), None, "grid oculto");
+        assert_eq!(measured_viewport(400.0, f64::NAN), None);
+        assert_eq!(measured_viewport(f64::NAN, 300.0), Some(300.0));
     }
 }

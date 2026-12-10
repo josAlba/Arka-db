@@ -18,6 +18,7 @@ use crate::connections::application::{
 use crate::connections::domain::{
     ConnectionGroup, ConnectionId, ConnectionName, ConnectionProfile, SecretKind, SshAuth,
 };
+use crate::history::application::ConnectionHistoryPurger;
 use crate::shared::{AppResult, Ctx, DomainError, Handler, IdGenerator};
 
 fn not_found(id: &ConnectionId) -> DomainError {
@@ -262,11 +263,14 @@ fn restore_secrets(
 /// Borra los secretos, el perfil y el desbloqueo de sesión.
 ///
 /// Los secretos se borran antes que el perfil: si el llavero falla, el perfil sigue
-/// existiendo y nunca queda una fila viva con secretos huérfanos (F-01.3).
+/// existiendo y nunca queda una fila viva con secretos huérfanos (F-01.3). Antes de borrar se
+/// leen los secretos presentes; si un borrado falla a medias o falla el borrado del perfil, los
+/// ya borrados se restauran para que la conexión siga pudiendo abrirse (#58).
 pub struct DeleteConnectionHandler {
     repository: Arc<dyn ConnectionRepository>,
     secrets: Arc<dyn SecretStore>,
     session: Arc<dyn crate::connections::application::SessionUnlocks>,
+    history: Option<Arc<dyn ConnectionHistoryPurger>>,
 }
 
 impl DeleteConnectionHandler {
@@ -279,7 +283,14 @@ impl DeleteConnectionHandler {
             repository,
             secrets,
             session,
+            history: None,
         }
+    }
+
+    /// Al borrar el perfil se eliminan también su historial y su auditoría (#68).
+    pub fn with_history_purge(mut self, history: Arc<dyn ConnectionHistoryPurger>) -> Self {
+        self.history = Some(history);
+        self
     }
 }
 
@@ -288,19 +299,51 @@ impl Handler<DeleteConnection> for DeleteConnectionHandler {
     async fn handle(&self, message: DeleteConnection, _ctx: &Ctx) -> AppResult<()> {
         let id = ConnectionId::new(message.connection)?;
 
-        let mut first_error: Option<DomainError> = None;
+        // Copia en memoria solo durante el borrado; nunca sale del handler.
+        let mut saved: Vec<(SecretKind, String)> = Vec::new();
         for kind in SecretKind::ALL {
-            if let Err(error) = self.secrets.delete(&id, kind) {
-                first_error.get_or_insert(error);
+            if let Some(value) = self.secrets.get(&id, kind)? {
+                saved.push((kind, value));
             }
         }
-        if let Some(error) = first_error {
-            // El perfil queda intacto: no se deja una fila viva apuntando a secretos huérfanos.
-            return Err(error);
+
+        let mut deleted: Vec<SecretKind> = Vec::new();
+        for kind in SecretKind::ALL {
+            if let Err(error) = self.secrets.delete(&id, kind) {
+                // El perfil queda intacto y con los secretos que tenía.
+                self.restore_secrets(&id, &saved, &deleted);
+                return Err(error);
+            }
+            deleted.push(kind);
         }
 
-        self.repository.delete(&id)?;
+        if let Err(error) = self.repository.delete(&id) {
+            self.restore_secrets(&id, &saved, &deleted);
+            return Err(error);
+        }
+        if let Some(history) = &self.history {
+            // Best-effort: el perfil ya no existe y un almacén local caído no debe
+            // impedir terminar el borrado; las filas huérfanas no son visibles sin perfil.
+            let _ = history.purge_connection(id.as_str());
+        }
         self.session.clear(&id)
+    }
+}
+
+impl DeleteConnectionHandler {
+    /// Vuelve a guardar los secretos leídos antes del borrado. Es el mejor esfuerzo posible: si
+    /// el llavero también falla al restaurar, se devuelve el error original del borrado.
+    fn restore_secrets(
+        &self,
+        id: &ConnectionId,
+        saved: &[(SecretKind, String)],
+        deleted: &[SecretKind],
+    ) {
+        for (kind, value) in saved {
+            if deleted.contains(kind) {
+                let _ = self.secrets.set(id, *kind, value);
+            }
+        }
     }
 }
 
@@ -855,6 +898,104 @@ mod tests {
         );
     }
 
+    /// Conexión con contraseña y frase de la clave SSH en el llavero.
+    fn seeded_with_secrets(
+        repository: &FakeRepository,
+        secrets: &FakeSecrets,
+    ) -> ConnectionProfile {
+        let existing = postgres(Environment::Dev);
+        repository.save(&existing).expect("semilla");
+        secrets
+            .set(existing.id(), SecretKind::Password, "hunter2")
+            .expect("secreto");
+        secrets
+            .set(existing.id(), SecretKind::SshPassphrase, "frase")
+            .expect("secreto");
+        existing
+    }
+
+    fn assert_secrets_intact(secrets: &FakeSecrets, existing: &ConnectionProfile) {
+        assert_eq!(
+            secrets
+                .get(existing.id(), SecretKind::Password)
+                .expect("get")
+                .as_deref(),
+            Some("hunter2"),
+            "la contraseña ya borrada se restaura"
+        );
+        assert_eq!(
+            secrets
+                .get(existing.id(), SecretKind::SshPassphrase)
+                .expect("get")
+                .as_deref(),
+            Some("frase")
+        );
+        assert_eq!(
+            secrets
+                .get(existing.id(), SecretKind::SshPassword)
+                .expect("get"),
+            None,
+            "no se inventan secretos que no existían"
+        );
+    }
+
+    /// #58 · Si falla el segundo borrado del llavero, los secretos ya borrados se restauran.
+    #[test]
+    fn f_01_3_a_partial_keyring_failure_restores_the_deleted_secrets() {
+        let repository = Arc::new(FakeRepository::default());
+        let secrets = Arc::new(FakeSecrets {
+            reject_delete_of: Some(SecretKind::SshPassword),
+            ..Default::default()
+        });
+        let session = Arc::new(FakeSessionUnlocks::default());
+        let existing = seeded_with_secrets(&repository, &secrets);
+
+        let handler =
+            DeleteConnectionHandler::new(repository.clone(), secrets.clone(), session.clone());
+        let error = pollster::block_on(handler.handle(
+            DeleteConnection {
+                connection: "conn-1".to_owned(),
+            },
+            &Ctx::new(),
+        ))
+        .expect_err("el llavero falla a medias");
+
+        assert_eq!(error.code(), "connections.secret-store-error");
+        assert!(repository.find(existing.id()).expect("find").is_some());
+        assert_secrets_intact(&secrets, &existing);
+    }
+
+    /// #58 · Si falla el borrado del perfil, todos sus secretos vuelven al llavero.
+    #[test]
+    fn f_01_3_a_repository_failure_restores_every_secret() {
+        let repository = Arc::new(FakeRepository {
+            reject_delete: true,
+            ..Default::default()
+        });
+        let secrets = Arc::new(FakeSecrets::default());
+        let session = Arc::new(FakeSessionUnlocks::default());
+        let existing = seeded_with_secrets(&repository, &secrets);
+        session.unlock(existing.id()).expect("unlock");
+
+        let handler =
+            DeleteConnectionHandler::new(repository.clone(), secrets.clone(), session.clone());
+        let error = pollster::block_on(handler.handle(
+            DeleteConnection {
+                connection: "conn-1".to_owned(),
+            },
+            &Ctx::new(),
+        ))
+        .expect_err("el almacén falla");
+
+        assert_eq!(error.code(), "connections.storage-error");
+        assert!(repository.find(existing.id()).expect("find").is_some());
+        assert_secrets_intact(&secrets, &existing);
+        assert!(
+            session.is_unlocked(existing.id()),
+            "la conexión sigue viva y conserva su sesión"
+        );
+    }
+
     #[test]
     fn f_01_3_delete_removes_profile_and_secrets() {
         let repository = Arc::new(FakeRepository::default());
@@ -885,6 +1026,44 @@ mod tests {
             None
         );
         assert!(!session.is_unlocked(existing.id()));
+    }
+
+    #[derive(Default)]
+    struct RecordingPurger(std::sync::Mutex<Vec<String>>);
+
+    impl crate::history::application::ConnectionHistoryPurger for RecordingPurger {
+        fn purge_connection(&self, connection: &str) -> AppResult<()> {
+            self.0.lock().expect("lock").push(connection.to_owned());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn f_11_3_issue_68_deleting_a_connection_purges_its_history_and_audit() {
+        let repository = Arc::new(FakeRepository::default());
+        let existing = postgres(Environment::Dev);
+        repository.save(&existing).expect("semilla");
+        let purger = Arc::new(RecordingPurger::default());
+
+        let handler = DeleteConnectionHandler::new(
+            repository.clone(),
+            Arc::new(FakeSecrets::default()),
+            Arc::new(FakeSessionUnlocks::default()),
+        )
+        .with_history_purge(purger.clone());
+        pollster::block_on(handler.handle(
+            DeleteConnection {
+                connection: "conn-1".to_owned(),
+            },
+            &Ctx::new(),
+        ))
+        .expect("delete");
+
+        assert!(repository.find(existing.id()).expect("find").is_none());
+        assert_eq!(
+            purger.0.lock().expect("lock").clone(),
+            vec!["conn-1".to_owned()]
+        );
     }
 
     #[test]

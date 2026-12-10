@@ -2,6 +2,7 @@
 
 //! Estado del wizard de conexión (F-01.1): qué pide cada motor y qué falta en cada paso.
 
+use crate::i18n::t;
 use arka_db_contract::connection::{
     ConnectionDetailDto, ConnectionDraft, EngineKindDto, EnvironmentDto, Secret, SshAuthDto,
     SshTunnelDto, TlsModeDto,
@@ -20,10 +21,10 @@ impl Step {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Engine => "Motor",
-            Self::Server => "Conexión",
-            Self::Look => "Aspecto",
-            Self::Summary => "Probar y guardar",
+            Self::Engine => t("wizard.step.engine"),
+            Self::Server => t("topbar.hit.connection"),
+            Self::Look => t("wizard.step.look"),
+            Self::Summary => t("wizard.step.summary"),
         }
     }
 
@@ -228,32 +229,30 @@ impl Form {
     pub fn problem(&self, step: Step) -> Option<&'static str> {
         match step {
             Step::Engine | Step::Summary => None,
-            Step::Server if self.is_file() => {
-                blank(&self.path).then_some("Indica la ruta del archivo")
-            }
+            Step::Server if self.is_file() => blank(&self.path).then_some(t("wizard.error.path")),
             Step::Server => {
                 if blank(&self.host) {
-                    Some("Indica el servidor")
+                    Some(t("wizard.error.host"))
                 } else if port_of(&self.port).is_none() {
-                    Some("El puerto es un número entre 1 y 65535")
+                    Some(t("wizard.error.port"))
                 } else if !self.ssh {
                     None
                 } else if blank(&self.ssh_host) || blank(&self.ssh_user) {
-                    Some("El túnel necesita servidor y usuario SSH")
+                    Some(t("wizard.error.ssh"))
                 } else if port_of(&self.ssh_port).is_none() {
-                    Some("El puerto SSH no es válido")
+                    Some(t("wizard.error.ssh_port"))
                 } else if self.ssh_method == SshMethod::Key && blank(&self.ssh_key) {
-                    Some("Indica la ruta de la clave privada")
+                    Some(t("wizard.error.ssh_key"))
                 } else if self.ssh_method == SshMethod::Password
                     && self.ssh_secret.0.is_empty()
                     && !self.has_ssh_secret
                 {
-                    Some("Indica la contraseña SSH")
+                    Some(t("wizard.error.ssh_password"))
                 } else {
                     None
                 }
             }
-            Step::Look => blank(&self.name).then_some("Ponle un nombre a la conexión"),
+            Step::Look => blank(&self.name).then_some(t("wizard.error.name")),
         }
     }
 

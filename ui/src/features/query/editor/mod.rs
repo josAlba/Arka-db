@@ -7,6 +7,7 @@ pub mod dialect;
 // El componente vive en `editor.rs` por la API pública del módulo; el nombre coincide a propósito.
 #[allow(clippy::module_inception)]
 mod editor;
+pub mod gutter;
 pub mod highlight;
 
 pub use complete::{Suggestion, SuggestionKind};

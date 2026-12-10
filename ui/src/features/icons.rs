@@ -27,36 +27,40 @@ pub fn identity(kind: EngineKindDto, color: Option<&str>) -> String {
     }
 }
 
-/// Iconos que se pueden elegir para una conexión: `(clave, nombre, trazo)`.
+/// Iconos que se pueden elegir para una conexión: `(clave, clave i18n del nombre, trazo)`.
 pub const CUSTOM: [(&str, &str, &str); 8] = [
     (
         "server",
-        "Servidor",
+        "icon.server",
         "M4 4h16v6H4zM4 14h16v6H4zM7 7h.01M7 17h.01",
     ),
     (
         "shop",
-        "Tienda",
+        "icon.shop",
         "M4 9l1-5h14l1 5M4 9h16M5 9v11h14V9M10 20v-6h4v6",
     ),
     (
         "globe",
-        "Web",
+        "icon.web",
         "M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18",
     ),
-    ("flask", "Pruebas", "M9 3h6M10 3v6l-5 10h14L14 9V3M7.5 15h9"),
+    (
+        "flask",
+        "icon.flask",
+        "M9 3h6M10 3v6l-5 10h14L14 9V3M7.5 15h9",
+    ),
     (
         "star",
-        "Favorita",
+        "icon.star",
         "M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z",
     ),
     (
         "building",
-        "Empresa",
+        "icon.company",
         "M5 21V4h10v17M15 9h4v12M3 21h18M8 8h4M8 12h4M8 16h4",
     ),
-    ("lock", "Segura", "M6 11h12v9H6zM9 11V8a3 3 0 016 0v3"),
-    ("chart", "Métricas", "M4 4v16h16M7 15l4-5 3 3 5-7"),
+    ("lock", "icon.lock", "M6 11h12v9H6zM9 11V8a3 3 0 016 0v3"),
+    ("chart", "icon.chart", "M4 4v16h16M7 15l4-5 3 3 5-7"),
 ];
 
 /// Icono de una conexión: el elegido o el monograma de su motor.

@@ -6,6 +6,7 @@
 //! evidencia. La UI no ejecuta el SQL propuesto ni inventa métricas; «Abrir en el editor» deja
 //! la sentencia en `Workspace.editor_sql` y «Crear migración» espera a F-09.
 
+use crate::features::map::glyphs;
 use arka_db_contract::advisor::{OptimizationFindingDto, OptimizationReportDto, SeverityDto};
 use arka_db_contract::health::MetricGapDto;
 use leptos::html::Div;
@@ -19,7 +20,7 @@ use super::model::{
 };
 use crate::features::health::model::{gap_reason_label, Window};
 use crate::features::map::Workspace;
-use crate::i18n::t;
+use crate::i18n::{t, tf};
 use crate::ipc;
 
 /// Estado reactivo del informe.
@@ -49,9 +50,7 @@ impl AdvisorState {
     /// Pide `advisor.optimize` para la base abierta.
     fn load(self, workspace: Workspace) {
         if !ipc::is_tauri() {
-            self.error.set(Some(
-                "El asesor solo está disponible dentro de la app Tauri.".to_owned(),
-            ));
+            self.error.set(Some(t("advisor.tauri_only").to_owned()));
             self.loading.set(false);
             return;
         }
@@ -126,20 +125,20 @@ fn gap_row(gap: &MetricGapDto) -> impl IntoView {
 }
 
 fn severity_count(severity: SeverityDto, count: usize) -> impl IntoView {
-    let noun = match severity {
-        SeverityDto::Critical if count == 1 => "crítica",
-        SeverityDto::Critical => "críticas",
-        SeverityDto::Warning if count == 1 => "aviso",
-        SeverityDto::Warning => "avisos",
-        SeverityDto::Info if count == 1 => "informativa",
-        SeverityDto::Info => "informativas",
+    let key = match severity {
+        SeverityDto::Critical if count == 1 => "advisor.count.critical_one",
+        SeverityDto::Critical => "advisor.count.critical_many",
+        SeverityDto::Warning if count == 1 => "advisor.count.warning_one",
+        SeverityDto::Warning => "advisor.count.warning_many",
+        SeverityDto::Info if count == 1 => "advisor.count.info_one",
+        SeverityDto::Info => "advisor.count.info_many",
     };
     view! {
         <span class=format!("advisor-severity {}", severity_class(severity))>
             <span class="advisor-severity__symbol" aria-hidden="true">
-                {severity_symbol(severity)}
+                {glyphs::symbol(severity_symbol(severity), 12)}
             </span>
-            {format!("{count} {noun}")}
+            {move || tf(key, &[("count", &count.to_string())])}
         </span>
     }
 }
@@ -199,9 +198,9 @@ fn finding_card(
     let copy_label_id = finding.id.clone();
     let copy_label = move || {
         if copied.get().as_deref() == Some(copy_label_id.as_str()) {
-            "Copiado"
+            t("advisor.copied")
         } else {
-            "Copiar SQL"
+            t("data.copy_sql")
         }
     };
 
@@ -209,8 +208,8 @@ fn finding_card(
         view! {
             <div class="advisor-sql">
                 <div class="advisor-sql__bar">
-                    <span>"SQL propuesto"</span>
-                    <span class="advisor-sql__note">"Revisar antes de aplicar · nunca se ejecuta solo"</span>
+                    <span>{move || t("advisor.sql")}</span>
+                    <span class="advisor-sql__note">{move || t("advisor.sql_hint")}</span>
                 </div>
                 <pre class="advisor-sql__code"><code>{sql}</code></pre>
             </div>
@@ -225,19 +224,19 @@ fn finding_card(
         >
             <header class="advisor-finding__header">
                 <span class=format!("advisor-severity {tone}")>
-                    <span class="advisor-severity__symbol" aria-hidden="true">{symbol}</span>
+                    <span class="advisor-severity__symbol" aria-hidden="true">{glyphs::symbol(symbol, 12)}</span>
                     {severity}
                 </span>
                 <h3 class="advisor-finding__title" id=header_id>{kind}</h3>
-                <span class="advisor-confidence" title="Confianza del hallazgo">
-                    {format!("Confianza: {confidence}")}
+                <span class="advisor-confidence" title=move || t("advisor.confidence_title")>
+                    {tf("advisor.confidence", &[("confidence", confidence)])}
                 </span>
                 <span class="advisor-source">{source}</span>
             </header>
 
             {scope.map(|scope| view! {
                 <p class="advisor-finding__scope arka-mono">
-                    <span class="arka-sr-only">"Tabla y columnas: "</span>
+                    <span class="arka-sr-only">{move || t("advisor.scope")}</span>
                     {scope}
                 </p>
             })}
@@ -245,7 +244,7 @@ fn finding_card(
             <p class="advisor-finding__explanation">{explanation}</p>
 
             <div class="advisor-evidence">
-                <p class="advisor-evidence__title">"Evidencia"</p>
+                <p class="advisor-evidence__title">{move || t("advisor.evidence")}</p>
                 <ul>
                     {evidence.into_iter().map(|item| view! { <li>{item}</li> }).collect_view()}
                 </ul>
@@ -259,22 +258,22 @@ fn finding_card(
                     class="button button--ghost"
                     disabled=!can_sql
                     title=if can_sql {
-                        "Abrir el SQL propuesto en el editor sin ejecutarlo"
+                        t("advisor.open_title")
                     } else {
-                        "Este hallazgo no propone SQL"
+                        t("advisor.no_sql")
                     }
                     on:click=open_editor
                 >
-                    "Abrir en el editor"
+                    {move || t("ddl.open_editor")}
                 </button>
                 <button
                     type="button"
                     class="button button--ghost"
                     disabled=!can_sql
                     title=if can_sql {
-                        "Copiar el SQL propuesto al portapapeles"
+                        t("advisor.copy_title")
                     } else {
-                        "Este hallazgo no propone SQL"
+                        t("advisor.no_sql")
                     }
                     on:click=copy_click
                 >
@@ -282,15 +281,15 @@ fn finding_card(
                 </button>
                 <span
                     class="advisor-disabled-action"
-                    title="Disponible con DDL/migraciones (F-09)"
+                    title=move || t("advisor.migration_soon")
                 >
                     <button
                         type="button"
                         class="button button--ghost"
                         disabled=true
-                        aria-label="Crear migración (disponible con DDL y migraciones, F-09)"
+                        aria-label=move || t("advisor.migration_aria")
                     >
-                        "Crear migración"
+                        {move || t("advisor.migration")}
                     </button>
                 </span>
             </div>
@@ -318,6 +317,9 @@ pub fn OptimizeDialog() -> impl IntoView {
     });
     let escape = window_event_listener(leptos::ev::keydown, move |event| {
         if event.key() == "Escape" {
+            // El diálogo es dueño de `Esc`: el ERD no debe abandonar la base (#65).
+            event.prevent_default();
+            event.stop_immediate_propagation();
             close();
         }
     });
@@ -336,7 +338,7 @@ pub fn OptimizeDialog() -> impl IntoView {
 
     let target_label = move || {
         let Some(db) = workspace.open.get() else {
-            return "Base".to_owned();
+            return t("advisor.base").to_owned();
         };
         let connection = workspace
             .targets
@@ -352,7 +354,7 @@ pub fn OptimizeDialog() -> impl IntoView {
     let header_meta = move || {
         let Some(report) = state.report.get() else {
             return view! {
-                <p class="advisor-subtitle">"Leyendo métricas, esquema y consultas…"</p>
+                <p class="advisor-subtitle">{move || t("advisor.loading_detail")}</p>
             }
             .into_any();
         };
@@ -360,11 +362,11 @@ pub fn OptimizeDialog() -> impl IntoView {
         view! {
             <p class="advisor-subtitle">
                 <span class="advisor-subtitle__item">
-                    {format!("Ventana {}", state.window.get().label())}
+                    {tf("advisor.window", &[("window", state.window.get().label())])}
                 </span>
                 <span class="advisor-subtitle__item">{report.summary}</span>
                 <span class="advisor-subtitle__item">
-                    {format!("{source_count} fuentes")}
+                    {tf("advisor.sources_count", &[("count", &source_count.to_string())])}
                 </span>
             </p>
         }
@@ -438,7 +440,7 @@ pub fn OptimizeDialog() -> impl IntoView {
 
         let sources_view = if sources.is_empty() {
             view! {
-                <span class="advisor-chip advisor-chip--gap">"Sin fuentes"</span>
+                <span class="advisor-chip advisor-chip--gap">{move || t("advisor.no_sources")}</span>
             }
             .into_any()
         } else {
@@ -452,7 +454,7 @@ pub fn OptimizeDialog() -> impl IntoView {
 
         let gaps_view = if other_gaps.is_empty() {
             view! {
-                <p class="advisor-sources__ok">"Todas las fuentes disponibles respondieron."</p>
+                <p class="advisor-sources__ok">{move || t("advisor.all_sources")}</p>
             }
             .into_any()
         } else {
@@ -467,10 +469,10 @@ pub fn OptimizeDialog() -> impl IntoView {
         let ai_view = ai_warning.map(|gap| {
             view! {
                 <div class="advisor-notice advisor-notice--warn" role="status">
-                    <strong>"Análisis con IA no disponible"</strong>
+                    <strong>{move || t("advisor.ai_unavailable")}</strong>
                     <span>{gap.message}</span>
                     <span class="advisor-notice__hint">
-                        "El informe de reglas locales sigue siendo válido; no se realizó ninguna llamada de red."
+                        {move || t("advisor.ai_unavailable_hint")}
                     </span>
                 </div>
             }
@@ -478,9 +480,9 @@ pub fn OptimizeDialog() -> impl IntoView {
 
         let summary_view = (status != ContentState::Unavailable).then(|| {
             view! {
-                <section class="advisor-summary" aria-label="Resumen del informe">
+                <section class="advisor-summary" aria-label=move || t("advisor.summary")>
                     <article class="advisor-summary__card">
-                        <h3 class="advisor-summary__title">"Hallazgos"</h3>
+                        <h3 class="advisor-summary__title">{move || t("advisor.findings")}</h3>
                         <p class="advisor-summary__value arka-mono">{summary.total}</p>
                         <div class="advisor-summary__breakdown">
                             {severity_count(SeverityDto::Critical, summary.critical)}
@@ -489,19 +491,19 @@ pub fn OptimizeDialog() -> impl IntoView {
                         </div>
                     </article>
                     {summary_card(
-                        "Tablas con seq scans",
+                        t("advisor.seq_scans"),
                         summary.seq_scan_tables,
-                        "En hallazgos de índice ausente",
+                        t("advisor.seq_scans_hint"),
                     )}
                     {summary_card(
-                        "Índices sin uso",
+                        t("advisor.unused_indexes"),
                         summary.unused_indexes,
-                        "Con idx_scan=0 en la ventana",
+                        t("advisor.unused_indexes_hint"),
                     )}
                     {summary_card(
-                        "Consultas repetidas",
+                        t("advisor.repeated"),
                         summary.repeated_queries,
-                        "Según las reglas de consultas",
+                        t("advisor.repeated_hint"),
                     )}
                 </section>
             }
@@ -510,18 +512,18 @@ pub fn OptimizeDialog() -> impl IntoView {
         let notice_view = match status {
             ContentState::Unavailable => view! {
                 <div class="advisor-unavailable" role="status">
-                    <strong>"Ninguna fuente de datos respondió"</strong>
+                    <strong>{move || t("advisor.no_data_title")}</strong>
                     <span>
-                        "No hay métricas ni esquema suficientes para evaluar reglas. Revisa los huecos y vuelve a intentarlo."
+                        {move || t("advisor.no_data")}
                     </span>
                 </div>
             }
             .into_any(),
             ContentState::Empty => view! {
                 <div class="advisor-empty" role="status">
-                    <strong>"Sin datos suficientes"</strong>
+                    <strong>{move || t("advisor.not_enough")}</strong>
                     <span>
-                        "El informe no contiene hallazgos con evidencia en esta ventana."
+                        {move || t("advisor.no_findings")}
                     </span>
                 </div>
             }
@@ -531,7 +533,7 @@ pub fn OptimizeDialog() -> impl IntoView {
 
         let findings_view = if status == ContentState::Ready {
             view! {
-                <ul class="advisor-findings" aria-label="Hallazgos del asesor">
+                <ul class="advisor-findings" aria-label=move || t("advisor.findings_aria")>
                     {visible
                         .into_iter()
                         .enumerate()
@@ -548,9 +550,9 @@ pub fn OptimizeDialog() -> impl IntoView {
 
         view! {
             <div class="advisor-stack">
-                <section class="advisor-sources" aria-label="Fuentes y huecos del informe">
+                <section class="advisor-sources" aria-label=move || t("advisor.sources_aria")>
                     <div class="advisor-sources__row">
-                        <span class="advisor-sources__label">"Fuentes"</span>
+                        <span class="advisor-sources__label">{move || t("advisor.sources")}</span>
                         {sources_view}
                     </div>
                     {gaps_view}
@@ -574,6 +576,7 @@ pub fn OptimizeDialog() -> impl IntoView {
                 aria-labelledby="advisor-title"
                 tabindex="-1"
                 node_ref=dialog_ref
+                on:keydown=crate::features::wizard::dialog::tab_trap(dialog_ref)
             >
                 <div class="settings-header advisor-header">
                     <div class="advisor-header__main">
@@ -590,7 +593,7 @@ pub fn OptimizeDialog() -> impl IntoView {
                             aria-label=move || t("advisor.close")
                             on:click=move |_| close()
                         >
-                            "✕"
+                            {crate::features::wizard::dialog::close_icon()}
                         </button>
                     </div>
                 </div>
@@ -599,7 +602,7 @@ pub fn OptimizeDialog() -> impl IntoView {
                     <div
                         class="settings-tabs advisor-window"
                         role="group"
-                        aria-label="Ventana temporal"
+                        aria-label=move || t("advisor.window_label")
                     >
                         {window_buttons}
                     </div>
@@ -611,10 +614,10 @@ pub fn OptimizeDialog() -> impl IntoView {
                                 state.use_ai.set(event_target_checked(&event))
                             }
                         />
-                        <span>"Analizar con IA"</span>
+                        <span>{move || t("advisor.analyze_ai")}</span>
                     </label>
                     <span class="advisor-ai-toggle__hint">
-                        "Opcional · las reglas locales siempre se calculan"
+                        {move || t("advisor.analyze_ai_hint")}
                     </span>
                     <button
                         type="button"
@@ -630,7 +633,7 @@ pub fn OptimizeDialog() -> impl IntoView {
                 </div>
 
                 <p class="arka-sr-only" role="status" aria-live="polite">
-                    {move || copied.get().map(|_| "SQL copiado al portapapeles")}
+                    {move || copied.get().map(|_| t("advisor.sql_copied"))}
                 </p>
             </div>
         </div>

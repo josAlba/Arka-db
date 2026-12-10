@@ -24,6 +24,10 @@ tempfile = { workspace = true }
 tokio = { workspace = true }
 tokio-postgres = { workspace = true }
 
+# Matar el grupo de procesos de pg_dump/mysqldump al cancelar (#71).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 pollster = "1.0"
 tokio = { workspace = true, features = ["rt-multi-thread"] }

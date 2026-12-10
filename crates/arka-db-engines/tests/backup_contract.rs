@@ -163,6 +163,76 @@ async fn f_18_1_sqlite_contract_dump_restore_and_checksum() {
     assert!(leftovers.is_empty(), "el contrato no deja temporales");
 }
 
+/// #69: tras un restore, la primera consulta del editor ve los datos restaurados.
+#[tokio::test]
+async fn f_18_2_issue_69_restore_then_query_sees_the_restored_data() {
+    use arka_db_core::query::application::SessionInvalidator;
+    use arka_db_core::query::{QueryExecutor, QueryOptions, SqlStatement};
+    use arka_db_engines::QueryExecutorRouter;
+
+    let directory = tempfile::tempdir().expect("dir");
+    let source = directory.path().join("shop.sqlite");
+    let backup = directory.path().join("copia.sqlite");
+    seed(&source);
+    let profile = sqlite_profile(&source, Environment::Dev);
+    let secrets = ConnectionSecrets::default();
+    DumpRouter::new(Arc::new(FixedClock), settings())
+        .dump(
+            &profile,
+            &secrets,
+            &dump_sqlite(&backup, false),
+            &Ctx::new(),
+        )
+        .await
+        .expect("dump");
+
+    let executor = QueryExecutorRouter::new();
+    let count = SqlStatement::new("SELECT COUNT(*) FROM customers").expect("SQL");
+    let delete = SqlStatement::new("DELETE FROM customers WHERE name = 'Luis'").expect("SQL");
+    executor
+        .execute(
+            &profile,
+            &secrets,
+            &delete,
+            QueryOptions::default(),
+            &Ctx::new(),
+        )
+        .await
+        .expect("sesión cacheada que borra una fila");
+
+    executor.invalidate(profile.id());
+    RestoreRouter::new(Arc::new(FixedClock), settings())
+        .restore(
+            &profile,
+            &secrets,
+            &RestoreRequest::new(
+                ConnectionId::new("conn-1").expect("id"),
+                backup.to_str().expect("ruta utf-8"),
+                DumpFormat::SqliteFile,
+                None,
+                None,
+            )
+            .expect("restore"),
+            &Ctx::new(),
+        )
+        .await
+        .expect("restaurar");
+    executor.invalidate(profile.id());
+
+    let outcome = executor
+        .execute(
+            &profile,
+            &secrets,
+            &count,
+            QueryOptions::default(),
+            &Ctx::new(),
+        )
+        .await
+        .expect("consulta tras el restore");
+    assert_eq!(outcome.rows(), 1);
+    assert_eq!(names(&source), vec!["Ana", "Luis"]);
+}
+
 #[tokio::test]
 async fn f_18_1_dump_refuses_to_overwrite_without_permission() {
     let directory = tempfile::tempdir().expect("dir");

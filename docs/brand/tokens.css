@@ -1,10 +1,53 @@
-/* Arka DB · tokens de marca y tema
+/* Arka DB · tokens de marca y tema · mundo «Atlas estelar» (rediseño 2026-12)
  * Fuente de verdad de color, tipografía, radios, sombras y movimiento.
  * No inventes hex fuera de estos tokens en componentes de producto.
+ *
+ * Tema oscuro = carta nocturna (por defecto). Tema claro = carta diurna (papel tiza, tinta índigo).
+ * El naranja de marca es acción, selección y foco; el ámbar suave, lo relacionado; la niebla, el resto.
  */
 
+@font-face {
+  font-family: "Hanken Grotesk";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("fonts/hanken-grotesk-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Hanken Grotesk";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("fonts/hanken-grotesk-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("fonts/jetbrains-mono-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("fonts/jetbrains-mono-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
 :root {
-  /* Marca */
+  /* Marca · naranja Arka (logo) */
   --brand-50: #fff7ef;
   --brand-100: #ffe9d2;
   --brand-200: #ffd3a6;
@@ -16,64 +59,97 @@
   --brand-800: #b21e1e;
   --brand-900: #7a1010;
 
-  /* Neutros cálidos · tema oscuro (por defecto) */
-  --bg-0: #0f0b09;
-  --bg-1: #17110d;
-  --bg-2: #211812;
-  --bg-3: #2b1f17;
-  --bg-elevated: #2f2219;
-  --fg-1: #f7eee6;
-  --fg-2: #cbb8a8;
-  --fg-3: #948071;
-  --line: #3a2a21;
-  --line-strong: #5a4032;
-  --grid-dot: #2a1e17;
+  /* Carta nocturna · tema oscuro (por defecto) */
+  --night: #0a1021;
+  --indigo: #16233d;
+  --chart-blue: #24374f;
+  --stardust: #f2f2e9;
+  --fog: #5a6477;
+  --glow-amber: #ffb36b;
 
-  /* Estado */
-  --ok: #2fbf71;
-  --ok-soft: #2fbf7122;
-  --warn: #f5a524;
-  --warn-soft: #f5a52422;
-  --danger: #e5484d;
-  --danger-soft: #e5484d22;
-  --info: #4c8dff;
-  --info-soft: #4c8dff22;
-  --muted: #8a7466;
-  --running: #ff8a3d;
+  --bg-0: var(--night);
+  --bg-1: #0e1629;
+  --bg-2: #131e35;
+  --bg-3: #1b2a47;
+  --bg-elevated: #15213a;
+  --bg-rail: var(--indigo);
+  --fg-1: var(--stardust);
+  --fg-2: #bfc5d0;
+  --fg-3: #8d97a9;
+  --line: #22334d;
+  --line-strong: #34496a;
+  --hairline: color-mix(in oklab, var(--chart-blue) 80%, var(--stardust) 8%);
+  --grid-dot: #1a2640;
+
+  /* Estado (sobre la carta; nunca solo por color) */
+  --ok: #5fd3a5;
+  --ok-soft: #5fd3a522;
+  --warn: #f2c14e;
+  --warn-soft: #f2c14e22;
+  --danger: #ff6b5e;
+  --danger-soft: #ff6b5e24;
+  --info: #8ab8ff;
+  --info-soft: #8ab8ff22;
+  --muted: var(--fog);
+  --running: var(--glow-amber);
 
   /* Semántica */
   --accent: var(--brand-500);
   --accent-hover: var(--brand-400);
   --accent-pressed: var(--brand-600);
-  --focus-ring: color-mix(in oklab, var(--brand-400) 70%, transparent);
-  --selection: color-mix(in oklab, var(--brand-500) 22%, transparent);
+  --accent-ink: #1a0d02;
+  --related: var(--glow-amber);
+  --related-ink: var(--related);
+  --related-soft: color-mix(in oklab, var(--glow-amber) 16%, transparent);
+  --rest: var(--fog);
+  --focus-ring: color-mix(in oklab, var(--brand-400) 80%, transparent);
+  --selection: color-mix(in oklab, var(--brand-500) 28%, transparent);
 
   /* Motores · identidad, nunca estado */
-  --engine-postgres: #4c8dff;
-  --engine-mysql: #f29111;
-  --engine-mariadb: #b57edc;
-  --engine-sqlite: #4db6ac;
-  --engine-redis: #e5484d;
-  --engine-sqlserver: #d94a4a;
-  --engine-mongodb: #2fbf71;
+  --engine-postgres: #8ab8ff;
+  --engine-mysql: #f4b860;
+  --engine-mariadb: #c9a3ef;
+  --engine-sqlite: #7fd6cc;
+  --engine-redis: #ff8a80;
+  --engine-sqlserver: #ff9b8a;
+  --engine-mongodb: #7fdca0;
 
-  /* Grafo · 12 tonos de identidad */
-  --graph-1: #ff8a3d;
-  --graph-2: #ffb020;
-  --graph-3: #f25c05;
-  --graph-4: #e5484d;
-  --graph-5: #d96b9b;
-  --graph-6: #a66bff;
-  --graph-7: #6b8afd;
-  --graph-8: #2fbfd1;
-  --graph-9: #2fbf71;
-  --graph-10: #8fbf3f;
-  --graph-11: #c08a5a;
-  --graph-12: #8a7466;
+  /* Grafo · 12 tonos de identidad (legibles sobre la carta nocturna) */
+  --graph-1: #ffb36b;
+  --graph-2: #f2c14e;
+  --graph-3: #ff8a50;
+  --graph-4: #ff8a80;
+  --graph-5: #f29ac2;
+  --graph-6: #c9a3ef;
+  --graph-7: #9fb0ff;
+  --graph-8: #7fd0e6;
+  --graph-9: #7fdca0;
+  --graph-10: #c4dc7f;
+  --graph-11: #d9b58f;
+  --graph-12: #9aa3b5;
 
-  /* Tipografía */
-  --font-ui: "Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  /* Magnitudes del mapa de inicio: rampa más contrastada (las bases se distinguen por tamaño
+     de un vistazo; las mayores llevan halo). */
+  --sky-mag-0: 30px;
+  --sky-mag-1: 21px;
+  --sky-mag-2: 14px;
+  --sky-mag-3: 9px;
+  --sky-mag-4: 5.5px;
+  --sky-mag-5: 3px;
+
+  /* Magnitudes · diámetro del astro por volumen (F-03/F-04) */
+  --mag-0: 14px;
+  --mag-1: 11px;
+  --mag-2: 9px;
+  --mag-3: 7px;
+  --mag-4: 5px;
+  --mag-5: 3px;
+
+  /* Tipografía · grotesca para UI y nombres, mono para datos y SQL (sin serif ni itálica: decisión del usuario) */
+  --font-display: var(--font-ui);
+  --font-ui: "Hanken Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --text-11: 11px;
   --text-12: 12px;
   --text-13: 13px;
   --text-14: 14px;
@@ -81,12 +157,13 @@
   --text-20: 20px;
   --text-28: 28px;
   --text-40: 40px;
+  --tracking-label: 0.14em;
 
-  /* Forma */
-  --radius-8: 8px;
-  --radius-12: 12px;
-  --radius-16: 16px;
-  --radius-20: 20px;
+  /* Forma · cartas nítidas: radios cortos, hairlines antes que sombras */
+  --radius-8: 4px;
+  --radius-12: 6px;
+  --radius-16: 8px;
+  --radius-20: 10px;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -95,53 +172,91 @@
   --space-6: 32px;
   --space-7: 48px;
 
-  /* Sombra */
-  --shadow-1: 0 1px 2px #00000033, 0 1px 1px #00000022;
-  --shadow-2: 0 8px 24px #00000044, 0 2px 6px #00000033;
-  --shadow-3: 0 24px 64px #00000055, 0 8px 20px #00000033;
-  --glow-running: 0 0 0 1px #ff8a3d55, 0 0 24px #ff8a3d33;
+  /* Sombra · profundidad azul noche, con desplazamiento y desenfoque */
+  --shadow-1: 0 1px 2px #02050d66;
+  --shadow-2: 0 10px 28px #02050d80, 0 2px 6px #02050d59;
+  --shadow-3: 0 28px 72px #02050d99, 0 8px 20px #02050d66;
+  --glow-running: 0 0 0 1px color-mix(in oklab, var(--glow-amber) 45%, transparent);
 
-  /* Movimiento */
+  /* Movimiento · salida exponencial, sin rebote */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --motion-instant: 90ms ease-out;
-  --motion-quick: 160ms cubic-bezier(0.2, 0, 0, 1);
-  --motion-smooth: 280ms cubic-bezier(0.2, 0, 0, 1);
-  --motion-spring-snappy: 500ms cubic-bezier(0.34, 1.56, 0.64, 1);
-  --motion-spring-soft: 420ms cubic-bezier(0.22, 1.2, 0.36, 1);
-  --motion-draw: 500ms ease-in-out;
+  --motion-quick: 160ms var(--ease-out);
+  --motion-smooth: 320ms var(--ease-out);
+  --motion-spring-snappy: 420ms var(--ease-out);
+  --motion-spring-soft: 520ms var(--ease-out);
+  --motion-draw: 640ms var(--ease-out);
+  --motion-dawn: 1100ms var(--ease-out);
   --motion-reduced: 120ms ease-out;
 
   color-scheme: dark;
 }
 
-[data-theme="light"] {
-  --bg-0: #fff8f1;
-  --bg-1: #ffffff;
-  --bg-2: #fff1e4;
-  --bg-3: #ffe7d3;
+/* Carta diurna */
+:root[data-theme="light"] {
+  --bg-0: #f3f2ea;
+  --bg-1: #fbfaf5;
+  --bg-2: #ebeae0;
+  --bg-3: #e1e0d4;
   --bg-elevated: #ffffff;
-  --fg-1: #1b120d;
-  --fg-2: #5a463b;
-  --fg-3: #8a7466;
-  --line: #e9d5c4;
-  --line-strong: #d4b8a3;
-  --grid-dot: #f0ddcd;
+  --bg-rail: #e8e7dc;
+  --fg-1: #0f1b33;
+  --fg-2: #35425b;
+  --fg-3: #56627a;
+  --line: #d4d5cb;
+  --line-strong: #b3b8b2;
+  --hairline: #c9ccc4;
+  --grid-dot: #e2e1d6;
 
-  --ok: #128a4b;
-  --warn: #a15c00;
-  --danger: #c0232b;
-  --info: #1f5fd0;
-  --muted: #8a7466;
-  --running: #d94a00;
+  --ok: #0f7a52;
+  --ok-soft: #0f7a521f;
+  --warn: #8a5a00;
+  --warn-soft: #8a5a001f;
+  --danger: #b3261e;
+  --danger-soft: #b3261e1a;
+  --info: #1d5bbf;
+  --info-soft: #1d5bbf1a;
+  --muted: #6b7486;
+  --running: #b35400;
 
-  --accent: #e85d00;
-  --accent-hover: #c94d00;
-  --accent-pressed: #a83c00;
-  --focus-ring: color-mix(in oklab, #e85d00 55%, transparent);
-  --selection: color-mix(in oklab, #ff7a18 18%, transparent);
+  --accent: #c44a00;
+  --accent-hover: #a83f00;
+  --accent-pressed: #8f3500;
+  --accent-ink: #ffffff;
+  /* Relacionada = ámbar dorado más claro y menos saturado que el naranja intenso de la
+     seleccionada (#c44a00): 3,2:1 sobre el papel para astros, líneas y chips; el texto usa
+     --related-ink (5:1). */
+  --related: #b07d1e;
+  --related-ink: #85620f;
+  --related-soft: color-mix(in oklab, #b07d1e 18%, transparent);
+  --rest: #8b93a3;
+  --focus-ring: color-mix(in oklab, #c44a00 60%, transparent);
+  --selection: color-mix(in oklab, #ff7a18 22%, transparent);
 
-  --shadow-1: 0 1px 2px #5a463b1f, 0 1px 1px #5a463b14;
-  --shadow-2: 0 8px 24px #5a463b29, 0 2px 6px #5a463b1f;
-  --shadow-3: 0 24px 64px #5a463b33, 0 8px 20px #5a463b1f;
+  --engine-postgres: #2f66c4;
+  --engine-mysql: #a86400;
+  --engine-mariadb: #7d4fae;
+  --engine-sqlite: #1f8a7e;
+  --engine-redis: #c23a30;
+  --engine-sqlserver: #b5352b;
+  --engine-mongodb: #23824d;
+
+  --graph-1: #c45a00;
+  --graph-2: #9a6d00;
+  --graph-3: #d0450a;
+  --graph-4: #c23a30;
+  --graph-5: #b3487d;
+  --graph-6: #7d4fae;
+  --graph-7: #3f55c4;
+  --graph-8: #1f7f99;
+  --graph-9: #23824d;
+  --graph-10: #5f7f12;
+  --graph-11: #8a5f35;
+  --graph-12: #5e6678;
+
+  --shadow-1: 0 1px 2px #0f1b331a;
+  --shadow-2: 0 10px 28px #0f1b3324, 0 2px 6px #0f1b331a;
+  --shadow-3: 0 28px 72px #0f1b332e, 0 8px 20px #0f1b331f;
 
   color-scheme: light;
 }
@@ -155,6 +270,7 @@
     --motion-spring-snappy: var(--motion-reduced);
     --motion-spring-soft: var(--motion-reduced);
     --motion-draw: var(--motion-reduced);
+    --motion-dawn: var(--motion-reduced);
   }
 }
 
@@ -165,20 +281,24 @@
   --motion-spring-snappy: var(--motion-reduced);
   --motion-spring-soft: var(--motion-reduced);
   --motion-draw: var(--motion-reduced);
+  --motion-dawn: var(--motion-reduced);
 }
 
-/* Utilidades base para el lienzo del mapa y del esquema. */
+/* Lienzo de carta: retícula de coordenadas tenue (el mapa y el ERD son cartas de verdad). */
 .arka-canvas {
   background-color: var(--bg-0);
-  background-image: radial-gradient(var(--grid-dot) 1px, transparent 1px);
-  background-size: 24px 24px;
+  background-image:
+    linear-gradient(var(--grid-dot) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid-dot) 1px, transparent 1px);
+  background-size: 96px 96px;
+  background-position: -1px -1px;
 }
 
+/* Placa de carta: hairline, sin tarjeta flotante. */
 .arka-node {
-  background: var(--bg-2);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-16);
-  box-shadow: var(--shadow-2);
+  background: color-mix(in oklab, var(--bg-1) 88%, transparent);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-12);
 }
 
 .arka-node[data-state="running"] {
@@ -190,14 +310,33 @@
   border-color: var(--danger);
 }
 
+/* Lo caído se imprime en niebla, nunca desaparece. */
 .arka-node[data-state="offline"] {
-  filter: saturate(0.35);
-  opacity: 0.72;
+  filter: grayscale(1);
+  opacity: 0.62;
 }
 
 .arka-mono {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+}
+
+/* Nombre de objeto (servidor, base, tabla): sans de UI, peso semibold. */
+.arka-name {
+  font-family: var(--font-ui);
+  font-style: normal;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+}
+
+/* Etiqueta de carta: versalitas espaciadas, pequeña. */
+.arka-label {
+  font-family: var(--font-ui);
+  font-size: var(--text-11);
+  font-weight: 600;
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--fg-3);
 }
 
 .arka-sr-only {

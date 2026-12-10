@@ -182,8 +182,12 @@ pub struct ExecuteQuery {
     #[serde(default)]
     pub database: Option<String>,
     pub sql: String,
+    /// Límite de filas por sentencia (ajuste «Límite de filas»); el núcleo lo acota a 100 000.
     #[serde(default)]
     pub max_rows: Option<u32>,
+    /// Tiempo máximo por sentencia en ms (ajuste «Timeout de sentencia»); `0`/ausente = sin límite.
+    #[serde(default)]
+    pub statement_timeout_ms: Option<u32>,
     /// Si es `true`, un error en una sentencia no detiene las siguientes.
     #[serde(default)]
     pub continue_on_error: bool,

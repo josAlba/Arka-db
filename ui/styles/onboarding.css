@@ -1,0 +1,318 @@
+/* Ventana independiente de consulta (F-06) ------------------------------- */
+
+.detached-query {
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-0);
+}
+
+.detached-query > .query-panel {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  border-left: 0;
+}
+
+.detached-query__status {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 100vh;
+  padding: var(--space-6);
+  color: var(--fg-2);
+  text-align: center;
+}
+
+.detached-query__status h1 {
+  font-size: var(--text-20);
+  color: var(--fg-1);
+}
+
+.detached-query__status p {
+  max-width: 46ch;
+  font-size: var(--text-14);
+}
+
+.detached-query__status .button {
+  margin-top: var(--space-2);
+}
+
+/* Columna izquierda en pantallas estrechas: overlay con backdrop (F-03.3) ------ */
+
+@media (max-width: 900px) {
+  .app-body,
+  .app-body--sidebar-hidden {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .server-column {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 80;
+    width: min(320px, 88vw);
+    max-width: 88vw;
+    visibility: visible;
+    opacity: 1;
+    transform: none;
+    box-shadow: var(--shadow-3);
+  }
+
+  .app-body--sidebar-hidden > .server-column {
+    visibility: hidden;
+    opacity: 0;
+    transform: translateX(-100%);
+    pointer-events: none;
+  }
+
+  .sidebar-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 70;
+    display: block;
+    background: color-mix(in oklab, var(--night) 55%, transparent);
+  }
+
+  .app-body--sidebar-hidden > .sidebar-backdrop {
+    display: none;
+  }
+}
+
+/* Asistente de primera ejecución (F-13.1) ------------------------------- */
+
+/* Primera ejecución sobre la propia carta: el backdrop es el común (noche translúcida) y deja ver
+   el atlas real detrás; la placa de diálogo es la gramática común (wizard.css). */
+.onboarding-backdrop {
+  z-index: 40;
+}
+
+.onboarding {
+  width: min(720px, 100%);
+}
+
+.onboarding-header {
+  display: grid;
+  grid-template-columns: 1fr auto;
+}
+
+.onboarding-header .icon-button {
+  margin: -4px -8px 0 0;
+}
+
+.onboarding-progress {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Pasos como una línea de rumbo: índice mono, el actual en naranja, los hechos en ámbar suave. */
+.onboarding-steps {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: var(--space-2);
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.onboarding-steps li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding-top: var(--space-2);
+  border-top: 2px solid var(--line);
+  color: var(--fg-3);
+  font-size: var(--text-12);
+  font-weight: 600;
+  transition:
+    color var(--motion-quick),
+    border-color var(--motion-quick);
+}
+
+.onboarding-steps li > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.onboarding-steps li.is-done {
+  border-color: var(--related);
+  color: var(--fg-2);
+}
+
+.onboarding-steps li.is-on {
+  border-color: var(--accent);
+  color: var(--fg-1);
+}
+
+.onboarding-steps__index {
+  flex: none;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.onboarding-steps li.is-on .onboarding-steps__index {
+  color: var(--accent);
+}
+
+.onboarding-body {
+  min-height: 300px;
+}
+
+.onboarding-section-title {
+  margin: 0;
+  color: var(--fg-3);
+  font-size: var(--text-11);
+  font-weight: 600;
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+}
+
+.onboarding-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.onboarding-lead {
+  max-width: 62ch;
+  color: var(--fg-2);
+  font-size: var(--text-13);
+  line-height: 1.55;
+}
+
+.onboarding-preview {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-12);
+  background: var(--bg-2);
+}
+
+.onboarding-preview__dot {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 4px var(--selection);
+}
+
+.onboarding-preview__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--text-13);
+}
+
+.onboarding-preview__text span {
+  color: var(--fg-3);
+  font-size: var(--text-12);
+}
+
+.onboarding-callout {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-12);
+  background: var(--bg-2);
+  color: var(--fg-2);
+  font-size: var(--text-13);
+  line-height: 1.55;
+}
+
+.onboarding-callout__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.onboarding-summary {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.onboarding-summary > div {
+  display: grid;
+  grid-template-columns: 140px 1fr;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-8);
+  background: var(--bg-2);
+}
+
+.onboarding-summary dt {
+  color: var(--fg-3);
+  font-size: var(--text-12);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.onboarding-summary dd {
+  margin: 0;
+  color: var(--fg-1);
+  font-size: var(--text-13);
+}
+
+.onboarding-error {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-8);
+  background: var(--danger-soft);
+  color: var(--fg-1);
+  font-size: var(--text-13);
+}
+
+.onboarding-error__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.onboarding-status {
+  color: var(--fg-3);
+  font-size: var(--text-12);
+}
+
+.onboarding-status--error {
+  color: var(--danger);
+}
+
+.onboarding-footer {
+  justify-content: space-between;
+}
+
+.onboarding-footer__nav {
+  display: flex;
+  gap: var(--space-2);
+}
+
+@media (max-width: 640px) {
+  .onboarding-summary > div {
+    grid-template-columns: 1fr;
+    gap: var(--space-1);
+  }
+
+  .onboarding-footer {
+    flex-wrap: wrap;
+  }
+}

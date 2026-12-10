@@ -39,6 +39,7 @@ impl CompareSchemasHandler {
     async fn load(
         &self,
         target: &SchemaTargetDto,
+        ctx: &Ctx,
     ) -> AppResult<(ConnectionProfile, Database, Schema)> {
         let connection = ConnectionId::new(target.connection.clone())?;
         let profile = self.connections.find(&connection)?.ok_or_else(|| {
@@ -50,7 +51,7 @@ impl CompareSchemasHandler {
         })?;
 
         let secrets = self.secrets.resolve(&profile)?;
-        let snapshot = self.reader.snapshot(&profile, &secrets).await?;
+        let snapshot = self.reader.snapshot(&profile, &secrets, ctx).await?;
         let database = snapshot
             .databases()
             .iter()
@@ -89,9 +90,9 @@ impl CompareSchemasHandler {
 
 #[async_trait::async_trait]
 impl Handler<CompareSchemas> for CompareSchemasHandler {
-    async fn handle(&self, message: CompareSchemas, _ctx: &Ctx) -> AppResult<SchemaDiffDto> {
-        let (_left_profile, _left_database, left_schema) = self.load(&message.left).await?;
-        let (right_profile, right_database, right_schema) = self.load(&message.right).await?;
+    async fn handle(&self, message: CompareSchemas, ctx: &Ctx) -> AppResult<SchemaDiffDto> {
+        let (_left_profile, _left_database, left_schema) = self.load(&message.left, ctx).await?;
+        let (right_profile, right_database, right_schema) = self.load(&message.right, ctx).await?;
 
         // El destino manda: el SQL y las capacidades son las del motor donde se aplicará.
         let dialect = SqlDialect::from_engine(right_profile.engine())?;
@@ -136,6 +137,7 @@ mod tests {
             &self,
             profile: &ConnectionProfile,
             _secrets: &crate::connections::domain::ConnectionSecrets,
+            _ctx: &Ctx,
         ) -> AppResult<CatalogSnapshot> {
             let database = self
                 .databases

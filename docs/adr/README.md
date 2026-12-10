@@ -23,6 +23,7 @@ Si una decisión cambia, se crea una enmienda o un ADR nuevo; no se reescribe la
 | [0015](0015-asesor-de-optimizacion.md) | Asesor de optimización con reglas e IA opcional | Aceptada |
 | [0016](0016-mapa-de-contextos.md) | Mapa de contextos: connections/catalog upstream | Aceptada |
 | [0017](0017-ejecucion-por-sentencias-y-confirmacion.md) | Ejecución por sentencias y confirmación firmada | Aceptada |
+| [0018](0018-recibos-de-comando.md) | Recibos de comando (`CommandOutput`) | Aceptada |
 
 ## Convención
 

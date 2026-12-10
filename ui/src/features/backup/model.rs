@@ -10,6 +10,8 @@ use arka_db_contract::backup::{
 };
 use arka_db_contract::connection::EngineKindDto;
 
+use crate::i18n::{t, tf};
+
 /// Texto de relleno cuando falta un dato.
 pub const GAP: &str = "—";
 
@@ -43,9 +45,9 @@ pub fn format_supported(engine: EngineKindDto, format: DumpFormatDto) -> bool {
 /// Etiqueta visible de un formato.
 pub fn format_label(format: DumpFormatDto) -> &'static str {
     match format {
-        DumpFormatDto::Sql => "SQL plano",
-        DumpFormatDto::PostgresCustom => "Personalizado de PostgreSQL",
-        DumpFormatDto::SqliteFile => "Archivo SQLite",
+        DumpFormatDto::Sql => t("backup.format.plain"),
+        DumpFormatDto::PostgresCustom => t("backup.format.custom"),
+        DumpFormatDto::SqliteFile => t("backup.format.sqlite"),
     }
 }
 
@@ -61,18 +63,18 @@ pub fn format_extension(format: DumpFormatDto) -> &'static str {
 /// Etiqueta visible del ámbito de un dump.
 pub fn scope_label(scope: DumpScopeDto) -> &'static str {
     match scope {
-        DumpScopeDto::Database => "Base de datos",
-        DumpScopeDto::Schema => "Esquema",
-        DumpScopeDto::Tables => "Tablas",
+        DumpScopeDto::Database => t("migration.field.database"),
+        DumpScopeDto::Schema => t("schema.tab.schema"),
+        DumpScopeDto::Tables => t("tree.tables"),
     }
 }
 
 /// Etiqueta visible del contenido de un dump.
 pub fn content_label(content: DumpContentDto) -> &'static str {
     match content {
-        DumpContentDto::Schema => "Solo esquema",
-        DumpContentDto::Data => "Solo datos",
-        DumpContentDto::SchemaAndData => "Esquema y datos",
+        DumpContentDto::Schema => t("backup.content.schema"),
+        DumpContentDto::Data => t("backup.content.data"),
+        DumpContentDto::SchemaAndData => t("backup.content.both"),
     }
 }
 
@@ -89,11 +91,11 @@ pub fn job_state_symbol(state: JobStateDto) -> &'static str {
 
 pub fn job_state_label(state: JobStateDto) -> &'static str {
     match state {
-        JobStateDto::Queued => "En cola",
-        JobStateDto::Running => "En curso",
-        JobStateDto::Done => "Completado",
-        JobStateDto::Failed => "Falló",
-        JobStateDto::Cancelled => "Cancelado",
+        JobStateDto::Queued => t("backup.status.queued"),
+        JobStateDto::Running => t("backup.status.running"),
+        JobStateDto::Done => t("backup.status.done"),
+        JobStateDto::Failed => t("backup.status.failed"),
+        JobStateDto::Cancelled => t("backup.status.cancelled"),
     }
 }
 
@@ -118,8 +120,8 @@ pub fn job_is_terminal(state: JobStateDto) -> bool {
 /// Etiqueta del tipo de trabajo.
 pub fn job_kind_label(kind: BackupJobKindDto) -> &'static str {
     match kind {
-        BackupJobKindDto::Dump => "Copia",
-        BackupJobKindDto::Restore => "Restauración",
+        BackupJobKindDto::Dump => t("backup.kind.backup"),
+        BackupJobKindDto::Restore => t("backup.kind.restore"),
     }
 }
 
@@ -137,8 +139,8 @@ pub struct JobView {
 /// Traduce el DTO del backend a la vista. Un fallo nunca se pinta como éxito.
 pub fn job_view(job: &BackupJobDto) -> JobView {
     let detail = match job.state {
-        JobStateDto::Queued => "En espera de un hueco para arrancar.".to_owned(),
-        JobStateDto::Running => "El motor está trabajando en ello.".to_owned(),
+        JobStateDto::Queued => t("backup.detail.queued").to_owned(),
+        JobStateDto::Running => t("backup.detail.running").to_owned(),
         JobStateDto::Done => match &job.artifact {
             Some(artifact) => format!(
                 "{} · {} · SHA-256 {}",
@@ -146,14 +148,14 @@ pub fn job_view(job: &BackupJobDto) -> JobView {
                 format_bytes(artifact.bytes),
                 short_hash(&artifact.sha256)
             ),
-            None => "Completado sin artefacto asociado.".to_owned(),
+            None => t("backup.detail.no_artifact").to_owned(),
         },
         JobStateDto::Failed => job
             .error
             .clone()
             .filter(|error| !error.trim().is_empty())
-            .unwrap_or_else(|| "Falló sin detalle del motor.".to_owned()),
-        JobStateDto::Cancelled => "Cancelado antes de terminar.".to_owned(),
+            .unwrap_or_else(|| t("backup.detail.failed").to_owned()),
+        JobStateDto::Cancelled => t("backup.detail.cancelled").to_owned(),
     };
 
     JobView {
@@ -200,7 +202,7 @@ fn decimal(value: f64) -> String {
     if let Some(integer) = text.strip_suffix(".0") {
         integer.to_owned()
     } else {
-        text.replace('.', ",")
+        crate::i18n::decimal_separator(&text)
     }
 }
 
@@ -314,16 +316,16 @@ pub fn parse_tables(raw: &str) -> Vec<String> {
 pub fn validate_destination(path: &str) -> Result<(), String> {
     let path = path.trim();
     if path.is_empty() {
-        return Err("Indica la ruta del archivo.".to_owned());
+        return Err(t("backup.error.path").to_owned());
     }
     if path
         .chars()
         .any(|ch| ch == '\0' || ch == '\n' || ch == '\r')
     {
-        return Err("La ruta contiene caracteres no válidos.".to_owned());
+        return Err(t("backup.error.path_chars").to_owned());
     }
     if path.ends_with('/') || path.ends_with('\\') {
-        return Err("La ruta debe terminar en un nombre de archivo.".to_owned());
+        return Err(t("backup.error.path_file").to_owned());
     }
     Ok(())
 }
@@ -341,24 +343,24 @@ pub fn validate_dump(
     overwrite_confirmed: bool,
 ) -> Result<(), String> {
     if !format_supported(engine, format) {
-        return Err("El motor no admite el formato elegido.".to_owned());
+        return Err(t("backup.error.format").to_owned());
     }
     match scope {
         DumpScopeDto::Database => {}
         DumpScopeDto::Schema => {
             if schema.trim().is_empty() {
-                return Err("Indica el esquema que se copiará.".to_owned());
+                return Err(t("backup.error.schema").to_owned());
             }
         }
         DumpScopeDto::Tables => {
             if parse_tables(tables).is_empty() {
-                return Err("Indica al menos una tabla.".to_owned());
+                return Err(t("backup.error.tables").to_owned());
             }
         }
     }
     validate_destination(destination)?;
     if overwrite && !overwrite_confirmed {
-        return Err("Confirma que se sobrescribirá el archivo existente.".to_owned());
+        return Err(t("backup.error.overwrite").to_owned());
     }
     Ok(())
 }
@@ -373,13 +375,13 @@ pub fn validate_restore(
     confirm_typed: &str,
 ) -> Result<(), String> {
     if !format_supported(engine, format) {
-        return Err("El motor no admite el formato elegido.".to_owned());
+        return Err(t("backup.error.format").to_owned());
     }
     validate_destination(source)?;
     if read_only && !confirm_matches(expected_name, confirm_typed) {
-        return Err(format!(
-            "Escribe «{}» para confirmar la restauración.",
-            expected_name.trim()
+        return Err(tf(
+            "backup.error.confirm_restore",
+            &[("name", expected_name.trim())],
         ));
     }
     Ok(())
@@ -400,18 +402,10 @@ pub fn is_tool_missing(code: &str) -> bool {
 /// Instrucciones accionables cuando falta `pg_dump`/`mysqldump`/`sqlite3`.
 pub fn tool_missing_help(engine: EngineKindDto) -> &'static str {
     match engine {
-        EngineKindDto::Postgres => {
-            "Falta pg_dump/pg_restore. Instala el cliente de PostgreSQL y asegúrate de que está en el PATH."
-        }
-        EngineKindDto::Mysql | EngineKindDto::Mariadb => {
-            "Falta mysqldump/mysql. Instala el cliente de MySQL o MariaDB y asegúrate de que está en el PATH."
-        }
-        EngineKindDto::Sqlite => {
-            "Falta la herramienta de copia de SQLite. Instala sqlite3 o configura su ruta antes de reintentar."
-        }
-        _ => {
-            "Falta la herramienta de copia del motor. Instálala y vuelve a intentarlo."
-        }
+        EngineKindDto::Postgres => t("backup.tool.postgres"),
+        EngineKindDto::Mysql | EngineKindDto::Mariadb => t("backup.tool.mysql"),
+        EngineKindDto::Sqlite => t("backup.tool.sqlite"),
+        _ => t("backup.tool.generic"),
     }
 }
 

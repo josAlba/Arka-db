@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::features::map::glyphs;
 use arka_db_contract::assistant::{AiModelDto, CompleteOnboarding, ListModels, SettingsDto};
 use arka_db_contract::connection::Secret;
 use leptos::prelude::*;
@@ -335,7 +336,7 @@ pub fn Onboarding() -> impl IntoView {
                     {move || t("onboarding.profile.name_hint")}
                 </p>
                 {move || name_error.get().then(|| view! {
-                    <p class="form-error" role="alert">{t("onboarding.error.name")}</p>
+                    <p class="form-error" role="alert">{move || t("onboarding.error.name")}</p>
                 })}
                 <label class="form-field">
                     <span>{move || t("onboarding.profile.email")}</span>
@@ -367,7 +368,7 @@ pub fn Onboarding() -> impl IntoView {
                                     <input type="radio" name="onboarding-theme"
                                         prop:checked=move || theme.get() == value
                                         on:change=move |_| theme.set(value) />
-                                    <span>{t(key)}</span>
+                                    <span>{move || t(key)}</span>
                                 </label>
                             })
                             .collect_view()}
@@ -385,7 +386,7 @@ pub fn Onboarding() -> impl IntoView {
                                     <input type="radio" name="onboarding-density"
                                         prop:checked=move || density.get() == value
                                         on:change=move |_| density.set(value) />
-                                    <span>{t(key)}</span>
+                                    <span>{move || t(key)}</span>
                                 </label>
                             })
                             .collect_view()}
@@ -502,7 +503,7 @@ pub fn Onboarding() -> impl IntoView {
                 </Show>
                 {move || ai_status.get().map(|status| match status {
                     AiStatus::Busy => view! {
-                        <p class="onboarding-status" role="status">{t("common.loading")}</p>
+                        <p class="onboarding-status" role="status">{move || t("common.loading")}</p>
                     }
                     .into_any(),
                     AiStatus::Failed(message) => view! {
@@ -608,7 +609,8 @@ pub fn Onboarding() -> impl IntoView {
                         <button type="button" class="button"
                             disabled=move || saving.get()
                             on:click=back>
-                            {move || t("common.previous")}
+                            {glyphs::stroke(glyphs::ARROW_LEFT, 14)}
+                            <span>{move || t("common.previous")}</span>
                         </button>
                     </Show>
                     {if current == Step::Connection {
@@ -627,7 +629,8 @@ pub fn Onboarding() -> impl IntoView {
                             <button type="button" class="button button--primary"
                                 disabled=move || saving.get()
                                 on:click=next>
-                                {move || t("common.next")}
+                                <span>{move || t("common.next")}</span>
+                                {glyphs::stroke(glyphs::ARROW_RIGHT, 14)}
                             </button>
                         }
                         .into_any()
@@ -656,7 +659,7 @@ pub fn Onboarding() -> impl IntoView {
                         aria-label=move || t("onboarding.close")
                         disabled=move || saving.get()
                         on:click=move |_| finish.run(false)>
-                        "✕"
+                        {crate::features::wizard::dialog::close_icon()}
                     </button>
                     <ol class="onboarding-steps" aria-label=move || t("onboarding.steps_aria")>
                         {Step::ALL.into_iter().map(|item| {
@@ -668,7 +671,7 @@ pub fn Onboarding() -> impl IntoView {
                                     class:is-done=is_done
                                     aria-current=move || (step.get() == item).then_some("step")
                                 >
-                                    <span class="onboarding-steps__index">{item.index() + 1}</span>
+                                    <span class="onboarding-steps__index">{format!("{:02}", item.index() + 1)}</span>
                                     <span>{t(item.title_key())}</span>
                                 </li>
                             }

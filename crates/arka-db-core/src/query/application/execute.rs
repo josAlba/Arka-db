@@ -107,7 +107,8 @@ impl ExecuteQueryHandler {
         }
 
         let secrets = self.secrets.resolve(&profile)?;
-        let options = QueryOptions::from_optional(message.max_rows);
+        let options = QueryOptions::from_optional(message.max_rows)
+            .with_statement_timeout_ms(message.statement_timeout_ms.unwrap_or(0));
         let started = self.clock.now();
 
         let mut states: Vec<QueryStatementDto> = script
@@ -420,9 +421,29 @@ mod tests {
             database: None,
             sql: sql.to_owned(),
             max_rows: Some(50),
+            statement_timeout_ms: None,
             continue_on_error: false,
             confirmation: None,
         }
+    }
+
+    /// #46 · El límite de filas y el timeout de sentencia llegan al adaptador, ya acotados.
+    #[test]
+    fn f_07_2_row_limit_and_statement_timeout_reach_the_executor() {
+        let executor = Arc::new(FakeExecutor::scripted(vec![Ok(outcome(false))]));
+        let (handler, _signer, _clock) = handler(executor.clone(), Environment::Dev);
+        let mut request = message("SELECT 1");
+        request.max_rows = Some(500_000);
+        request.statement_timeout_ms = Some(2_500);
+
+        pollster::block_on(handler.handle(request, &Ctx::new())).expect("consulta válida");
+
+        let options = executor.options.lock().expect("lock")[0];
+        assert_eq!(options.max_rows, 100_000);
+        assert_eq!(
+            options.statement_timeout(),
+            Some(std::time::Duration::from_millis(2_500))
+        );
     }
 
     fn confirmed(sql: &str, typed: Option<&str>) -> ExecuteQuery {

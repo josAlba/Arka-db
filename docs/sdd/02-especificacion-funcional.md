@@ -437,12 +437,17 @@ para no bloquear mi trabajo.
 ### F-07.1 Streaming de resultados
 - Los `RowBatch` llegan por IPC y se pintan en el grid sin esperar al final.
 - Barra de estado: filas recibidas, tiempo transcurrido, estado (`running`, `cancelling`, `done`, `error`).
-- Límite de filas configurable (por defecto 10 000) y «traer más» con paginación por cursor/offset seguro.
+- Límite de filas configurable (por defecto 10 000) y «traer más» con paginación por cursor/offset seguro. La UI envía
+  el ajuste «Límite de filas» como `maxRows` en cada `query.execute`; el dominio lo acota a 100 000 aunque el cliente
+  IPC pida más (#46).
 - La UI mantiene el scroll y la selección al llegar nuevas filas.
 
 ### F-07.2 Cancelación y timeout
 - Botón «Cancelar» y `Esc`; cancelación cooperativa del driver (cancel token, `KILL QUERY`, interrupción SQLite).
-- Timeout por sentencia y por conexión; al cancelar, la conexión sigue usable.
+- Timeout por sentencia y por conexión; al cancelar, la conexión sigue usable. El ajuste «Timeout de sentencia»
+  viaja como `statementTimeoutMs` (0 = sin límite, máximo una hora); al vencer, el adaptador corta la sentencia con el
+  mismo mecanismo que «Cancelar» (`pg_cancel`, `KILL QUERY`, `sqlite3_interrupt`) y devuelve el error estable
+  `query.timeout` (#46).
 - Estado visible en el mapa (la tarjeta pasa a `querying` y vuelve).
 
 ### F-07.3 Result sets y mensajes
@@ -895,6 +900,9 @@ capacidades, para elegir el mío sin adivinar ni leer documentación.
   tipos definidos por el usuario, `EXPLAIN`, cancelación, transacciones, `RETURNING`, DDL, dump/restore y keyspace.
 - La UI oculta o deshabilita lo no soportado con el motivo en el tooltip; el backend no finge capacidades.
 - La matriz se prueba con contract tests por motor y se muestra en el catálogo.
+- Un motor `beta` sin la capacidad `sql` se presenta como **«Beta · solo catálogo»** en la rejilla y en el detalle.
+  Hoy es el caso de InfluxDB 2: se puede crear la conexión y lista sus buckets en el mapa, pero no ofrece editor SQL,
+  datos ni salud; `query.execute` responde `query.engine-unsupported`. README y UI no prometen consultas (#77).
 
 ### F-19.4 Registro de adaptadores
 - Un motor = un adaptador que implementa los puertos del núcleo; el registro es estático y tipado.

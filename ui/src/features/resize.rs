@@ -2,17 +2,23 @@
 
 //! Separadores arrastrables de los paneles laterales e inferiores (F-06/F-14).
 //!
-//! El tamaño vive en el `Workspace` para recordarse durante la sesión. Aquí solo se
-//! traduce el gesto (ratón, puntero o teclado) a un valor normalizado.
+//! Una sola implementación para todas las columnas y paneles: la columna izquierda, la
+//! consulta acoplada, el asistente, la salud y el reparto editor/resultados. El tamaño vive
+//! en el `Workspace` y, si el separador tiene clave, se recuerda en `localStorage`. Aquí solo
+//! se traduce el gesto (puntero o teclado) a un valor normalizado.
 
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
+
+use crate::i18n::t;
 
 /// Borde del panel donde vive el separador. De él depende el signo del arrastre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Edge {
     /// Borde izquierdo: arrastrar a la izquierda agranda.
     Left,
+    /// Borde derecho (columna izquierda): arrastrar a la derecha agranda.
+    Right,
     /// Borde superior: arrastrar hacia arriba agranda.
     Top,
     /// Borde inferior: arrastrar hacia abajo agranda.
@@ -21,7 +27,55 @@ pub enum Edge {
 
 impl Edge {
     pub fn is_horizontal(self) -> bool {
-        !matches!(self, Self::Left)
+        !matches!(self, Self::Left | Self::Right)
+    }
+
+    /// Signo del crecimiento respecto al eje: `Right` y `Bottom` crecen al alejarse del
+    /// origen; `Left` y `Top`, al acercarse.
+    pub fn growth(self) -> f64 {
+        match self {
+            Self::Right | Self::Bottom => 1.0,
+            Self::Left | Self::Top => -1.0,
+        }
+    }
+}
+
+/// Paso de teclado del separador, en píxeles.
+pub const KEY_STEP: f64 = 24.0;
+
+/// Cambio de tamaño de una flecha según el borde: la flecha mueve el separador en su
+/// dirección, así que agranda o encoge según de qué lado esté el panel. Las flechas del otro
+/// eje no hacen nada.
+pub fn key_delta(edge: Edge, key: &str) -> Option<f64> {
+    let toward_origin = match (edge.is_horizontal(), key) {
+        (false, "ArrowLeft") | (true, "ArrowUp") => true,
+        (false, "ArrowRight") | (true, "ArrowDown") => false,
+        _ => return None,
+    };
+    let movement = if toward_origin { -KEY_STEP } else { KEY_STEP };
+    Some(movement * edge.growth())
+}
+
+/// Lee un tamaño guardado. Lo corrupto o no finito se ignora; lo válido se recorta a los
+/// límites actuales (la ventana pudo encoger desde la última sesión).
+pub fn parse_stored(raw: Option<&str>, min: f64, max: f64) -> Option<f64> {
+    let value: f64 = raw?.trim().parse().ok()?;
+    value.is_finite().then(|| clamp_extent(value, min, max))
+}
+
+fn storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok().flatten()
+}
+
+/// Valor guardado por el usuario para una preferencia de diseño.
+pub fn load_pref(key: &str) -> Option<String> {
+    storage()?.get_item(key).ok().flatten()
+}
+
+/// Guarda una preferencia de diseño; sin `localStorage` (modo privado) no pasa nada.
+pub fn save_pref(key: &str, value: &str) {
+    if let Some(storage) = storage() {
+        let _ = storage.set_item(key, value);
     }
 }
 
@@ -104,6 +158,19 @@ fn limit(edge: Edge) -> f64 {
     }
 }
 
+/// Marca el documento mientras se arrastra: el CSS quita transiciones y selección de texto
+/// para que la columna siga al puntero sin retraso.
+fn mark_resizing(active: bool) {
+    let Some(root) = document().document_element() else {
+        return;
+    };
+    let _ = if active {
+        root.set_attribute("data-resizing", "")
+    } else {
+        root.remove_attribute("data-resizing")
+    };
+}
+
 #[component]
 pub fn PanelResizer(
     /// Borde del panel que se arrastra; cambia con el acople.
@@ -112,26 +179,54 @@ pub fn PanelResizer(
     /// Tamaño en píxeles que se actualiza al arrastrar.
     size: RwSignal<f64>,
     limits: PanelLimits,
+    /// Clave de `localStorage` para recordar el tamaño entre sesiones.
+    #[prop(optional)]
+    storage_key: Option<&'static str>,
+    /// Clave i18n del nombre accesible del separador.
+    #[prop(optional)]
+    label: Option<&'static str>,
 ) -> impl IntoView {
     // (coordenada inicial, tamaño inicial, borde).
     let drag = StoredValue::new(None::<(f64, f64, Edge)>);
     let dragging = RwSignal::new(false);
 
-    let start_resize = move |event: web_sys::PointerEvent| {
+    // Tamaño recordado: se aplica al montar, recortado a la ventana actual.
+    if let Some(key) = storage_key {
         let current = edge.get_untracked();
-        let horizontal = current.is_horizontal();
-        let start = if horizontal {
+        let stored = parse_stored(
+            load_pref(key).as_deref(),
+            limits.min(current),
+            limits.max(current, limit(current)),
+        );
+        if let Some(stored) = stored {
+            size.set(stored);
+        }
+    }
+    let persist = move || {
+        if let Some(key) = storage_key {
+            save_pref(key, &format!("{:.0}", size.get_untracked()));
+        }
+    };
+
+    let start_resize = move |event: web_sys::PointerEvent| {
+        if event.button() != 0 {
+            return;
+        }
+        let current = edge.get_untracked();
+        let start = if current.is_horizontal() {
             f64::from(event.client_y())
         } else {
             f64::from(event.client_x())
         };
         drag.set_value(Some((start, size.get_untracked(), current)));
         dragging.set(true);
+        mark_resizing(true);
         if let Some(target) = event
             .current_target()
             .and_then(|target| target.dyn_into::<web_sys::HtmlElement>().ok())
         {
             let _ = target.set_pointer_capture(event.pointer_id());
+            let _ = target.focus();
         }
         event.prevent_default();
     };
@@ -145,12 +240,7 @@ pub fn PanelResizer(
         } else {
             f64::from(event.client_x())
         };
-        // `Left` y `Top` crecen al acercarse al origen; `Bottom` crece al alejarse.
-        let delta = if current == Edge::Bottom {
-            now - start
-        } else {
-            start - now
-        };
+        let delta = (now - start) * current.growth();
         let min = limits.min(current);
         let max = limits.max(current, limit(current));
         size.set(clamp_extent(extent + delta, min, max));
@@ -163,40 +253,37 @@ pub fn PanelResizer(
         {
             let _ = target.release_pointer_capture(event.pointer_id());
         }
+        if drag.get_value().is_some() {
+            persist();
+        }
         drag.set_value(None);
         dragging.set(false);
+        mark_resizing(false);
     };
+    on_cleanup(move || mark_resizing(false));
 
     let reset_size = move |_| {
         let current = edge.get_untracked();
         size.set(limits.default_size(current));
+        persist();
     };
 
-    // Teclado: flechas mueven el separador, Inicio/Fin van a los topes.
+    // Teclado: las flechas mueven el separador en su dirección; Inicio/Fin, a los topes.
     let resize_keys = move |event: web_sys::KeyboardEvent| {
         let current = edge.get_untracked();
-        let horizontal = current.is_horizontal();
         let key = event.key();
-        let valid = match key.as_str() {
-            "ArrowLeft" | "ArrowRight" => !horizontal,
-            "ArrowUp" | "ArrowDown" => horizontal,
-            "Home" | "End" => true,
-            _ => false,
-        };
-        if !valid {
-            return;
-        }
         let min = limits.min(current);
         let max = limits.max(current, limit(current));
-        let step = 24.0;
         let next = match key.as_str() {
-            "ArrowLeft" | "ArrowUp" => size.get_untracked() - step,
-            "ArrowRight" | "ArrowDown" => size.get_untracked() + step,
             "Home" => min,
             "End" => max,
-            _ => return,
+            _ => match key_delta(current, &key) {
+                Some(delta) => size.get_untracked() + delta,
+                None => return,
+            },
         };
         size.set(clamp_extent(next, min, max));
+        persist();
         event.prevent_default();
     };
 
@@ -205,17 +292,18 @@ pub fn PanelResizer(
             class="panel-resizer"
             class:panel-resizer--horizontal=move || edge.get().is_horizontal()
             class:panel-resizer--left=move || edge.get() == Edge::Left
+            class:panel-resizer--right=move || edge.get() == Edge::Right
             class:panel-resizer--top=move || edge.get() == Edge::Top
             class:panel-resizer--bottom=move || edge.get() == Edge::Bottom
             class:is-dragging=move || dragging.get()
             role="separator"
             tabindex="0"
             aria-orientation=move || if edge.get().is_horizontal() { "horizontal" } else { "vertical" }
-            aria-label="Redimensionar el panel"
+            aria-label=move || t(label.unwrap_or("resize.panel"))
             aria-valuemin=move || format!("{:.0}", limits.min(edge.get()))
             aria-valuemax=move || format!("{:.0}", limits.max(edge.get(), limit(edge.get())))
             aria-valuenow=move || format!("{:.0}", size.get())
-            title="Arrastra para cambiar el tamaño · doble clic para restablecer"
+            title=move || t("resize.hint")
             on:pointerdown=start_resize
             on:pointermove=resize
             on:pointerup=end_resize
@@ -253,5 +341,42 @@ mod tests {
         assert_eq!(clamp_extent(f64::NAN, 10.0, 20.0), 10.0);
         assert_eq!(clamp_extent(5.0, 10.0, 20.0), 10.0);
         assert_eq!(clamp_extent(30.0, 10.0, 20.0), 20.0);
+    }
+
+    #[test]
+    fn f_06_arrow_keys_move_the_separator_in_their_direction() {
+        // Panel a la derecha (separador en su borde izquierdo): ← agranda.
+        assert_eq!(key_delta(Edge::Left, "ArrowLeft"), Some(KEY_STEP));
+        assert_eq!(key_delta(Edge::Left, "ArrowRight"), Some(-KEY_STEP));
+        // Columna izquierda (separador en su borde derecho): → agranda.
+        assert_eq!(key_delta(Edge::Right, "ArrowRight"), Some(KEY_STEP));
+        assert_eq!(key_delta(Edge::Right, "ArrowLeft"), Some(-KEY_STEP));
+        // Editor sobre resultados (borde inferior): ↓ agranda.
+        assert_eq!(key_delta(Edge::Bottom, "ArrowDown"), Some(KEY_STEP));
+        assert_eq!(key_delta(Edge::Top, "ArrowUp"), Some(KEY_STEP));
+        // Las flechas del otro eje no hacen nada.
+        assert_eq!(key_delta(Edge::Right, "ArrowUp"), None);
+        assert_eq!(key_delta(Edge::Bottom, "ArrowLeft"), None);
+        assert_eq!(key_delta(Edge::Left, "Enter"), None);
+    }
+
+    #[test]
+    fn f_06_stored_sizes_are_validated_and_clamped() {
+        assert_eq!(parse_stored(None, 200.0, 600.0), None);
+        assert_eq!(parse_stored(Some("abc"), 200.0, 600.0), None);
+        assert_eq!(parse_stored(Some("NaN"), 200.0, 600.0), None);
+        assert_eq!(parse_stored(Some("inf"), 200.0, 600.0), None);
+        assert_eq!(parse_stored(Some(" 420 "), 200.0, 600.0), Some(420.0));
+        // La ventana encogió desde la última sesión: se recorta al máximo actual.
+        assert_eq!(parse_stored(Some("900"), 200.0, 600.0), Some(600.0));
+        assert_eq!(parse_stored(Some("10"), 200.0, 600.0), Some(200.0));
+    }
+
+    #[test]
+    fn f_03_3_left_column_grows_to_the_right_and_is_vertical() {
+        assert!(!Edge::Right.is_horizontal());
+        assert_eq!(Edge::Right.growth(), 1.0);
+        assert_eq!(Edge::Left.growth(), -1.0);
+        assert!(Edge::Bottom.is_horizontal());
     }
 }

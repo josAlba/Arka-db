@@ -11,7 +11,7 @@ mod history_entry;
 mod saved_query;
 mod validation;
 
-pub use audit::{AuditEntry, AuditFilter, AuditOutcome, AuditPage, AuditRisk};
+pub use audit::{AuditEntry, AuditFilter, AuditOutcome, AuditPage, AuditRetention, AuditRisk};
 pub use filter::{normalize_connection, DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT};
 pub use history_entry::{
     HistoryFilter, HistoryPage, HistoryRetention, QueryHistoryEntry, QueryHistoryState, QueryKind,

@@ -8,6 +8,8 @@ use arka_db_contract::health::{
     QueryStatSourceDto, SizeScopeDto, SizeStatDto,
 };
 
+use crate::i18n::{t, tf};
+
 /// Clave de una métrica que el motor puede declarar no disponible.
 pub const METRIC_CONNECTIONS: &str = "connections";
 pub const METRIC_ACTIVITY: &str = "activity";
@@ -22,9 +24,9 @@ pub const GAP: &str = "—";
 /// Motivo legible de un hueco de métrica.
 pub fn gap_reason_label(reason: MetricGapReasonDto) -> &'static str {
     match reason {
-        MetricGapReasonDto::Permission => "sin permiso",
-        MetricGapReasonDto::Unsupported => "no soportado",
-        MetricGapReasonDto::Timeout => "tiempo agotado",
+        MetricGapReasonDto::Permission => t("health.gap.permission"),
+        MetricGapReasonDto::Unsupported => t("health.gap.unsupported"),
+        MetricGapReasonDto::Timeout => t("health.gap.timeout"),
     }
 }
 
@@ -64,7 +66,7 @@ fn decimal(value: f64) -> String {
     if let Some(integer) = text.strip_suffix(".0") {
         integer.to_owned()
     } else {
-        text.replace('.', ",")
+        crate::i18n::decimal_separator(&text)
     }
 }
 
@@ -154,6 +156,27 @@ pub fn format_count(value: u64) -> String {
     grouped
 }
 
+/// Cifra compacta para tarjetas estrechas: hasta `99.999` exacta; después `150 k`, `1,8 M`,
+/// `9,4 G` (con una cifra decimal solo por debajo de 100). La cifra exacta va en el `title`.
+pub fn format_compact(value: u64) -> String {
+    if value < 100_000 {
+        return format_count(value);
+    }
+    const UNITS: [&str; 6] = ["k", "M", "G", "T", "P", "E"];
+    let mut scaled = value as f64 / 1_000.0;
+    let mut unit = 0;
+    // Redondeo primero: 999.950 es «1 M», no «1000 k».
+    while unit < UNITS.len() - 1 && scaled.round() >= 1_000.0 {
+        scaled /= 1_000.0;
+        unit += 1;
+    }
+    if scaled >= 100.0 {
+        format!("{scaled:.0} {}", UNITS[unit])
+    } else {
+        format!("{} {}", decimal(scaled), UNITS[unit])
+    }
+}
+
 /// Texto de «última vez» relativo a `now_ms`; `—` si no hay dato.
 pub fn last_seen_text(last_seen: Option<i64>, now_ms: i64) -> String {
     let Some(last_seen) = last_seen else {
@@ -161,18 +184,19 @@ pub fn last_seen_text(last_seen: Option<i64>, now_ms: i64) -> String {
     };
     let delta = now_ms.saturating_sub(last_seen);
     if delta <= 0 {
-        return "ahora".to_owned();
+        return t("health.ago.now").to_owned();
     }
     let seconds = delta / 1_000;
-    if seconds < 60 {
-        format!("hace {seconds} s")
+    let (key, value) = if seconds < 60 {
+        ("health.ago.seconds", seconds)
     } else if seconds < 3_600 {
-        format!("hace {} min", seconds / 60)
+        ("health.ago.minutes", seconds / 60)
     } else if seconds < 86_400 {
-        format!("hace {} h", seconds / 3_600)
+        ("health.ago.hours", seconds / 3_600)
     } else {
-        format!("hace {} d", seconds / 86_400)
-    }
+        ("health.ago.days", seconds / 86_400)
+    };
+    tf(key, &[("value", &value.to_string())])
 }
 
 /// SQL truncado por caracteres con elipsis; el título conserva el texto completo.
@@ -209,8 +233,8 @@ pub fn query_meta(stat: &QueryStatDto) -> String {
 /// Etiqueta visible de la fuente de estadísticas.
 pub fn source_label(source: QueryStatSourceDto) -> &'static str {
     match source {
-        QueryStatSourceDto::Activity => "Actividad",
-        QueryStatSourceDto::Statements => "Estadísticas",
+        QueryStatSourceDto::Activity => t("health.source.activity"),
+        QueryStatSourceDto::Statements => t("health.source.statements"),
         QueryStatSourceDto::Slowlog => "Slowlog",
         QueryStatSourceDto::Local => "Local",
     }
@@ -226,7 +250,7 @@ pub fn status_symbol(status: arka_db_contract::health::HealthStatusDto) -> &'sta
 
 pub fn status_label(status: arka_db_contract::health::HealthStatusDto) -> &'static str {
     match status {
-        arka_db_contract::health::HealthStatusDto::Online => "En línea",
+        arka_db_contract::health::HealthStatusDto::Online => t("map.status.online"),
         arka_db_contract::health::HealthStatusDto::Error => "Error",
     }
 }
@@ -282,10 +306,10 @@ pub const ORDERS: [QueryStatOrderDto; 4] = [
 
 pub fn order_label(order: QueryStatOrderDto) -> &'static str {
     match order {
-        QueryStatOrderDto::Recent => "Recientes",
-        QueryStatOrderDto::Slowest => "Lentas",
-        QueryStatOrderDto::Frequent => "Frecuentes",
-        QueryStatOrderDto::Rows => "Filas",
+        QueryStatOrderDto::Recent => t("health.order.recent"),
+        QueryStatOrderDto::Slowest => t("health.order.slowest"),
+        QueryStatOrderDto::Frequent => t("health.order.frequent"),
+        QueryStatOrderDto::Rows => t("health.order.rows"),
     }
 }
 
@@ -416,9 +440,70 @@ pub fn sparkline_path(samples: &[f64], width: f64, height: f64) -> String {
         .join(" ")
 }
 
+/// Parte un texto en tramos numéricos y de texto para pintar solo las cifras en mono
+/// (`7 activas` → `7` en mono + ` activas` en la sans). Un tramo numérico empieza por un
+/// dígito y admite separadores de miles/decimales entre dígitos (`1.244`, `19,6`).
+pub fn numeric_runs(text: &str) -> Vec<(String, bool)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut runs: Vec<(String, bool)> = Vec::new();
+    let mut index = 0;
+    while index < chars.len() {
+        let numeric = chars[index].is_ascii_digit();
+        let mut run = String::new();
+        while index < chars.len() {
+            let c = chars[index];
+            let joins = numeric
+                && matches!(c, '.' | ',')
+                && chars.get(index + 1).is_some_and(char::is_ascii_digit)
+                && !run.is_empty();
+            if (c.is_ascii_digit() || joins) == numeric {
+                run.push(c);
+                index += 1;
+            } else {
+                break;
+            }
+        }
+        runs.push((run, numeric));
+    }
+    runs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lectura operativa: solo las cifras van en mono, el texto en la sans.
+    #[test]
+    fn f_15_1_only_numbers_are_monospaced() {
+        let runs = |text: &str| numeric_runs(text);
+        assert_eq!(
+            runs("7 activas"),
+            vec![("7".to_owned(), true), (" activas".to_owned(), false)]
+        );
+        assert_eq!(
+            runs("19,6 GB"),
+            vec![("19,6".to_owned(), true), (" GB".to_owned(), false)]
+        );
+        assert_eq!(
+            runs("39 / 200"),
+            vec![
+                ("39".to_owned(), true),
+                (" / ".to_owned(), false),
+                ("200".to_owned(), true)
+            ]
+        );
+        assert_eq!(runs("1.244"), vec![("1.244".to_owned(), true)]);
+        assert_eq!(runs("—"), vec![("—".to_owned(), false)]);
+        assert_eq!(
+            runs("v1."),
+            vec![
+                ("v".to_owned(), false),
+                ("1".to_owned(), true),
+                (".".to_owned(), false)
+            ]
+        );
+        assert!(runs("").is_empty());
+    }
     use arka_db_contract::health::{
         CacheStatsDto, ConnectionStatsDto, HealthStatusDto, QueryActivityDto,
     };
@@ -445,6 +530,24 @@ mod tests {
             first_seen: Some(0),
             last_seen: Some(1_000),
             source: QueryStatSourceDto::Statements,
+        }
+    }
+
+    #[test]
+    fn f_15_1_big_counts_are_compact_and_never_truncated() {
+        assert_eq!(format_compact(0), "0");
+        assert_eq!(format_compact(48_220), "48.220");
+        assert_eq!(format_compact(99_999), "99.999");
+        assert_eq!(format_compact(150_000), "150 k");
+        assert_eq!(format_compact(1_804_221), "1,8 M");
+        assert_eq!(format_compact(48_220_337), "48,2 M");
+        assert_eq!(format_compact(412_004_118), "412 M");
+        assert_eq!(format_compact(9_412_004_118), "9,4 G");
+        // Nunca más de cinco caracteres de cifra: cabe en la tarjeta sin «…».
+        for value in [123_456_789_012u64, 999_999, 999_949_999, u64::MAX] {
+            let text = format_compact(value);
+            let digits = text.split(' ').next().unwrap_or_default();
+            assert!(digits.chars().count() <= 5, "{value} → {text}");
         }
     }
 

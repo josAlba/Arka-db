@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::features::map::glyphs;
 use arka_db_contract::history::{AuditPageDto, HistoryPageDto, SavedQueryDto};
 use leptos::html::{Button, Div, Input};
 use leptos::prelude::*;
@@ -18,7 +19,7 @@ use super::model::{
     clamp_page, filter_audit, filter_history, filter_saved, format_count, format_duration,
     format_timestamp, history_state_class, history_state_label, history_state_symbol, next_page,
     outcome_class, outcome_label, outcome_symbol, page_offset, page_summary, parse_tags,
-    previous_page, risk_class, risk_counts, risk_label, risk_summary, risk_symbol,
+    previous_page, risk_class, risk_counts, risk_label, risk_summary, risk_symbol, saveable_sql,
     statement_kind_label, truncate_chars, validate_saved_query, GAP, PAGE_SIZE,
 };
 use crate::features::map::Workspace;
@@ -122,9 +123,8 @@ impl HistoryRuntime {
 
     fn load_history(self) {
         if !ipc::is_tauri() {
-            self.history_error.set(Some(
-                "El historial solo está disponible dentro de la app Tauri.".to_owned(),
-            ));
+            self.history_error
+                .set(Some(t("backup.history.tauri_only").to_owned()));
             self.history_loading.set(false);
             return;
         }
@@ -160,9 +160,8 @@ impl HistoryRuntime {
 
     fn load_saved(self) {
         if !ipc::is_tauri() {
-            self.saved_error.set(Some(
-                "Las consultas guardadas solo están disponibles dentro de la app Tauri.".to_owned(),
-            ));
+            self.saved_error
+                .set(Some(t("history.saved.tauri_only").to_owned()));
             self.saved_loading.set(false);
             return;
         }
@@ -191,9 +190,8 @@ impl HistoryRuntime {
 
     fn load_audit(self) {
         if !ipc::is_tauri() {
-            self.audit_error.set(Some(
-                "La auditoría solo está disponible dentro de la app Tauri.".to_owned(),
-            ));
+            self.audit_error
+                .set(Some(t("history.audit.tauri_only").to_owned()));
             self.audit_loading.set(false);
             return;
         }
@@ -232,9 +230,8 @@ impl HistoryRuntime {
             return;
         }
         if !ipc::is_tauri() {
-            self.notice.set(Some(
-                "Solo se puede limpiar el historial dentro de la app Tauri.".to_owned(),
-            ));
+            self.notice
+                .set(Some(t("history.clear.tauri_only").to_owned()));
             return;
         }
         let connection = self.connection.get_untracked();
@@ -246,8 +243,10 @@ impl HistoryRuntime {
                     self.confirm_clear.set(false);
                     self.clear_busy.set(false);
                     self.notice.set(Some(match connection_name {
-                        Some(connection) => format!("Historial de «{connection}» limpiado."),
-                        None => "Historial completo limpiado.".to_owned(),
+                        Some(connection) => {
+                            tf("history.cleared_connection", &[("connection", &connection)])
+                        }
+                        None => t("history.cleared_all").to_owned(),
                     }));
                     if self.page.get_untracked() == 0 {
                         self.load_history();
@@ -257,8 +256,10 @@ impl HistoryRuntime {
                 }
                 Err(error) => {
                     self.clear_busy.set(false);
-                    self.notice
-                        .set(Some(format!("No se pudo limpiar: {}", error.message())));
+                    self.notice.set(Some(tf(
+                        "history.clear_failed",
+                        &[("message", error.message())],
+                    )));
                 }
             }
         });
@@ -266,22 +267,22 @@ impl HistoryRuntime {
 
     fn delete_saved(self, id: String) {
         if !ipc::is_tauri() {
-            self.notice.set(Some(
-                "Solo se pueden borrar consultas guardadas dentro de la app Tauri.".to_owned(),
-            ));
+            self.notice
+                .set(Some(t("history.delete.tauri_only").to_owned()));
             return;
         }
         spawn_local(async move {
             match ipc::delete_saved_query(id).await {
                 Ok(()) => {
                     self.confirm_delete.set(None);
-                    self.notice
-                        .set(Some("Consulta guardada borrada.".to_owned()));
+                    self.notice.set(Some(t("history.deleted").to_owned()));
                     self.load_saved();
                 }
                 Err(error) => {
-                    self.notice
-                        .set(Some(format!("No se pudo borrar: {}", error.message())));
+                    self.notice.set(Some(tf(
+                        "history.delete_failed",
+                        &[("message", error.message())],
+                    )));
                 }
             }
         });
@@ -300,9 +301,8 @@ impl HistoryRuntime {
             }
         };
         if !ipc::is_tauri() {
-            self.save_error.set(Some(
-                "Guardar consultas solo está disponible dentro de la app Tauri.".to_owned(),
-            ));
+            self.save_error
+                .set(Some(t("history.save.tauri_only").to_owned()));
             return;
         }
         let folder = self.save_folder.get_untracked().trim().to_owned();
@@ -324,7 +324,7 @@ impl HistoryRuntime {
                     self.save_busy.set(false);
                     self.save_open.set(false);
                     self.save_error.set(None);
-                    self.notice.set(Some("Consulta guardada.".to_owned()));
+                    self.notice.set(Some(t("history.saved_notice").to_owned()));
                     self.load_saved();
                 }
                 Err(error) => {
@@ -340,18 +340,16 @@ fn copy_text(runtime: HistoryRuntime, text: &str) {
     let Some(window) = web_sys::window() else {
         runtime
             .notice
-            .set(Some("No se pudo acceder al portapapeles.".to_owned()));
+            .set(Some(t("history.clipboard_unavailable").to_owned()));
         return;
     };
     let promise = window.navigator().clipboard().write_text(text);
     spawn_local(async move {
         match JsFuture::from(promise).await {
-            Ok(_) => runtime
-                .notice
-                .set(Some("Consulta copiada al portapapeles.".to_owned())),
+            Ok(_) => runtime.notice.set(Some(t("history.copied").to_owned())),
             Err(_) => runtime
                 .notice
-                .set(Some("No se pudo copiar al portapapeles.".to_owned())),
+                .set(Some(t("history.copy_failed").to_owned())),
         }
     });
 }
@@ -364,9 +362,9 @@ fn open_in_editor(workspace: Workspace, runtime: HistoryRuntime, sql: String) {
     if workspace.open.get_untracked().is_some() {
         workspace.history_open.set(false);
     } else {
-        runtime.notice.set(Some(
-            "El SQL quedará pendiente en el editor hasta que abras una base.".to_owned(),
-        ));
+        runtime
+            .notice
+            .set(Some(t("history.sql_pending").to_owned()));
     }
 }
 
@@ -464,6 +462,9 @@ pub fn HistoryDialog() -> impl IntoView {
     });
     let escape = window_event_listener(leptos::ev::keydown, move |event| {
         if event.key() == "Escape" {
+            // El diálogo es dueño de `Esc`: el ERD no debe abandonar la base (#65).
+            event.prevent_default();
+            event.stop_immediate_propagation();
             if runtime.save_open.get_untracked() {
                 runtime.save_open.set(false);
                 runtime.save_error.set(None);
@@ -544,7 +545,7 @@ pub fn HistoryDialog() -> impl IntoView {
         let all_selected = runtime.connection.get().is_none();
         view! {
             <label class="history-filter">
-                <span class="history-filter__label">"Conexión"</span>
+                <span class="history-filter__label">{move || t("topbar.hit.connection")}</span>
                 <select
                     class="field history-filter__select"
                     prop:value=move || runtime.connection.get().unwrap_or_default()
@@ -713,14 +714,14 @@ pub fn HistoryDialog() -> impl IntoView {
                     <table class="history-table">
                         <thead>
                             <tr>
-                                <th scope="col">"Fecha"</th>
-                                <th scope="col">"Conexión"</th>
-                                <th scope="col">"SQL (redactado)"</th>
-                                <th scope="col">"Duración"</th>
-                                <th scope="col">"Filas"</th>
-                                <th scope="col">"Estado"</th>
-                                <th scope="col">"Tipo"</th>
-                                <th scope="col"><span class="arka-sr-only">"Acciones"</span></th>
+                                <th scope="col">{move || t("backup.date")}</th>
+                                <th scope="col">{move || t("topbar.hit.connection")}</th>
+                                <th scope="col">{move || t("health.col.sql")}</th>
+                                <th scope="col">{move || t("history.col.duration")}</th>
+                                <th scope="col">{move || t("health.order.rows")}</th>
+                                <th scope="col">{move || t("history.col.status")}</th>
+                                <th scope="col">{move || t("migration.filter.kind")}</th>
+                                <th scope="col"><span class="arka-sr-only">{move || t("common.actions")}</span></th>
                             </tr>
                         </thead>
                         <tbody>
@@ -734,13 +735,13 @@ pub fn HistoryDialog() -> impl IntoView {
                                     let open_sql = entry.sql_redacted.clone();
                                     let save_sql = entry.sql_redacted.clone();
                                     let save_connection = Some(entry.connection.clone());
-                                    let open_label = format!(
-                                        "Abrir en el editor: {}",
-                                        truncate_chars(&full, 40)
+                                    let open_label = tf(
+                                        "health.queries.open",
+                                        &[("sql", &truncate_chars(&full, 40))],
                                     );
-                                    let save_label = format!(
-                                        "Guardar como consulta: {}",
-                                        truncate_chars(&full, 40)
+                                    let save_label = tf(
+                                        "history.save_as",
+                                        &[("sql", &truncate_chars(&full, 40))],
                                     );
                                     let state_class = history_state_class(entry.state);
                                     let state_label = history_state_label(entry.state);
@@ -763,7 +764,7 @@ pub fn HistoryDialog() -> impl IntoView {
                                             <td class="arka-mono">{format_count(entry.rows)}</td>
                                             <td>
                                                 <span class=format!("history-state {state_class}") title=error>
-                                                    <span aria-hidden="true">{state_symbol}</span>
+                                                    <span aria-hidden="true">{glyphs::symbol(state_symbol, 12)}</span>
                                                     {state_label}
                                                 </span>
                                             </td>
@@ -775,7 +776,7 @@ pub fn HistoryDialog() -> impl IntoView {
                                                     aria-label=open_label
                                                     on:click=move |_| open_in_editor(workspace, runtime, open_sql.clone())
                                                 >
-                                                    "Abrir"
+                                                    {move || t("health.open")}
                                                 </button>
                                                 <button
                                                     type="button"
@@ -787,7 +788,7 @@ pub fn HistoryDialog() -> impl IntoView {
                                                         save_connection.clone(),
                                                     )
                                                 >
-                                                    "Guardar…"
+                                                    {move || t("history.save_ellipsis")}
                                                 </button>
                                             </td>
                                         </tr>
@@ -844,7 +845,7 @@ pub fn HistoryDialog() -> impl IntoView {
                                     disabled=!page_has_items
                                     on:click=move |_| runtime.confirm_clear.set(true)
                                 >
-                                    "Limpiar historial"
+                                    {move || t("history.clear")}
                                 </button>
                             }
                             .into_any()
@@ -857,8 +858,8 @@ pub fn HistoryDialog() -> impl IntoView {
     };
 
     let saved_panel = move || {
-        let current_sql = move || workspace.editor_sql.get().unwrap_or_default();
-        let has_current = move || !current_sql().trim().is_empty();
+        let current_sql = move || workspace.current_sql.with(|sql| saveable_sql(sql));
+        let has_current = move || current_sql().is_some();
         let toolbar = view! {
             <div class="history-toolbar">
                 {connection_select()}
@@ -866,7 +867,7 @@ pub fn HistoryDialog() -> impl IntoView {
                 <span class="history-toolbar__status" role="status" aria-live="polite">
                     {move || {
                         if runtime.saved_loading.get() {
-                            "Actualizando…".to_owned()
+                            t("common.refreshing").to_owned()
                         } else {
                             String::new()
                         }
@@ -878,14 +879,13 @@ pub fn HistoryDialog() -> impl IntoView {
                     disabled=move || !has_current()
                     title=move || {
                         if has_current() {
-                            "Guarda el SQL que hay ahora en el editor"
+                            t("history.save_current_title")
                         } else {
-                            "Abre una base y escribe SQL para guardarlo"
+                            t("history.save_current_disabled")
                         }
                     }
                     on:click=move |_| {
-                        let sql = current_sql();
-                        if !sql.trim().is_empty() {
+                        if let Some(sql) = current_sql() {
                             open_save_form(
                                 runtime,
                                 sql,
@@ -894,14 +894,14 @@ pub fn HistoryDialog() -> impl IntoView {
                         }
                     }
                 >
-                    "Guardar consulta actual"
+                    {move || t("history.save_current")}
                 </button>
                 <button
                     type="button"
                     class="button button--ghost"
                     on:click=move |_| runtime.load_saved()
                 >
-                    "Actualizar"
+                    {move || t("common.refresh")}
                 </button>
             </div>
         };
@@ -911,14 +911,14 @@ pub fn HistoryDialog() -> impl IntoView {
                 <div class="history-panel">
                     {toolbar}
                     <div class="history-error" role="alert" aria-live="assertive">
-                        <strong>"Consultas guardadas no disponibles"</strong>
+                        <strong>{move || t("history.saved.unavailable")}</strong>
                         <span>{message}</span>
                         <button
                             type="button"
                             class="button button--ghost"
                             on:click=move |_| runtime.load_saved()
                         >
-                            "Reintentar"
+                            {move || t("common.retry")}
                         </button>
                     </div>
                 </div>
@@ -929,7 +929,7 @@ pub fn HistoryDialog() -> impl IntoView {
             return view! {
                 <div class="history-panel">
                     {toolbar}
-                    <p class="history-empty" role="status">"Cargando consultas guardadas…"</p>
+                    <p class="history-empty" role="status">{move || t("history.saved.loading")}</p>
                 </div>
             }
             .into_any();
@@ -938,7 +938,7 @@ pub fn HistoryDialog() -> impl IntoView {
             return view! {
                 <div class="history-panel">
                     {toolbar}
-                    <p class="history-empty">"Sin datos de consultas guardadas."</p>
+                    <p class="history-empty">{move || t("history.saved.no_data")}</p>
                 </div>
             }
             .into_any();
@@ -946,10 +946,9 @@ pub fn HistoryDialog() -> impl IntoView {
 
         let entries = filter_saved(&list, &runtime.text.get());
         let empty = if list.is_empty() {
-            "Aún no has guardado consultas. Usa «Guardar…» en el historial o guarda el SQL actual."
-                .to_owned()
+            t("history.saved.empty").to_owned()
         } else {
-            "Ninguna consulta guardada coincide con el filtro.".to_owned()
+            t("history.saved.filter_empty").to_owned()
         };
 
         let table = if entries.is_empty() {
@@ -960,12 +959,12 @@ pub fn HistoryDialog() -> impl IntoView {
                     <table class="history-table">
                         <thead>
                             <tr>
-                                <th scope="col">"Nombre"</th>
-                                <th scope="col">"Carpeta"</th>
-                                <th scope="col">"Conexión"</th>
-                                <th scope="col">"Actualizada"</th>
-                                <th scope="col">"Etiquetas"</th>
-                                <th scope="col"><span class="arka-sr-only">"Acciones"</span></th>
+                                <th scope="col">{move || t("settings.profile.name")}</th>
+                                <th scope="col">{move || t("history.col.folder")}</th>
+                                <th scope="col">{move || t("topbar.hit.connection")}</th>
+                                <th scope="col">{move || t("history.col.updated")}</th>
+                                <th scope="col">{move || t("history.col.tags")}</th>
+                                <th scope="col"><span class="arka-sr-only">{move || t("common.actions")}</span></th>
                             </tr>
                         </thead>
                         <tbody>
@@ -986,15 +985,18 @@ pub fn HistoryDialog() -> impl IntoView {
                                         .connection
                                         .as_deref()
                                         .map(|connection| connection_name(workspace, connection))
-                                        .unwrap_or_else(|| "Sin conexión".to_owned());
+                                        .unwrap_or_else(|| t("map.status.offline").to_owned());
                                     let tags = entry.tags.clone();
-                                    let title = format!(
-                                        "Creada: {}",
-                                        format_timestamp(entry.created_at_unix_ms)
+                                    let title = tf(
+                                        "history.created",
+                                        &[("date", &format_timestamp(entry.created_at_unix_ms))],
                                     );
-                                    let open_label = format!("Abrir en el editor: {}", entry.name);
-                                    let copy_label = format!("Copiar la consulta: {}", entry.name);
-                                    let delete_label = format!("Borrar la consulta: {}", entry.name);
+                                    let open_label =
+                                        tf("health.queries.open", &[("sql", &entry.name)]);
+                                    let copy_label =
+                                        tf("history.copy_query", &[("name", &entry.name)]);
+                                    let delete_label =
+                                        tf("history.delete_query", &[("name", &entry.name)]);
                                     view! {
                                         <tr>
                                             <td class="history-table__name" title=title>{entry.name}</td>
@@ -1019,20 +1021,20 @@ pub fn HistoryDialog() -> impl IntoView {
                                             <td class="history-table__actions">
                                                 {if is_confirming {
                                                     view! {
-                                                        <span class="history-confirm__text">"¿Borrar?"</span>
+                                                        <span class="history-confirm__text">{move || t("history.delete_question")}</span>
                                                         <button
                                                             type="button"
                                                             class="button button--danger"
                                                             on:click=move |_| runtime.delete_saved(delete_id.clone())
                                                         >
-                                                            "Sí, borrar"
+                                                            {move || t("history.delete_yes")}
                                                         </button>
                                                         <button
                                                             type="button"
                                                             class="button button--ghost"
                                                             on:click=move |_| runtime.confirm_delete.set(None)
                                                         >
-                                                            "Cancelar"
+                                                            {move || t("common.cancel")}
                                                         </button>
                                                     }.into_any()
                                                 } else {
@@ -1043,7 +1045,7 @@ pub fn HistoryDialog() -> impl IntoView {
                                                             aria-label=open_label
                                                             on:click=move |_| open_in_editor(workspace, runtime, open_sql.clone())
                                                         >
-                                                            "Abrir"
+                                                            {move || t("health.open")}
                                                         </button>
                                                         <button
                                                             type="button"
@@ -1051,7 +1053,7 @@ pub fn HistoryDialog() -> impl IntoView {
                                                             aria-label=copy_label
                                                             on:click=move |_| copy_text(runtime, &copy_sql)
                                                         >
-                                                            "Copiar"
+                                                            {move || t("common.copy")}
                                                         </button>
                                                         <button
                                                             type="button"
@@ -1059,7 +1061,7 @@ pub fn HistoryDialog() -> impl IntoView {
                                                             aria-label=delete_label
                                                             on:click=move |_| runtime.confirm_delete.set(Some(confirm_id.clone()))
                                                         >
-                                                            "Borrar"
+                                                            {move || t("data.delete")}
                                                         </button>
                                                     }.into_any()
                                                 }}
@@ -1092,7 +1094,7 @@ pub fn HistoryDialog() -> impl IntoView {
                 <span class="history-toolbar__status" role="status" aria-live="polite">
                     {move || {
                         if runtime.audit_loading.get() {
-                            "Actualizando…".to_owned()
+                            t("common.refreshing").to_owned()
                         } else {
                             String::new()
                         }
@@ -1103,7 +1105,7 @@ pub fn HistoryDialog() -> impl IntoView {
                     class="button button--ghost"
                     on:click=move |_| runtime.load_audit()
                 >
-                    "Actualizar"
+                    {move || t("common.refresh")}
                 </button>
             </div>
         };
@@ -1113,14 +1115,14 @@ pub fn HistoryDialog() -> impl IntoView {
                 <div class="history-panel">
                     {toolbar}
                     <div class="history-error" role="alert" aria-live="assertive">
-                        <strong>"Auditoría no disponible"</strong>
+                        <strong>{move || t("history.audit.unavailable")}</strong>
                         <span>{message}</span>
                         <button
                             type="button"
                             class="button button--ghost"
                             on:click=move |_| runtime.load_audit()
                         >
-                            "Reintentar"
+                            {move || t("common.retry")}
                         </button>
                     </div>
                 </div>
@@ -1131,7 +1133,7 @@ pub fn HistoryDialog() -> impl IntoView {
             return view! {
                 <div class="history-panel">
                     {toolbar}
-                    <p class="history-empty" role="status">"Cargando auditoría…"</p>
+                    <p class="history-empty" role="status">{move || t("history.audit.loading")}</p>
                 </div>
             }
             .into_any();
@@ -1140,7 +1142,7 @@ pub fn HistoryDialog() -> impl IntoView {
             return view! {
                 <div class="history-panel">
                     {toolbar}
-                    <p class="history-empty">"Sin datos de auditoría."</p>
+                    <p class="history-empty">{move || t("history.audit.no_data")}</p>
                 </div>
             }
             .into_any();
@@ -1151,9 +1153,9 @@ pub fn HistoryDialog() -> impl IntoView {
         let counts = risk_counts(&page.items);
         let entries = filter_audit(&page.items, &runtime.text.get());
         let empty = if page.items.is_empty() {
-            "La auditoría está vacía: no hay acciones registradas.".to_owned()
+            t("history.audit.empty").to_owned()
         } else {
-            "Ninguna entrada de esta página coincide con el filtro.".to_owned()
+            t("history.filter_empty").to_owned()
         };
 
         let table = if entries.is_empty() {
@@ -1164,13 +1166,13 @@ pub fn HistoryDialog() -> impl IntoView {
                     <table class="history-table">
                         <thead>
                             <tr>
-                                <th scope="col">"Fecha"</th>
-                                <th scope="col">"Acción"</th>
-                                <th scope="col">"Riesgo"</th>
-                                <th scope="col">"Resultado"</th>
-                                <th scope="col">"Conexión"</th>
-                                <th scope="col">"SQL (redactado)"</th>
-                                <th scope="col">"Duración"</th>
+                                <th scope="col">{move || t("backup.date")}</th>
+                                <th scope="col">{move || t("history.col.action")}</th>
+                                <th scope="col">{move || t("migration.filter.risk")}</th>
+                                <th scope="col">{move || t("history.col.outcome")}</th>
+                                <th scope="col">{move || t("topbar.hit.connection")}</th>
+                                <th scope="col">{move || t("health.col.sql")}</th>
+                                <th scope="col">{move || t("history.col.duration")}</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -1206,13 +1208,13 @@ pub fn HistoryDialog() -> impl IntoView {
                                             </td>
                                             <td>
                                                 <span class=format!("history-risk {risk_class}")>
-                                                    <span aria-hidden="true">{risk_symbol}</span>
+                                                    <span aria-hidden="true">{glyphs::symbol(risk_symbol, 12)}</span>
                                                     {risk_label}
                                                 </span>
                                             </td>
                                             <td>
                                                 <span class=format!("history-state {outcome_class}")>
-                                                    <span aria-hidden="true">{outcome_symbol}</span>
+                                                    <span aria-hidden="true">{glyphs::symbol(outcome_symbol, 12)}</span>
                                                     {outcome_label}
                                                 </span>
                                             </td>
@@ -1236,7 +1238,7 @@ pub fn HistoryDialog() -> impl IntoView {
             <div class="history-panel">
                 {toolbar}
                 <p class="history-risk-summary" role="status">
-                    {format!("Riesgo en esta página: {}", risk_summary(counts))}
+                    {tf("history.risk_summary", &[("summary", &risk_summary(counts))])}
                 </p>
                 {table}
                 <div class="history-footer">{pager(total, page_index)}</div>
@@ -1253,7 +1255,7 @@ pub fn HistoryDialog() -> impl IntoView {
             .save_connection
             .get()
             .map(|connection| connection_name(workspace, &connection))
-            .unwrap_or_else(|| "Sin conexión asociada".to_owned());
+            .unwrap_or_else(|| t("history.no_connection").to_owned());
         let problem = validate_saved_query(&runtime.save_name.get(), &runtime.save_sql.get()).err();
         let problem_text = if runtime.save_name.get().trim().is_empty() {
             String::new()
@@ -1263,12 +1265,12 @@ pub fn HistoryDialog() -> impl IntoView {
         view! {
             <section class="history-save" aria-labelledby="history-save-title">
                 <div class="history-save__head">
-                    <h3 id="history-save-title">"Guardar consulta"</h3>
+                    <h3 id="history-save-title">{move || t("history.save_dialog")}</h3>
                     <span class="history-save__scope">{connection}</span>
                 </div>
                 <div class="history-save__grid">
                     <label class="history-field">
-                        <span>"Nombre"</span>
+                        <span>{move || t("settings.profile.name")}</span>
                         <input
                             node_ref=save_name_ref
                             class="field"
@@ -1283,7 +1285,7 @@ pub fn HistoryDialog() -> impl IntoView {
                         />
                     </label>
                     <label class="history-field">
-                        <span>"Carpeta (opcional)"</span>
+                        <span>{move || t("history.field.folder")}</span>
                         <input
                             class="field"
                             type="text"
@@ -1293,19 +1295,19 @@ pub fn HistoryDialog() -> impl IntoView {
                         />
                     </label>
                     <label class="history-field history-field--wide">
-                        <span>"Etiquetas (separadas por comas)"</span>
+                        <span>{move || t("history.field.tags")}</span>
                         <input
                             class="field"
                             type="text"
                             autocomplete="off"
-                            placeholder="ventas, semanal"
+                            placeholder=move || t("history.field.tags_placeholder")
                             prop:value=move || runtime.save_tags.get()
                             on:input=move |event| runtime.save_tags.set(event_target_value(&event))
                         />
                     </label>
                 </div>
                 <p class="history-save__hint">
-                    "Se guardará el SQL indicado. Guardar no ejecuta la consulta."
+                    {move || t("history.save_hint")}
                 </p>
                 {move || runtime.save_error.get().map(|message| view! {
                     <p class="history-save__error" role="alert">{message}</p>
@@ -1317,7 +1319,7 @@ pub fn HistoryDialog() -> impl IntoView {
                         disabled=move || runtime.save_busy.get() || problem.is_some()
                         on:click=move |_| runtime.save_query()
                     >
-                        {move || if runtime.save_busy.get() { "Guardando…" } else { "Guardar" }}
+                        {move || if runtime.save_busy.get() { t("wizard.saving") } else { t("common.save") }}
                     </button>
                     <button
                         type="button"
@@ -1327,7 +1329,7 @@ pub fn HistoryDialog() -> impl IntoView {
                             runtime.save_error.set(None);
                         }
                     >
-                        "Cancelar"
+                        {move || t("common.cancel")}
                     </button>
                     <span class="history-save__problem" role="status">
                         {problem_text}
@@ -1347,6 +1349,7 @@ pub fn HistoryDialog() -> impl IntoView {
                 aria-labelledby="history-title"
                 tabindex="-1"
                 node_ref=dialog_ref
+                on:keydown=crate::features::wizard::dialog::tab_trap(dialog_ref)
             >
                 <div class="settings-header history-header">
                     <div>
@@ -1362,7 +1365,7 @@ pub fn HistoryDialog() -> impl IntoView {
                             aria-label=move || t("history.close")
                             on:click=move |_| close()
                         >
-                            "✕"
+                            {crate::features::wizard::dialog::close_icon()}
                         </button>
                     </div>
                 </div>

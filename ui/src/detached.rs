@@ -2,7 +2,9 @@
 
 //! Modo «consulta sola» (F-06): la ventana independiente abre directamente el editor SQL.
 //!
-//! El parser de la URL es puro y se prueba sin DOM. La pantalla monta el mismo [`QueryPanel`]
+//! El parser de la URL es puro y se prueba sin DOM. La URL solo lleva conexión y base: el SQL
+//! nunca viaja en ella (#49); la ventana lo retira por IPC al abrirse y cada vez que la app le
+//! avisa con [`QUERY_SQL_DOM_EVENT`] de que se reabrió con SQL nuevo. La pantalla monta el mismo [`QueryPanel`]
 //! que la ventana principal, con un [`Workspace`] propio, para no duplicar lógica de edición,
 //! ejecución ni resultados.
 
@@ -20,8 +22,10 @@ use crate::ipc;
 pub struct DetachedQuery {
     pub connection: String,
     pub database: String,
-    pub sql: Option<String>,
 }
+
+/// Evento DOM con el que la app avisa de SQL nuevo para esta ventana (ver `app::query_window`).
+pub const QUERY_SQL_DOM_EVENT: &str = "arka-query-sql";
 
 /// Interpretación de `window.location.search`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,7 +38,7 @@ pub enum DetachedRoute {
     Invalid(&'static str),
 }
 
-/// Decodifica `%XX` sin convertir `+` en espacio: el SQL puede contener signos más literales.
+/// Decodifica `%XX` sin convertir `+` en espacio: los nombres pueden contener signos más.
 fn decode(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut output = Vec::with_capacity(bytes.len());
@@ -68,7 +72,9 @@ fn non_empty(value: Option<String>) -> Option<String> {
     value.filter(|value| !value.trim().is_empty())
 }
 
-/// Interpreta una cadena de consulta (`?detached=query&connection=…&database=…&sql=…`).
+/// Interpreta una cadena de consulta (`?detached=query&connection=…&database=…`).
+///
+/// Un parámetro `sql` se ignora: el SQL no se acepta por URL (#49).
 pub fn parse(search: &str) -> DetachedRoute {
     let search = search.strip_prefix('?').unwrap_or(search);
     if search.is_empty() {
@@ -78,7 +84,6 @@ pub fn parse(search: &str) -> DetachedRoute {
     let mut detached = None;
     let mut connection = None;
     let mut database = None;
-    let mut sql = None;
 
     for pair in search.split('&') {
         if pair.is_empty() {
@@ -89,7 +94,6 @@ pub fn parse(search: &str) -> DetachedRoute {
             "detached" => detached = Some(decode(value)),
             "connection" => connection = Some(decode(value)),
             "database" => database = Some(decode(value)),
-            "sql" => sql = Some(decode(value)),
             _ => {}
         }
     }
@@ -105,7 +109,6 @@ pub fn parse(search: &str) -> DetachedRoute {
     DetachedRoute::Query(DetachedQuery {
         connection,
         database,
-        sql: non_empty(sql),
     })
 }
 
@@ -148,10 +151,22 @@ pub fn DetachedScreen(query: DetachedQuery) -> impl IntoView {
     };
     workspace.open.set(Some(db.clone()));
 
-    let initial_sql = query.sql.clone().filter(|sql| !sql.trim().is_empty());
-    if let Some(sql) = initial_sql {
-        workspace.editor_sql.set(Some(sql));
-    }
+    // El SQL inicial y el de cada reapertura llegan por IPC, nunca por la URL (#49).
+    let take_sql = move || {
+        if !ipc::is_tauri() {
+            return;
+        }
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok(Some(sql)) = ipc::take_query_window_sql().await {
+                if !sql.trim().is_empty() {
+                    workspace.editor_sql.set(Some(sql));
+                }
+            }
+        });
+    };
+    take_sql();
+    let reopened = window_event_listener_untyped(QUERY_SQL_DOM_EVENT, move |_| take_sql());
+    on_cleanup(move || reopened.remove());
 
     Effect::new(move |_| {
         workspace.refresh();
@@ -213,8 +228,8 @@ pub fn DetachedScreen(query: DetachedQuery) -> impl IntoView {
             {move || match status.get() {
                 Status::Checking => view! {
                     <div class="detached-query__status" role="status">
-                        <h1>{t("query.title")}</h1>
-                        <p>{t("common.loading")}</p>
+                        <h1>{move || t("query.title")}</h1>
+                        <p>{move || t("common.loading")}</p>
                     </div>
                 }
                 .into_any(),
@@ -233,10 +248,10 @@ pub fn DetachedScreen(query: DetachedQuery) -> impl IntoView {
 pub fn DetachedFailure(message: String) -> impl IntoView {
     view! {
         <div class="detached-query__status" role="alert">
-            <h1>{t("query.title")}</h1>
+            <h1>{move || t("query.title")}</h1>
             <p>{message}</p>
             <button type="button" class="button button--primary" on:click=move |_| close_window()>
-                {t("detached.close")}
+                {move || t("detached.close")}
             </button>
         </div>
     }
@@ -247,40 +262,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn f_06_1_query_route_reads_connection_database_and_sql() {
-        let route = parse("?detached=query&connection=prod-1&database=shop&sql=select%201");
+    fn f_06_1_query_route_reads_connection_and_database() {
+        let route = parse("?detached=query&connection=prod-1&database=shop");
         assert_eq!(
             route,
             DetachedRoute::Query(DetachedQuery {
                 connection: "prod-1".to_owned(),
                 database: "shop".to_owned(),
-                sql: Some("select 1".to_owned()),
+            }),
+        );
+    }
+
+    /// #49: el SQL nunca se acepta por la URL, aunque alguien lo añada a mano.
+    #[test]
+    fn f_06_1_query_route_ignores_sql_in_the_url() {
+        let route = parse("?detached=query&connection=c&database=d&sql=drop%20table%20t");
+        assert_eq!(
+            route,
+            DetachedRoute::Query(DetachedQuery {
+                connection: "c".to_owned(),
+                database: "d".to_owned(),
             }),
         );
     }
 
     #[test]
     fn f_06_1_query_route_decodes_utf8_and_keeps_literal_plus() {
-        let route = parse("detached=query&connection=c%20local&database=a%26b&sql=a%2Bb+%C3%B1");
+        let route = parse("detached=query&connection=c%20local&database=a%2Bb+%C3%B1");
         assert_eq!(
             route,
             DetachedRoute::Query(DetachedQuery {
                 connection: "c local".to_owned(),
-                database: "a&b".to_owned(),
-                sql: Some("a+b+ñ".to_owned()),
-            }),
-        );
-    }
-
-    #[test]
-    fn f_06_1_query_route_accepts_missing_sql() {
-        let route = parse("?detached=query&connection=c&database=d");
-        assert_eq!(
-            route,
-            DetachedRoute::Query(DetachedQuery {
-                connection: "c".to_owned(),
-                database: "d".to_owned(),
-                sql: None,
+                database: "a+b+ñ".to_owned(),
             }),
         );
     }
@@ -313,13 +326,12 @@ mod tests {
 
     #[test]
     fn f_06_1_broken_percent_sequence_is_kept_literal() {
-        let route = parse("?detached=query&connection=c%2&database=d&sql=%ZZ");
+        let route = parse("?detached=query&connection=c%2&database=%ZZ");
         assert_eq!(
             route,
             DetachedRoute::Query(DetachedQuery {
                 connection: "c%2".to_owned(),
-                database: "d".to_owned(),
-                sql: Some("%ZZ".to_owned()),
+                database: "%ZZ".to_owned(),
             }),
         );
     }

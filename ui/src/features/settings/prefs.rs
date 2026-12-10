@@ -100,6 +100,14 @@ impl Preferences {
         }
     }
 
+    /// `(max_rows, statement_timeout_ms)` para `query.execute` (#46). El núcleo vuelve a acotar.
+    pub fn execution_limits(self) -> (Option<u32>, Option<u32>) {
+        (
+            Some(self.row_limit),
+            (self.statement_timeout_ms > 0).then_some(self.statement_timeout_ms),
+        )
+    }
+
     /// Mensaje listo para el comando. El backend vuelve a validar.
     pub fn command(self) -> SavePreferences {
         SavePreferences {
@@ -228,6 +236,17 @@ mod tests {
         assert_eq!(preferences.editor_font_size, 13);
         assert_eq!(preferences.row_limit, 10_000);
         assert_eq!(preferences.statement_timeout_ms, 0);
+    }
+
+    /// #46 · «Límite de filas» y «Timeout de sentencia» viajan en cada ejecución; 0 = sin timeout.
+    #[test]
+    fn f_07_2_execution_limits_come_from_the_saved_preferences() {
+        let mut preferences = Preferences::default();
+        assert_eq!(preferences.execution_limits(), (Some(10_000), None));
+
+        preferences.row_limit = 250;
+        preferences.statement_timeout_ms = 30_000;
+        assert_eq!(preferences.execution_limits(), (Some(250), Some(30_000)));
     }
 
     #[test]

@@ -13,6 +13,8 @@ use arka_db_contract::history::{
 };
 use arka_db_contract::query::StatementKindDto;
 
+use crate::i18n::{t, tf};
+
 /// Texto de relleno cuando falta un dato.
 pub const GAP: &str = "—";
 
@@ -84,9 +86,9 @@ pub fn history_state_symbol(state: QueryHistoryStateDto) -> &'static str {
 
 pub fn history_state_label(state: QueryHistoryStateDto) -> &'static str {
     match state {
-        QueryHistoryStateDto::Ok => "Correcta",
+        QueryHistoryStateDto::Ok => t("grid.outcome.ok"),
         QueryHistoryStateDto::Error => "Error",
-        QueryHistoryStateDto::Cancelled => "Cancelada",
+        QueryHistoryStateDto::Cancelled => t("grid.outcome.cancelled"),
     }
 }
 
@@ -115,15 +117,15 @@ pub fn risk_symbol(risk: AuditRiskDto) -> &'static str {
     match risk {
         AuditRiskDto::Read => "○",
         AuditRiskDto::Write => "✎",
-        AuditRiskDto::Destructive => "⚠",
+        AuditRiskDto::Destructive => "▲",
     }
 }
 
 pub fn risk_label(risk: AuditRiskDto) -> &'static str {
     match risk {
-        AuditRiskDto::Read => "Lectura",
-        AuditRiskDto::Write => "Escritura",
-        AuditRiskDto::Destructive => "Destructivo",
+        AuditRiskDto::Read => t("history.kind.read"),
+        AuditRiskDto::Write => t("history.kind.write"),
+        AuditRiskDto::Destructive => t("migration.risk.breaking"),
     }
 }
 
@@ -146,9 +148,9 @@ pub fn outcome_symbol(outcome: AuditOutcomeDto) -> &'static str {
 
 pub fn outcome_label(outcome: AuditOutcomeDto) -> &'static str {
     match outcome {
-        AuditOutcomeDto::Success => "Éxito",
+        AuditOutcomeDto::Success => t("history.outcome.success"),
         AuditOutcomeDto::Error => "Error",
-        AuditOutcomeDto::Cancelled => "Cancelada",
+        AuditOutcomeDto::Cancelled => t("grid.outcome.cancelled"),
     }
 }
 
@@ -268,13 +270,15 @@ pub fn clamp_page(page: u32, total: u64) -> u32 {
 pub fn page_summary(page: u32, total: u64) -> String {
     let count = page_count(total);
     if count == 0 {
-        "Sin entradas".to_owned()
+        t("history.page.empty").to_owned()
     } else {
-        format!(
-            "Página {} de {} · {} entradas",
-            clamp_page(page, total) + 1,
-            count,
-            format_count(total)
+        tf(
+            "history.page.summary",
+            &[
+                ("page", &(clamp_page(page, total) + 1).to_string()),
+                ("pages", &count.to_string()),
+                ("total", &format_count(total)),
+            ],
         )
     }
 }
@@ -294,27 +298,34 @@ pub fn previous_page(page: u32) -> Option<u32> {
 pub fn validate_query_name(name: &str) -> Result<String, String> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("Ponle un nombre a la consulta.".to_owned());
+        return Err(t("history.error.name").to_owned());
     }
     if name.chars().count() > MAX_NAME_CHARS {
-        return Err(format!(
-            "El nombre no puede superar los {MAX_NAME_CHARS} caracteres."
+        return Err(tf(
+            "history.error.name_long",
+            &[("max", &MAX_NAME_CHARS.to_string())],
         ));
     }
     if name
         .chars()
         .any(|ch| ch == '\0' || ch == '\n' || ch == '\r')
     {
-        return Err("El nombre contiene caracteres no válidos.".to_owned());
+        return Err(t("history.error.name_chars").to_owned());
     }
     Ok(name.to_owned())
+}
+
+/// SQL del editor que «Guardar consulta actual» puede guardar (#70): el texto tal cual, si no
+/// está vacío.
+pub fn saveable_sql(editor: &str) -> Option<String> {
+    (!editor.trim().is_empty()).then(|| editor.to_owned())
 }
 
 /// Valida lo imprescindible antes de enviar `SaveQuery`.
 pub fn validate_saved_query(name: &str, sql: &str) -> Result<String, String> {
     let name = validate_query_name(name)?;
     if sql.trim().is_empty() {
-        return Err("No hay SQL que guardar.".to_owned());
+        return Err(t("history.error.no_sql").to_owned());
     }
     Ok(name)
 }
@@ -363,41 +374,30 @@ pub fn risk_counts(entries: &[AuditEntryDto]) -> RiskCounts {
 /// Resumen legible del riesgo de la página; omite los recuentos a cero.
 pub fn risk_summary(counts: RiskCounts) -> String {
     let mut parts = Vec::new();
-    if counts.read > 0 {
-        parts.push(format!(
-            "{} {}",
+    for (count, one, many) in [
+        (
             counts.read,
-            if counts.read == 1 {
-                "lectura"
-            } else {
-                "lecturas"
-            }
-        ));
-    }
-    if counts.write > 0 {
-        parts.push(format!(
-            "{} {}",
+            "history.risk.read_one",
+            "history.risk.read_many",
+        ),
+        (
             counts.write,
-            if counts.write == 1 {
-                "escritura"
-            } else {
-                "escrituras"
-            }
-        ));
-    }
-    if counts.destructive > 0 {
-        parts.push(format!(
-            "{} {}",
+            "history.risk.write_one",
+            "history.risk.write_many",
+        ),
+        (
             counts.destructive,
-            if counts.destructive == 1 {
-                "destructiva"
-            } else {
-                "destructivas"
-            }
-        ));
+            "history.risk.destructive_one",
+            "history.risk.destructive_many",
+        ),
+    ] {
+        if count > 0 {
+            let key = if count == 1 { one } else { many };
+            parts.push(tf(key, &[("count", &count.to_string())]));
+        }
     }
     if parts.is_empty() {
-        "Sin acciones en esta página".to_owned()
+        t("history.no_actions").to_owned()
     } else {
         parts.join(" · ")
     }
@@ -408,7 +408,7 @@ fn decimal(value: f64) -> String {
     if let Some(integer) = text.strip_suffix(".0") {
         integer.to_owned()
     } else {
-        text.replace('.', ",")
+        crate::i18n::decimal_separator(&text)
     }
 }
 
@@ -451,6 +451,17 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn f_11_2_issue_70_the_editor_sql_is_saveable_when_it_has_content() {
+        assert_eq!(
+            saveable_sql("  SELECT 1  "),
+            Some("  SELECT 1  ".to_owned()),
+            "se guarda tal cual está en el editor"
+        );
+        assert_eq!(saveable_sql(""), None);
+        assert_eq!(saveable_sql(" \n\t "), None);
+    }
 
     fn history_entry(id: &str, sql: &str, state: QueryHistoryStateDto) -> QueryHistoryEntryDto {
         QueryHistoryEntryDto {
@@ -615,7 +626,8 @@ mod tests {
         assert_eq!(filter_audit(&entries, "query.execute error")[0].id, "2");
         assert_eq!(filter_audit(&entries, "destructivo").len(), 1);
 
-        assert_eq!(risk_symbol(AuditRiskDto::Destructive), "⚠");
+        // Rediseño: glifo de texto, no emoji (⚠ se pintaba como emoji en algunos sistemas).
+        assert_eq!(risk_symbol(AuditRiskDto::Destructive), "▲");
         assert_eq!(risk_label(AuditRiskDto::Write), "Escritura");
         assert_eq!(outcome_label(AuditOutcomeDto::Cancelled), "Cancelada");
         assert_eq!(outcome_class(AuditOutcomeDto::Success), "history-state--ok");

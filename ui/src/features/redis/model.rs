@@ -6,6 +6,8 @@
 
 use arka_db_contract::redis::{RedisKeyDto, RedisKeyPageDto};
 
+use crate::i18n::t;
+
 /// El historial de la consola conserva los últimos comandos, no todos.
 pub const MAX_HISTORY: usize = 50;
 
@@ -18,7 +20,7 @@ pub const VALUE_CHARS: usize = 400;
 /// TTL legible. `None` y cualquier valor negativo significan «sin caducidad» (Redis usa -1/-2).
 pub fn format_ttl(ttl_ms: Option<i64>) -> String {
     let Some(ms) = ttl_ms.filter(|ms| *ms >= 0) else {
-        return "sin TTL".to_owned();
+        return t("redis.no_ttl").to_owned();
     };
     if ms < 1_000 {
         return format!("{ms} ms");
@@ -63,12 +65,12 @@ pub fn kind_label(kind: &str) -> &'static str {
     match kind.to_ascii_lowercase().as_str() {
         "string" => "String",
         "hash" => "Hash",
-        "list" => "Lista",
+        "list" => t("redis.type.list"),
         "set" => "Set",
         "zset" => "ZSet",
         "stream" => "Stream",
-        "none" => "Ninguna",
-        _ => "Desconocido",
+        "none" => t("redis.type.none"),
+        _ => t("redis.type.unknown"),
     }
 }
 

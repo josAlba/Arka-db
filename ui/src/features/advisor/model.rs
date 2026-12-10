@@ -14,6 +14,7 @@ use arka_db_contract::advisor::{
 use arka_db_contract::health::MetricGapDto;
 
 use crate::features::health::model::gap_reason_label;
+use crate::i18n::t;
 
 /// Métrica del hueco que declara la IA no implementada.
 pub const GAP_AI: &str = "ai";
@@ -24,23 +25,23 @@ pub const DATA_GAP_METRICS: [&str; 4] = ["health.snapshot", "catalog", "queries"
 /// Texto visible de un tipo de hallazgo.
 pub fn kind_label(kind: FindingKindDto) -> &'static str {
     match kind {
-        FindingKindDto::MissingIndex => "Índice ausente",
-        FindingKindDto::UnusedIndex => "Índice sin uso",
-        FindingKindDto::RepeatedQuery => "Consulta repetida",
-        FindingKindDto::SlowQuery => "Consulta lenta",
+        FindingKindDto::MissingIndex => t("advisor.kind.missing_index"),
+        FindingKindDto::UnusedIndex => t("advisor.kind.unused_index"),
+        FindingKindDto::RepeatedQuery => t("advisor.kind.repeated_query"),
+        FindingKindDto::SlowQuery => t("advisor.kind.slow_query"),
         FindingKindDto::SelectStar => "SELECT *",
-        FindingKindDto::MissingPrimaryKey => "Sin clave primaria",
-        FindingKindDto::UnusedPredicate => "Predicado sin uso",
-        FindingKindDto::StaleStats => "Estadísticas desactualizadas",
+        FindingKindDto::MissingPrimaryKey => t("advisor.kind.no_pk"),
+        FindingKindDto::UnusedPredicate => t("advisor.kind.unused_predicate"),
+        FindingKindDto::StaleStats => t("advisor.kind.stale_stats"),
     }
 }
 
 /// Etiqueta textual de la gravedad; el color nunca es la única señal.
 pub fn severity_label(severity: SeverityDto) -> &'static str {
     match severity {
-        SeverityDto::Critical => "Crítica",
-        SeverityDto::Warning => "Aviso",
-        SeverityDto::Info => "Informativa",
+        SeverityDto::Critical => t("advisor.severity.critical"),
+        SeverityDto::Warning => t("advisor.severity.warning"),
+        SeverityDto::Info => t("advisor.severity.info"),
     }
 }
 
@@ -74,9 +75,9 @@ pub fn severity_rank(severity: SeverityDto) -> u8 {
 /// Etiqueta textual de la confianza.
 pub fn confidence_label(confidence: ConfidenceDto) -> &'static str {
     match confidence {
-        ConfidenceDto::High => "Alta",
-        ConfidenceDto::Medium => "Media",
-        ConfidenceDto::Low => "Baja",
+        ConfidenceDto::High => t("advisor.confidence.high"),
+        ConfidenceDto::Medium => t("advisor.confidence.medium"),
+        ConfidenceDto::Low => t("advisor.confidence.low"),
     }
 }
 
@@ -92,20 +93,20 @@ pub fn confidence_rank(confidence: ConfidenceDto) -> u8 {
 /// Origen de un hallazgo.
 pub fn finding_source_label(source: FindingSourceDto) -> &'static str {
     match source {
-        FindingSourceDto::Rules => "Reglas locales",
-        FindingSourceDto::Ai => "IA",
+        FindingSourceDto::Rules => t("advisor.source.rules"),
+        FindingSourceDto::Ai => t("advisor.source.ai"),
     }
 }
 
 /// Etiqueta legible de una fuente o hueco declarado por el backend.
 pub fn report_source_label(source: &str) -> String {
     match source {
-        "rules" => "Reglas locales".to_owned(),
-        "health" | "health.snapshot" => "Salud".to_owned(),
-        "schema" | "catalog" => "Esquema".to_owned(),
-        "engine-stats" | "queries" => "Estadísticas del motor".to_owned(),
-        "index-usage" => "Uso de índices".to_owned(),
-        "ai" => "IA".to_owned(),
+        "rules" => t("advisor.source.rules").to_owned(),
+        "health" | "health.snapshot" => t("health.title").to_owned(),
+        "schema" | "catalog" => t("schema.tab.schema").to_owned(),
+        "engine-stats" | "queries" => t("advisor.source.engine_stats").to_owned(),
+        "index-usage" => t("advisor.source.index_usage").to_owned(),
+        "ai" => t("advisor.source.ai").to_owned(),
         other => other.to_owned(),
     }
 }

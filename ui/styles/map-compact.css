@@ -1,0 +1,17 @@
+/* Cielo del mapa en ventanas estrechas: la leyenda y los atajos ceden sitio. */
+
+@media (max-width: 1100px) {
+  .sky-summary__keys {
+    display: none;
+  }
+
+  .sky-legend__mags {
+    grid-template-columns: repeat(2, auto);
+  }
+}
+
+@media (max-height: 700px) {
+  .sky-legend {
+    display: none;
+  }
+}

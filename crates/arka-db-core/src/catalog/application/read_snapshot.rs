@@ -31,21 +31,21 @@ impl ReadCatalogHandler {
 
 #[async_trait::async_trait]
 impl Handler<ReadCatalog> for ReadCatalogHandler {
-    async fn handle(&self, message: ReadCatalog, _ctx: &Ctx) -> AppResult<CatalogSnapshotDto> {
-        self.load(message.connection).await
+    async fn handle(&self, message: ReadCatalog, ctx: &Ctx) -> AppResult<CatalogSnapshotDto> {
+        self.load(message.connection, ctx).await
     }
 }
 
 #[async_trait::async_trait]
 impl Handler<RefreshCatalog> for ReadCatalogHandler {
-    async fn handle(&self, message: RefreshCatalog, _ctx: &Ctx) -> AppResult<CatalogSnapshotDto> {
-        self.load(message.connection).await
+    async fn handle(&self, message: RefreshCatalog, ctx: &Ctx) -> AppResult<CatalogSnapshotDto> {
+        self.load(message.connection, ctx).await
     }
 }
 
 impl ReadCatalogHandler {
     /// El motor no cachea: leer y refrescar comparten exactamente la misma introspección.
-    async fn load(&self, connection: String) -> AppResult<CatalogSnapshotDto> {
+    async fn load(&self, connection: String, ctx: &Ctx) -> AppResult<CatalogSnapshotDto> {
         let id = ConnectionId::new(connection)?;
         let profile = self.repository.find(&id)?.ok_or_else(|| {
             DomainError::new(
@@ -56,7 +56,7 @@ impl ReadCatalogHandler {
         })?;
 
         let secrets = self.secrets.resolve(&profile)?;
-        let snapshot = self.reader.snapshot(&profile, &secrets).await?;
+        let snapshot = self.reader.snapshot(&profile, &secrets, ctx).await?;
         Ok(snapshot_to_dto(&snapshot))
     }
 }
@@ -99,7 +99,11 @@ mod tests {
             &self,
             profile: &ConnectionProfile,
             _secrets: &ConnectionSecrets,
+            ctx: &Ctx,
         ) -> AppResult<CatalogSnapshot> {
+            if ctx.is_cancelled() {
+                return Err(DomainError::new("catalog.cancelled", "cancelado"));
+            }
             let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
             let schema = Schema::new("public", Vec::new())?;
             let database = Database::new(format!("db-{call}"), vec![schema])?;
@@ -159,5 +163,24 @@ mod tests {
 
         // Ambas son queries: el repositorio sigue con el mismo perfil.
         assert_eq!(repository.list().expect("listar").len(), 1);
+    }
+
+    #[test]
+    fn f_02_4_issue_64_the_handler_forwards_cancellation_to_the_reader() {
+        let reader = Arc::new(ChangingReader::new());
+        let (handler, _) = handler(Arc::clone(&reader));
+        let ctx = Ctx::new();
+        ctx.cancel();
+
+        let error = pollster::block_on(handler.handle(
+            RefreshCatalog {
+                connection: "conn-1".to_owned(),
+            },
+            &ctx,
+        ))
+        .expect_err("cancelado");
+
+        assert_eq!(error.code(), "catalog.cancelled");
+        assert_eq!(reader.calls(), 0);
     }
 }

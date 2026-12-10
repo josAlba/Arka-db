@@ -1,0 +1,186 @@
+/* Buttons --------------------------------------------------------------- */
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 32px;
+  padding: 6px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-8);
+  background: color-mix(in oklab, var(--bg-2) 70%, transparent);
+  color: var(--fg-1);
+  font-size: var(--text-13);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-quick),
+    border-color var(--motion-quick),
+    color var(--motion-quick),
+    box-shadow var(--motion-quick);
+}
+
+.button:hover:not(:disabled) {
+  background: var(--bg-3);
+  border-color: color-mix(in oklab, var(--accent) 70%, var(--line-strong));
+}
+
+.button:active:not(:disabled) {
+  background: var(--bg-2);
+}
+
+.button--primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 700;
+}
+
+.button--primary:hover:not(:disabled) {
+  border-color: var(--accent-hover);
+  background: var(--accent-hover);
+  box-shadow: 0 6px 18px color-mix(in oklab, var(--accent) 28%, transparent);
+}
+
+.button--primary:active:not(:disabled) {
+  background: var(--accent-pressed);
+}
+
+.button--ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--fg-2);
+}
+
+.button--ghost:hover:not(:disabled) {
+  border-color: var(--line);
+  color: var(--fg-1);
+}
+
+.button--danger {
+  border-color: color-mix(in oklab, var(--danger) 60%, transparent);
+  color: var(--danger);
+}
+
+.button--danger:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.button:disabled {
+  border-color: var(--line);
+  background: transparent;
+  color: var(--fg-3);
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+/* Connection icons ------------------------------------------------------ */
+
+.conn-icon {
+  flex: none;
+}
+
+.conn-icon__text {
+  fill: var(--bg-0);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 700;
+  text-anchor: middle;
+}
+
+.cluster__edit,
+.tree-row__edit {
+  flex: none;
+  border: 0;
+  background: none;
+  color: var(--fg-3);
+  cursor: pointer;
+  opacity: 0;
+}
+
+.cluster:hover .cluster__edit,
+.tree-row:hover .tree-row__edit,
+.cluster__edit:focus-visible,
+.tree-row__edit:focus-visible {
+  opacity: 1;
+}
+
+/* Acciones de una fila de conexión: solo al pasar el ratón, al enfocar o en la fila activa.
+   Van superpuestas (no reservan ancho), con un fundido a la izquierda sobre el nombre. */
+.tree-row__actions {
+  position: absolute;
+  top: 1px;
+  right: 4px;
+  bottom: 1px;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 0 2px 0 14px;
+  border-radius: var(--radius-8);
+  background: linear-gradient(to right, transparent, var(--bg-3) 12px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-quick);
+}
+
+.tree-row:hover .tree-row__actions,
+.tree-row:focus-within .tree-row__actions,
+.tree-row--selected .tree-row__actions,
+.tree-row__actions.is-active {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.tree-row__action {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 18px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg-2);
+  font-size: var(--text-13);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.tree-row__action:hover {
+  background: var(--bg-2);
+  color: var(--fg-1);
+}
+
+.tree-row__action:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+
+.tree-row__star {
+  font-size: var(--text-14);
+}
+
+.tree-row__action--on {
+  color: var(--brand-300);
+}
+
+.tree-row__action--danger:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+/* Sin hover (táctil), las acciones quedan siempre disponibles y ocupan su sitio en la fila:
+   el nombre se acorta con «…» en lugar de quedar tapado. */
+@media (hover: none) {
+  .tree-row__actions {
+    position: static;
+    flex: none;
+    padding-left: 2px;
+    background: transparent;
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+

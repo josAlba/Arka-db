@@ -9,7 +9,7 @@ use arka_db_core::catalog::application::CatalogReader;
 use arka_db_core::catalog::{CatalogSnapshot, CatalogState, Database, Schema};
 use arka_db_core::connections::ConnectionProfile;
 use arka_db_core::connections::{ConnectionSecrets, TlsMode};
-use arka_db_core::shared::{AppResult, Clock, DomainError};
+use arka_db_core::shared::{AppResult, Clock, Ctx, DomainError};
 
 pub struct InfluxDbCatalogReader {
     clock: Arc<dyn Clock>,
@@ -31,6 +31,7 @@ impl CatalogReader for InfluxDbCatalogReader {
         &self,
         profile: &ConnectionProfile,
         secrets: &ConnectionSecrets,
+        _ctx: &Ctx,
     ) -> AppResult<CatalogSnapshot> {
         let target = profile.location().server_target().ok_or_else(|| {
             DomainError::new(
@@ -42,7 +43,7 @@ impl CatalogReader for InfluxDbCatalogReader {
             TlsMode::Disable | TlsMode::Prefer => "http",
             TlsMode::Require | TlsMode::VerifyFull => "https",
         };
-        let base = format!("{scheme}://{}:{}", target.host(), target.port());
+        let base = format!("{scheme}://{}:{}", target.url_host(), target.port());
         let http = if profile.tls() == TlsMode::Require {
             reqwest::Client::builder()
                 .danger_accept_invalid_certs(true)

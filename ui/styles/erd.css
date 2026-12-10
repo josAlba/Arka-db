@@ -1,0 +1,862 @@
+/* ERD · placa estelar (F-04, #72, #75) ------------------------------------
+   El lienzo es un <canvas> pintado desde Rust con los tokens de tokens.css; aquí solo vive
+   el marco: cabecera con ruta, columna de tablas (espejo accesible), barra de herramientas,
+   leyenda de magnitudes, tooltip y barra de resumen. */
+
+.er-layout {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-0);
+  container-type: inline-size;
+}
+
+/* Ampliación a pantalla completa (F-04): tapa la app, deja los diálogos encima. */
+.er-layout--expanded {
+  position: fixed;
+  z-index: 8;
+}
+
+.er-icon {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Cabecera: volver, pestañas, ruta conexión › base y acciones -------------- */
+
+.er-header {
+  z-index: 2;
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--hairline);
+  background: var(--bg-1);
+}
+
+.er-header__group {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* Las acciones nunca se recortan: primero cede el estado, luego los textos pasan a solo
+   icono (con aria-label) en las consultas de contenedor de abajo. */
+.er-header__group--end {
+  flex-wrap: nowrap;
+  margin-left: auto;
+}
+
+.er-header__group--end > .button {
+  flex: none;
+}
+
+.er-query-reopen {
+  border-color: var(--brand-400);
+}
+
+.er-back {
+  padding-inline: 8px 12px;
+}
+
+.er-crumbs {
+  min-width: 0;
+}
+
+.er-crumbs ol {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.er-crumbs li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.er-crumbs li + li::before {
+  content: "›";
+  color: var(--fg-3);
+}
+
+.er-crumbs__connection {
+  max-width: 200px;
+  overflow: hidden;
+  color: var(--fg-2);
+  font-size: var(--text-13);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.er-crumbs__database {
+  max-width: 280px;
+  overflow: hidden;
+  color: var(--fg-1);
+  font-size: var(--text-16);
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.er-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-8);
+  background: var(--bg-0);
+}
+
+.er-tab {
+  min-height: 26px;
+  padding: 2px 12px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--fg-3);
+  font: inherit;
+  font-size: var(--text-12);
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-quick),
+    color var(--motion-quick);
+}
+
+.er-tab:hover:not(:disabled) {
+  color: var(--fg-1);
+}
+
+.er-tab[aria-selected="true"] {
+  background: var(--bg-3);
+  color: var(--fg-1);
+}
+
+.er-tab:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.er-tab:disabled {
+  color: var(--fg-3);
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.er-action__icon {
+  font-size: 1.05em;
+  line-height: 1;
+}
+
+.er-status {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-12);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.er-main {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+/* Placa: columna de tablas + carta ------------------------------------------ */
+
+.er-plate {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: 264px minmax(0, 1fr);
+  min-height: 0;
+}
+
+.er-index {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid var(--hairline);
+  background: var(--bg-1);
+}
+
+.er-index .column-header {
+  padding: var(--space-3) var(--space-4) var(--space-2);
+}
+
+/* El rótulo cabe en una línea junto al contador; si la columna es muy estrecha, «…». */
+.er-index .column-header h2 {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.er-index .column-header .count-badge {
+  flex: none;
+}
+
+.er-index__scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.er-index__scroll:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.er-index__track {
+  position: relative;
+}
+
+.er-index__empty {
+  margin: 0;
+  padding: var(--space-4);
+  color: var(--fg-3);
+  font-size: var(--text-13);
+}
+
+.er-row {
+  position: absolute;
+  right: 0;
+  left: 0;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-2);
+  height: 30px;
+  padding: 0 var(--space-4) 0 var(--space-3);
+  color: var(--fg-2);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-quick),
+    color var(--motion-quick),
+    opacity var(--motion-smooth);
+}
+
+.er-row:hover {
+  background: var(--bg-2);
+  color: var(--fg-1);
+}
+
+.er-row__star {
+  justify-self: center;
+  width: var(--mag-5);
+  height: var(--mag-5);
+  border-radius: 50%;
+  background: currentColor;
+  color: var(--fg-2);
+}
+
+.er-row--view .er-row__star {
+  border: 1.5px solid currentColor;
+  background: transparent;
+}
+
+.er-row__star[data-mag="0"] { width: var(--mag-0); height: var(--mag-0); }
+.er-row__star[data-mag="1"] { width: var(--mag-1); height: var(--mag-1); }
+.er-row__star[data-mag="2"] { width: var(--mag-2); height: var(--mag-2); }
+.er-row__star[data-mag="3"] { width: var(--mag-3); height: var(--mag-3); }
+.er-row__star[data-mag="4"] { width: var(--mag-4); height: var(--mag-4); }
+
+.er-row__name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-13);
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.er-row__schema {
+  color: var(--fg-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-11);
+}
+
+.er-row__mark {
+  display: inline-flex;
+  align-items: center;
+  color: var(--accent);
+}
+
+.er-row__card {
+  padding: 0 5px;
+  border: 1px solid var(--related);
+  border-radius: var(--radius-8);
+  color: var(--fg-1);
+  font-size: var(--text-11);
+  line-height: 16px;
+}
+
+.er-row__volume {
+  min-width: 40px;
+  color: var(--fg-3);
+  font-size: var(--text-11);
+  text-align: right;
+}
+
+/* Foco: seleccionada naranja intenso, relacionada ámbar, resto en niebla. */
+.er-row--selected {
+  background: var(--selection);
+  color: var(--fg-1);
+}
+
+.er-row--selected .er-row__star {
+  color: var(--brand-500);
+}
+
+.er-row--related {
+  color: var(--fg-1);
+}
+
+.er-row--related .er-row__star {
+  color: var(--related-ink);
+}
+
+.er-row--unrelated {
+  color: var(--fg-3);
+}
+
+.er-row--unrelated .er-row__star {
+  color: var(--rest);
+}
+
+/* Cursor de teclado (aria-activedescendant). */
+.er-row.is-active {
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+.er-index__scroll:focus-visible .er-row.is-active {
+  box-shadow: inset 0 0 0 2px var(--focus-ring);
+}
+
+/* Escenario: barra, carta, leyenda superpuesta y resumen. */
+.er-stage {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+
+.er-toolbar {
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--hairline);
+  background: var(--bg-1);
+}
+
+.er-toolbar__group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.er-toolbar__group--end {
+  margin-left: auto;
+}
+
+.er-tool {
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: var(--text-12);
+}
+
+.er-tool--icon {
+  width: 30px;
+  padding: 0;
+}
+
+.er-tool[aria-pressed="true"],
+.er-tool[aria-expanded="true"] {
+  border-color: var(--line-strong);
+  background: var(--bg-3);
+  color: var(--fg-1);
+}
+
+.er-zoom {
+  min-width: 52px;
+  color: var(--fg-2);
+  font-size: var(--text-12);
+  text-align: center;
+}
+
+.er-segmented {
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-8);
+  background: var(--bg-0);
+}
+
+.er-segmented__item {
+  min-height: 26px;
+  padding: 2px 10px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--fg-3);
+  font: inherit;
+  font-size: var(--text-12);
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-quick),
+    color var(--motion-quick);
+}
+
+.er-segmented__item:hover {
+  color: var(--fg-1);
+}
+
+.er-segmented__item[aria-pressed="true"] {
+  background: var(--bg-3);
+  color: var(--fg-1);
+}
+
+.er-segmented__item:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.er-select {
+  width: auto;
+  min-height: 30px;
+  padding: 4px 8px;
+  font-size: var(--text-12);
+}
+
+.er-menu {
+  position: relative;
+}
+
+.er-menu__list {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 230px;
+  padding: var(--space-1);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-12);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-2);
+}
+
+.er-menu__item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--radius-8);
+  background: transparent;
+  color: var(--fg-1);
+  font: inherit;
+  font-size: var(--text-13);
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.er-menu__item:hover,
+.er-menu__item:focus-visible {
+  background: var(--bg-3);
+  outline: none;
+}
+
+.er-menu__hint {
+  color: var(--fg-3);
+  font-size: var(--text-11);
+  font-weight: 400;
+}
+
+/* La carta: el canvas ocupa la celda; el foco de teclado se ve en el marco. */
+.er-sky {
+  position: relative;
+  grid-row: 2;
+  grid-column: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-0);
+  cursor: grab;
+  touch-action: none;
+}
+
+.er-sky:active {
+  cursor: grabbing;
+}
+
+.er-sky:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.er-sky__canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.er-tip {
+  position: absolute;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 320px;
+  padding: 6px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-12);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-2);
+  pointer-events: none;
+  transform: translate(14px, 14px);
+}
+
+.er-tip--flip {
+  transform: translate(calc(-100% - 14px), 14px);
+}
+
+.er-tip__title {
+  color: var(--fg-1);
+  font-size: var(--text-14);
+  line-height: 1.2;
+}
+
+.er-tip__detail {
+  color: var(--fg-2);
+  font-size: var(--text-11);
+}
+
+/* Leyenda: placa de carta superpuesta abajo a la izquierda. */
+.er-legend {
+  z-index: 3;
+  grid-row: 2;
+  grid-column: 1;
+  align-self: end;
+  justify-self: start;
+  display: grid;
+  gap: var(--space-2);
+  margin: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-12);
+  background: color-mix(in oklab, var(--bg-1) 92%, transparent);
+  pointer-events: none;
+}
+
+.er-legend .arka-label {
+  margin: 0;
+}
+
+.er-legend ul {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.er-legend__mags {
+  grid-template-columns: repeat(3, auto);
+  gap: 4px var(--space-3);
+}
+
+.er-legend__mags li,
+.er-legend__keys li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg-2);
+  font-size: var(--text-11);
+}
+
+.er-legend__star {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+}
+
+.er-legend__star::before {
+  content: "";
+  width: var(--mag-5);
+  height: var(--mag-5);
+  border-radius: 50%;
+  background: var(--fg-1);
+}
+
+.er-legend__star[data-mag="0"]::before { width: var(--mag-0); height: var(--mag-0); }
+.er-legend__star[data-mag="1"]::before { width: var(--mag-1); height: var(--mag-1); }
+.er-legend__star[data-mag="2"]::before { width: var(--mag-2); height: var(--mag-2); }
+.er-legend__star[data-mag="3"]::before { width: var(--mag-3); height: var(--mag-3); }
+.er-legend__star[data-mag="4"]::before { width: var(--mag-4); height: var(--mag-4); }
+
+.er-legend__keys {
+  grid-template-columns: repeat(2, auto);
+  gap: 4px var(--space-4);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--hairline);
+}
+
+.er-legend__glyph {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+}
+
+.er-legend__glyph--selected {
+  color: var(--accent);
+}
+
+.er-legend__glyph--related::before,
+.er-legend__glyph--rest::before,
+.er-legend__glyph--view::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.er-legend__glyph--related::before {
+  background: var(--related);
+}
+
+.er-legend__glyph--rest::before {
+  background: var(--rest);
+  opacity: 0.6;
+}
+
+.er-legend__glyph--view::before {
+  border: 1.5px solid var(--fg-1);
+}
+
+.er-legend__cards {
+  margin: 0;
+  color: var(--fg-3);
+  font-size: var(--text-11);
+}
+
+.er-summary {
+  display: flex;
+  gap: var(--space-4);
+  justify-content: space-between;
+  min-width: 0;
+  margin: 0;
+  padding: 6px var(--space-4);
+  border-top: 1px solid var(--hairline);
+  background: var(--bg-1);
+  color: var(--fg-2);
+  font-size: var(--text-12);
+  white-space: nowrap;
+}
+
+.er-summary__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.er-summary__keys {
+  flex: none;
+  color: var(--fg-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-11);
+}
+
+/* Datos como pestaña del espacio de trabajo (F-08), no como modal. */
+.data-tab {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+}
+
+.data-tab .data-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: auto;
+  padding: 0;
+  background: transparent;
+}
+
+.data-tab .data-sheet {
+  width: 100%;
+  height: 100%;
+  max-height: 100%;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* Estados de la vista ------------------------------------------------------ */
+
+.er-message {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--fg-3);
+}
+
+.er-loader {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  color: var(--fg-3);
+  font-size: var(--text-13);
+}
+
+.er-loader::before {
+  content: "";
+  width: 26px;
+  height: 26px;
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: er-spin 900ms linear infinite;
+}
+
+@keyframes er-spin {
+  to {
+    rotate: 360deg;
+  }
+}
+
+.er-message--error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-5);
+  color: var(--fg-2);
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .er-loader::before {
+    animation-duration: 2400ms;
+  }
+}
+
+/* Cabecera: el estado («Actualizado hace…») cede antes que ninguna acción. */
+@container (max-width: 1180px) {
+  .er-status {
+    display: none;
+  }
+}
+
+/* Después, las acciones pasan a solo icono antes de que nada se recorte. */
+@container (max-width: 1040px) {
+  .er-header__group--end .er-action__label {
+    display: none;
+  }
+
+  .er-header__group--end > .button {
+    min-width: 32px;
+    padding-inline: 8px;
+  }
+}
+
+/* Escenario estrecho (consulta abierta): la columna se estrecha pero nunca desaparece. */
+@container (max-width: 900px) {
+  .er-plate {
+    grid-template-columns: 208px minmax(0, 1fr);
+  }
+
+  /* Barra compacta: iconos con aria-label; el texto vuelve al ensanchar. */
+  .er-toolbar {
+    gap: var(--space-1) var(--space-2);
+    padding: 6px var(--space-2);
+  }
+
+  .er-tool__label {
+    display: none;
+  }
+
+  .er-tool {
+    min-width: 30px;
+    padding: 4px 7px;
+  }
+
+  .er-segmented__item {
+    padding: 2px 7px;
+  }
+
+  .er-summary__keys {
+    display: none;
+  }
+}
+
+@container (max-width: 620px) {
+  .er-action__label,
+  .er-status,
+  .er-legend {
+    display: none;
+  }
+
+  .er-plate {
+    grid-template-columns: 168px minmax(0, 1fr);
+  }
+
+  .er-row__volume {
+    display: none;
+  }
+
+  .er-crumbs .er-crumbs__connection {
+    display: none;
+  }
+
+  .er-crumbs li + li::before {
+    content: none;
+  }
+}
+
+@container (max-width: 520px) {
+  .er-plate {
+    grid-template-columns: 148px minmax(0, 1fr);
+  }
+
+  .er-row {
+    padding-right: var(--space-2);
+  }
+}

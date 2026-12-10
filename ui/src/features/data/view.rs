@@ -6,6 +6,7 @@
 //! `data.apply`. El SQL por clave primaria, la transacción, la política de solo lectura y la
 //! confirmación tipada son responsabilidad del backend; aquí solo se presentan y se piden.
 
+use crate::features::map::glyphs;
 use arka_db_contract::catalog::TableDto;
 use arka_db_contract::data::{DataApply, DataApplyResultDto, DataPageDto, DataPageQuery};
 use arka_db_contract::query::{CellValueDto, ColumnMetaDto};
@@ -21,6 +22,7 @@ use super::model::{
 };
 use crate::features::map::Workspace;
 use crate::features::tree::model::TableRef;
+use crate::i18n::{t, tf};
 use crate::ipc;
 
 /// Celda que se está editando en este momento.
@@ -164,9 +166,7 @@ impl DataRuntime {
 
     fn change_sort(self, workspace: Workspace, column: &str) {
         if self.navigation_locked() {
-            self.notice.set(Some(
-                "Aplica o descarta el borrador antes de ordenar.".to_owned(),
-            ));
+            self.notice.set(Some(t("data.locked.sort").to_owned()));
             return;
         }
         let next = next_sort(self.sort.get_untracked().as_ref(), column);
@@ -177,9 +177,7 @@ impl DataRuntime {
 
     fn previous_page(self, workspace: Workspace) {
         if self.navigation_locked() {
-            self.notice.set(Some(
-                "Aplica o descarta el borrador antes de paginar.".to_owned(),
-            ));
+            self.notice.set(Some(t("data.locked.page").to_owned()));
             return;
         }
         let Some(offset) = previous_page_offset(self.offset.get_untracked()) else {
@@ -191,9 +189,7 @@ impl DataRuntime {
 
     fn next_page(self, workspace: Workspace) {
         if self.navigation_locked() {
-            self.notice.set(Some(
-                "Aplica o descarta el borrador antes de paginar.".to_owned(),
-            ));
+            self.notice.set(Some(t("data.locked.page").to_owned()));
             return;
         }
         let next = self
@@ -208,9 +204,7 @@ impl DataRuntime {
 
     fn refresh(self, workspace: Workspace) {
         if self.navigation_locked() {
-            self.notice.set(Some(
-                "Aplica o descarta el borrador antes de actualizar.".to_owned(),
-            ));
+            self.notice.set(Some(t("data.locked.refresh").to_owned()));
             return;
         }
         self.apply_result.set(None);
@@ -270,8 +264,7 @@ impl DataRuntime {
             }
         };
         if matches!(value, CellValueDto::Null) && !column.nullable {
-            self.edit_error
-                .set(Some("Esta columna no admite NULL.".to_owned()));
+            self.edit_error.set(Some(t("data.not_nullable").to_owned()));
             return;
         }
 
@@ -330,10 +323,7 @@ impl DataRuntime {
             Ok(()) => {
                 self.confirm_delete.set(None);
                 self.editing.set(None);
-                self.notice.set(Some(
-                    "Fila marcada para borrar. Revisa el borrador y pulsa «Aplicar cambios»."
-                        .to_owned(),
-                ));
+                self.notice.set(Some(t("data.row.marked_live").to_owned()));
             }
             Err(error) => {
                 self.confirm_delete.set(None);
@@ -358,9 +348,7 @@ impl DataRuntime {
             return;
         };
         if self.editing.get_untracked().is_some() {
-            self.notice.set(Some(
-                "Pulsa Enter para aplicar la celda antes de aplicar la fila.".to_owned(),
-            ));
+            self.notice.set(Some(t("data.apply_cell_first").to_owned()));
             return;
         }
         let changes = self.draft.get_untracked();
@@ -374,7 +362,7 @@ impl DataRuntime {
         if info.read_only {
             self.apply_error.set(Some(DataIssue::new(
                 "data.read-only",
-                "La conexión está en solo lectura",
+                t("data.read_only_connection"),
             )));
             return;
         }
@@ -614,9 +602,11 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
 
     let permission_banner = move || match access.get() {
         Editability::Writable => None,
-        Editability::ReadOnly => Some(("Solo lectura", Editability::ReadOnly.explanation())),
+        Editability::ReadOnly => {
+            Some((t("sidebar.read_only"), Editability::ReadOnly.explanation()))
+        }
         Editability::NoPrimaryKey => Some((
-            "Solo lectura: sin PK",
+            t("data.read_only_no_pk"),
             Editability::NoPrimaryKey.explanation(),
         )),
     };
@@ -625,7 +615,7 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
         let Some(table) = workspace.selected.get() else {
             return view! {
                 <div class="data-state">
-                    <p>"No hay ninguna tabla seleccionada."</p>
+                    <p>{move || t("data.no_table")}</p>
                 </div>
             }
             .into_any();
@@ -649,7 +639,7 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                         <strong>{issue.title()}</strong>
                         <p>{issue.explanation()}</p>
                         <button type="button" class="button" on:click=move |_| runtime.load(workspace)>
-                            "Reintentar"
+                            {move || t("common.retry")}
                         </button>
                     </div>
                 }
@@ -658,14 +648,14 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
             if runtime.loading.get() {
                 return view! {
                     <div class="data-state data-state--fill" role="status">
-                        <p>"Leyendo datos…"</p>
+                        <p>{move || t("data.loading")}</p>
                     </div>
                 }
                 .into_any();
             }
             return view! {
                 <div class="data-state data-state--fill">
-                    <p>"Sin datos."</p>
+                    <p>{move || t("data.empty")}</p>
                 </div>
             }
             .into_any();
@@ -677,7 +667,7 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                     <strong>{issue.title()}</strong>
                     <p>{issue.explanation()}</p>
                     <button type="button" class="button" on:click=move |_| runtime.load(workspace)>
-                        "Reintentar"
+                        {move || t("common.retry")}
                     </button>
                 </div>
             }
@@ -685,7 +675,7 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
         });
 
         let summary = if runtime.loading.get() {
-            "Actualizando…".to_owned()
+            t("common.refreshing").to_owned()
         } else {
             page_summary(offset, page.rows.len(), page.total)
         };
@@ -705,15 +695,15 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                         <button
                             type="button"
                             class="data-grid__sort"
-                            aria-label=format!("Ordenar por {} ({})", name, type_label)
-                            title=format!("Tipo: {type_label}")
+                            aria-label=tf("data.sort_by", &[("name", &name), ("type", &type_label)])
+                            title=tf("data.type_title", &[("type", &type_label)])
                             disabled=locked
                             on:click=move |_| runtime.change_sort(workspace, &name)
                         >
                             <span class="data-grid__name">{label}</span>
                             <span class="data-grid__type">{type_label.clone()}</span>
                             {is_pk.then(|| view! {
-                                <span class="data-grid__pk" aria-label="Clave primaria">"PK"</span>
+                                <span class="data-grid__pk" aria-label=move || t("data.primary_key")>"PK"</span>
                             })}
                         </button>
                     </th>
@@ -744,13 +734,13 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                 );
                 let selection = dirty || deleted || row_editing;
                 let status = if deleted {
-                    "Marcada para borrar"
+                    t("data.row.marked")
                 } else if dirty {
-                    "Cambios pendientes"
+                    t("data.row.dirty")
                 } else if row_editing {
-                    "Fila en edición"
+                    t("data.row.editing")
                 } else {
-                    "Fila sin cambios"
+                    t("data.row.clean")
                 };
 
                 let cells = columns
@@ -773,19 +763,19 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                         let kind = cell_kind(&column.data_type);
                         let editable_cell = editable && !deleted && !is_pk && !applying;
                         let title = if is_pk {
-                            "Clave primaria: no se edita".to_owned()
+                            t("data.cell.pk").to_owned()
                         } else if !editable {
                             access
                                 .get()
                                 .explanation()
-                                .unwrap_or("Edición no disponible")
+                                .unwrap_or(t("data.cell.not_editable"))
                                 .to_owned()
                         } else if applying {
-                            "Espera a que termine la aplicación de cambios".to_owned()
+                            t("data.cell.applying").to_owned()
                         } else if deleted {
-                            "La fila está marcada para borrar".to_owned()
+                            t("data.cell.deleted").to_owned()
                         } else {
-                            format!("Doble clic para editar ({})", kind.hint())
+                            tf("data.cell.edit_hint", &[("kind", kind.hint())])
                         };
                         let cell_class = format!(
                             "data-cell {}{}{}",
@@ -794,11 +784,13 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                             if is_pk { " is-pk" } else { "" }
                         );
                         if is_editing {
-                            let aria = format!(
-                                "Editar {} de la fila {}, {}",
-                                column.name,
-                                number,
-                                kind.hint()
+                            let aria = tf(
+                                "data.cell.edit_aria",
+                                &[
+                                    ("column", &column.name),
+                                    ("number", &number.to_string()),
+                                    ("kind", kind.hint()),
+                                ],
                             );
                             let value_for_null = value.clone();
                             view! {
@@ -847,8 +839,8 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                                             type="button"
                                             class="data-cell-editor__null"
                                             aria-pressed=move || runtime.edit_null.get().to_string()
-                                            aria-label="Marcar el valor como NULL"
-                                            title="Marcar como NULL"
+                                            aria-label=move || t("data.cell.null_title")
+                                            title=move || t("data.cell.null")
                                             on:click=move |_| {
                                                 let next = !runtime.edit_null.get_untracked();
                                                 runtime.edit_null.set(next);
@@ -890,7 +882,7 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                                         {cell_text(&value)}
                                     </span>
                                     {changed.then(|| view! {
-                                        <span class="data-cell__badge" aria-label="Valor modificado">"●"</span>
+                                        <span class="data-cell__badge" aria-label=move || t("data.cell.changed")>"●"</span>
                                     })}
                                 </td>
                             }
@@ -902,14 +894,34 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                 let request_delete = draft_row.as_ref().is_none_or(|draft| !draft.is_delete());
                 view! {
                     <tr class=row_class aria-selected=selection.to_string() aria-label=status>
+                        // El estado de la fila va en la celda de número: tinte de fondo más
+                        // icono y etiqueta, nunca una barra lateral ni solo color.
                         <th scope="row" class="data-row__number">
-                            <span>{number}</span>
-                            {dirty.then(|| view! {
-                                <span class="data-row__badge data-row__badge--dirty">"editada"</span>
-                            })}
                             {deleted.then(|| view! {
-                                <span class="data-row__badge data-row__badge--delete">"borrar"</span>
+                                <span class="data-row__badge data-row__badge--delete">
+                                    <svg class="data-row__icon" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
+                                        <path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" />
+                                    </svg>
+                                    {move || t("data.row.delete_badge")}
+                                </span>
                             })}
+                            {dirty.then(|| view! {
+                                <span class="data-row__badge data-row__badge--dirty">
+                                    <svg class="data-row__icon" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
+                                        <path d="M3 13l1-3.5L11 2.5l2.5 2.5-7 7L3 13z" />
+                                    </svg>
+                                    "editada"
+                                </span>
+                            })}
+                            {(row_editing && !dirty && !deleted).then(|| view! {
+                                <span class="data-row__badge data-row__badge--editing">
+                                    <svg class="data-row__icon" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
+                                        <path d="M8 3v10M5.5 3h5M5.5 13h5" />
+                                    </svg>
+                                    "editando"
+                                </span>
+                            })}
+                            <span class="data-row__index">{format_count(number as u64)}</span>
                         </th>
                         {cells}
                         <td class="data-cell data-cell--actions">
@@ -920,14 +932,14 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                                         class="button button--ghost data-row__action"
                                         disabled=!editable || applying
                                         title=if editable && !applying {
-                                            "Marcar la fila para borrar"
+                                            t("data.row.delete_title")
                                         } else {
-                                            "La edición está deshabilitada"
+                                            t("data.row.disabled")
                                         }
-                                        aria-label=format!("Borrar la fila {number}")
+                                        aria-label=tf("data.row.delete_aria", &[("number", &number.to_string())])
                                         on:click=move |_| runtime.request_delete(row_index)
                                     >
-                                        "Borrar"
+                                        {move || t("data.delete")}
                                     </button>
                                 }
                                 .into_any()
@@ -937,14 +949,14 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                                         type="button"
                                         class="button button--ghost data-row__action"
                                         disabled=applying
-                                        title="Quitar la fila del borrador"
-                                        aria-label=format!("Quitar la fila {number} del borrador")
+                                        title=move || t("data.row.unmark_title")
+                                        aria-label=tf("data.row.unmark_aria", &[("number", &number.to_string())])
                                         on:click=move |_| {
                                             runtime.draft.update(|draft| draft.remove_row(row_index));
                                             runtime.notice.set(None);
                                         }
                                     >
-                                        "Quitar"
+                                        {move || t("data.unmark")}
                                     </button>
                                 }
                                 .into_any()
@@ -958,10 +970,10 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
         let empty = page.rows.is_empty().then(|| {
             view! {
                 <div class="data-state" role="status">
-                    <strong>"Sin filas"</strong>
-                    <p>"Esta página no tiene filas. Actualiza o vuelve a la página anterior."</p>
+                    <strong>{move || t("data.page.no_rows")}</strong>
+                    <p>{move || t("data.page.empty")}</p>
                     <button type="button" class="button" on:click=move |_| runtime.refresh(workspace)>
-                        "Actualizar"
+                        {move || t("common.refresh")}
                     </button>
                 </div>
             }
@@ -989,31 +1001,33 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                             class="button button--ghost"
                             disabled=locked
                             title=if locked {
-                                "Aplica o descarta el borrador antes de actualizar"
+                                t("data.locked.refresh_title")
                             } else {
-                                "Volver a leer la página actual"
+                                t("data.refresh_title")
                             }
                             on:click=move |_| runtime.refresh(workspace)
                         >
-                            "Actualizar"
+                            {move || t("common.refresh")}
                         </button>
                         <button
                             type="button"
                             class="button button--ghost"
                             disabled=locked || previous.is_none()
-                            aria-label="Página anterior"
+                            aria-label=move || t("data.page.previous_aria")
                             on:click=move |_| runtime.previous_page(workspace)
                         >
-                            "← Anterior"
+                            {glyphs::stroke(glyphs::ARROW_LEFT, 14)}
+                            <span>{move || t("data.page.previous")}</span>
                         </button>
                         <button
                             type="button"
                             class="button button--ghost"
                             disabled=locked || next.is_none()
-                            aria-label="Página siguiente"
+                            aria-label=move || t("data.page.next_aria")
                             on:click=move |_| runtime.next_page(workspace)
                         >
-                            "Siguiente →"
+                            <span>{move || t("data.page.next")}</span>
+                            {glyphs::stroke(glyphs::ARROW_RIGHT, 14)}
                         </button>
                     </div>
                 </div>
@@ -1026,12 +1040,12 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                 {empty}
                 {(!page.rows.is_empty()).then(|| view! {
                     <div class="data-grid__scroll">
-                        <table class="data-grid" aria-label=format!("Datos de {}", table.table)>
+                        <table class="data-grid" aria-label=tf("data.grid_aria", &[("table", &table.table)])>
                             <thead>
                                 <tr>
                                     <th scope="col" class="data-grid__th data-grid__th--number">"#"</th>
                                     {header}
-                                    <th scope="col" class="data-grid__th data-grid__th--actions">"Acciones"</th>
+                                    <th scope="col" class="data-grid__th data-grid__th--actions">{move || t("common.actions")}</th>
                                 </tr>
                             </thead>
                             <tbody>{rows}</tbody>
@@ -1040,8 +1054,8 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                 })}
 
                 <div class="data-footnote">
-                    <span>"Página de {PAGE_SIZE} filas. " {page.total.map(|total| format!("Total: {} filas.", format_count(total))).unwrap_or_else(|| "El total no está disponible.".to_owned())}</span>
-                    <span>"Insertar y duplicar todavía no están disponibles: el backend solo aplica UPDATE y DELETE por clave primaria."</span>
+                    <span>{tf("data.footnote.page", &[("size", &PAGE_SIZE.to_string())])} {page.total.map(|total| tf("data.footnote.total", &[("total", &format_count(total))])).unwrap_or_else(|| t("data.footnote.no_total").to_owned())}</span>
+                    <span>{move || t("data.footnote.limits")}</span>
                 </div>
             </div>
         }
@@ -1068,19 +1082,19 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
             view! {
                 <div class="data-result" role="status">
                     <div class="data-result__head">
-                        <strong>"Cambios aplicados"</strong>
+                        <strong>{move || t("data.applied")}</strong>
                         <span>{result_label(result.affected)}</span>
                         <button
                             type="button"
                             class="button button--ghost"
                             on:click=move |_| copy_sql(sql.clone())
                         >
-                            "Copiar SQL"
+                            {move || t("data.copy_sql")}
                         </button>
                     </div>
-                    <pre class="data-result__sql" aria-label="SQL ejecutado por el motor">{result.sql_preview.clone()}</pre>
+                    <pre class="data-result__sql" aria-label=move || t("data.executed_sql")>{result.sql_preview.clone()}</pre>
                     <p class="data-result__hint">
-                        "El SQL lo generó el backend con identificadores citados y valores parametrizados."
+                        {move || t("data.executed_sql_hint")}
                     </p>
                 </div>
             }
@@ -1090,7 +1104,7 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
         let confirmation = (production && !info.get().read_only).then(|| {
             view! {
                 <label class="data-confirm-typed">
-                    <span>{format!("Producción: escribe «{name}» para confirmar")}</span>
+                    <span>{tf("migration.typed_prompt", &[("name", &name)])}</span>
                     <input
                         class="field"
                         type="text"
@@ -1099,7 +1113,7 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                         on:input=move |event| runtime.confirm_typed.set(event_target_value(&event))
                     />
                     <span class=if confirmed { "data-confirm-typed__ok" } else { "data-confirm-typed__pending" }>
-                        {if confirmed { "Confirmación válida" } else { "Falta la confirmación exacta" }}
+                        {if confirmed { t("migration.confirm_valid") } else { t("migration.confirm_missing") }}
                     </span>
                 </label>
             }
@@ -1115,7 +1129,7 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                     <div class="data-draft__summary">
                         <strong>{summary.label()}</strong>
                         <span class="data-draft__hint">
-                            "Se envía en una sola transacción. El SQL exacto (con placeholders) se muestra al aplicar."
+                            {move || t("data.draft.hint")}
                         </span>
                     </div>
                     {confirmation}
@@ -1126,7 +1140,7 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                             disabled=move || runtime.apply_busy.get()
                             on:click=move |_| runtime.discard()
                         >
-                            "Descartar"
+                            {move || t("query.ai.discard")}
                         </button>
                         <button
                             type="button"
@@ -1134,16 +1148,16 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                             disabled=move || !can_apply()
                             title=move || {
                                 if runtime.apply_busy.get() {
-                                    "Aplicando cambios…"
+                                    t("data.applying_changes")
                                 } else if !confirmed {
-                                    "Escribe el nombre exacto de la conexión para confirmar"
+                                    t("data.type_name")
                                 } else {
-                                    "Aplicar el borrador al motor"
+                                    t("data.apply_title")
                                 }
                             }
                             on:click=move |_| runtime.apply(workspace)
                         >
-                            {move || if runtime.apply_busy.get() { "Aplicando…" } else { "Aplicar cambios" }}
+                            {move || if runtime.apply_busy.get() { t("data.applying") } else { t("data.apply") }}
                         </button>
                     </div>
                 </div>
@@ -1151,7 +1165,7 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
         });
 
         view! {
-            <div class="data-draft" role="region" aria-label="Borrador de cambios">
+            <div class="data-draft" role="region" aria-label=move || t("data.draft.aria")>
                 {result}
                 {apply_error}
                 {actions}
@@ -1172,17 +1186,15 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
         };
         let description = primary_key_description(&keys.get(), &page.columns, &values);
         view! {
-            <div class="data-confirm" role="alertdialog" aria-label="Confirmar borrado">
+            <div class="data-confirm" role="alertdialog" aria-label=move || t("data.delete.confirm_aria")>
                 <div>
-                    <strong>"¿Borrar esta fila?"</strong>
+                    <strong>{move || t("data.delete.question")}</strong>
                     <p>
-                        "Se enviará un DELETE con la clave primaria original"
                         {if description.is_empty() {
-                            String::new()
+                            t("data.delete.body").to_owned()
                         } else {
-                            format!(": {description}")
+                            tf("data.delete.body_with", &[("description", &description)])
                         }}
-                        ". Esta acción no se puede deshacer."
                     </p>
                 </div>
                 <div class="data-confirm__actions">
@@ -1191,14 +1203,14 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                         class="button button--ghost"
                         on:click=move |_| runtime.confirm_delete.set(None)
                     >
-                        "Cancelar"
+                        {move || t("common.cancel")}
                     </button>
                     <button
                         type="button"
                         class="button button--danger"
                         on:click=move |_| runtime.confirm_delete_row(workspace)
                     >
-                        "Marcar para borrar"
+                        {move || t("data.delete.mark")}
                     </button>
                 </div>
             </div>
@@ -1219,13 +1231,22 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
             >
                 <header class="data-sheet__header">
                     <div class="data-sheet__title">
-                        <h2 id="data-sheet-title">"Datos"</h2>
+                        <h2 id="data-sheet-title" class="arka-name">
+                            <span class="arka-sr-only">{move || t("data.sheet.title_prefix")}</span>
+                            {move || {
+                                workspace
+                                    .selected
+                                    .get()
+                                    .map(|table| table.table)
+                                    .unwrap_or_else(|| t("schema.tab.data").to_owned())
+                            }}
+                        </h2>
                         <p>
                             {move || {
                                 workspace.selected.get().map(|table| {
                                     format!(
-                                        "{} · {} · {}",
-                                        table.table, table.db.database, info.get().name
+                                        "{} › {}.{}",
+                                        info.get().name, table.db.database, table.schema
                                     )
                                 })
                             }}
@@ -1236,21 +1257,21 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                             "data-access data-access--{}",
                             if info.get().read_only { "locked" } else { "writable" }
                         )>
-                            {move || if info.get().read_only { "Solo lectura" } else { "Edición habilitada" }}
+                            {move || if info.get().read_only { t("sidebar.read_only") } else { t("data.editing_enabled") }}
                         </span>
                         <span class=move || format!(
                             "data-access data-access--{}",
                             if info.get().production { "prod" } else { "dev" }
                         )>
-                            {move || if info.get().production { "Producción" } else { "No producción" }}
+                            {move || if info.get().production { t("data.production") } else { t("data.not_production") }}
                         </span>
                         <button
                             type="button"
                             class="icon-button"
-                            aria-label="Cerrar datos"
+                            aria-label=move || t("data.close")
                             on:click=move |_| close()
                         >
-                            "✕"
+                            {glyphs::stroke(glyphs::CLOSE, 16)}
                         </button>
                     </div>
                 </header>
@@ -1264,8 +1285,8 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
 
                 {move || (info.get().production && !info.get().read_only).then(|| view! {
                     <div class="data-banner data-banner--prod" role="note">
-                        <strong>"Producción"</strong>
-                        <span>"Los cambios exigen el nombre exacto de la conexión en la barra del borrador."</span>
+                        <strong>{move || t("data.production")}</strong>
+                        <span>{move || t("data.production_hint")}</span>
                     </div>
                 })}
 

@@ -5,6 +5,7 @@
 pub mod clock;
 pub mod history_repository;
 pub mod ids;
+mod local_store;
 mod openrouter;
 pub mod profile_repository;
 mod secret_store;

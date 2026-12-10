@@ -1,7 +1,7 @@
 [package]
 name = "arka-db-ui"
 description = "Interfaz de Arka DB en Rust: Leptos CSR sobre Tauri 2, empaquetada con Trunk."
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 rust-version = "1.89"
 license = "GPL-3.0-or-later"
@@ -11,6 +11,12 @@ authors = ["Arka DB contributors"]
 # La UI es un workspace independiente: Trunk la compila a wasm32 y no debe
 # entrar en `cargo test --workspace` del motor.
 [workspace]
+
+[features]
+default = []
+# Modo demo: sin Tauri, el IPC se contesta con datos sintéticos dentro del WASM
+# (`trunk serve --features demo`). Nunca se activa en la app empaquetada.
+demo = []
 
 [dependencies]
 arka-db-contract = { path = "../crates/arka-db-contract" }
@@ -24,7 +30,7 @@ sha2 = "0.10"
 sqlparser = { version = "0.64", default-features = false, features = ["std"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "Clipboard", "CssStyleDeclaration", "Document", "DomRect", "Element", "HtmlAnchorElement", "HtmlElement", "HtmlInputElement", "KeyboardEvent", "Location", "MediaQueryList", "MouseEvent", "Navigator", "Node", "NodeList", "PointerEvent", "ResizeObserver", "ScrollIntoViewOptions", "ScrollLogicalPosition", "Url", "WheelEvent", "Window"] }
+web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "CanvasRenderingContext2d", "Clipboard", "CssStyleDeclaration", "Document", "DomRect", "Element", "HtmlAnchorElement", "HtmlCanvasElement", "HtmlElement", "HtmlInputElement", "KeyboardEvent", "Location", "MediaQueryList", "MouseEvent", "Navigator", "Node", "NodeList", "PointerEvent", "ResizeObserver", "ScrollIntoViewOptions", "ScrollLogicalPosition", "Storage", "TextMetrics", "Url", "WheelEvent", "Window"] }
 
 [profile.release]
 opt-level = "z"

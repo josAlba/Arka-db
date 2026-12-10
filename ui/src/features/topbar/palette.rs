@@ -127,7 +127,7 @@ const BACKUP: Action = Action {
     detail_key: "action.backup_detail",
     keywords: &[
         "copias",
-        "copias de seguridad",
+        "copias de seguridad", // i18n-ignore: sinónimo de búsqueda
         "backup",
         "backups",
         "respaldo",
@@ -303,8 +303,8 @@ fn glyph(action: ActionId) -> &'static str {
         ActionId::Optimize => "✦",
         ActionId::History => "◷",
         ActionId::Backup => "▣",
-        ActionId::Settings => "⚙",
-        ActionId::Assistant => "✳",
+        ActionId::Settings => "≡",
+        ActionId::Assistant => "✧",
         ActionId::ThemeDark => "◐",
         ActionId::ThemeLight => "○",
         ActionId::ThemeSystem => "◑",
@@ -343,7 +343,7 @@ fn run_action(workspace: Workspace, shell: Shell, action: ActionId) {
         ActionId::ThemeDark => shell.set_theme("dark"),
         ActionId::ThemeLight => shell.set_theme("light"),
         ActionId::ThemeSystem => shell.set_theme("system"),
-        ActionId::RunQuery => workspace.run_requested.update(|count| *count += 1),
+        ActionId::RunQuery => workspace.request_run(),
     }
 }
 
@@ -539,7 +539,7 @@ pub fn CommandPalette() -> impl IntoView {
                             let list = entries.get();
                             if list.is_empty() {
                                 return view! {
-                                    <p class="command-palette__empty" role="status">{t("palette.empty")}</p>
+                                    <p class="command-palette__empty" role="status">{move || t("palette.empty")}</p>
                                 }
                                 .into_any();
                             }
@@ -587,7 +587,7 @@ pub fn CommandPalette() -> impl IntoView {
                                                 >
                                                     <span class="command-palette__icon" aria-hidden="true">
                                                         {entry.glyph.map(|glyph| view! {
-                                                            <span class="command-palette__glyph">{glyph}</span>
+                                                            <span class="command-palette__glyph" aria-hidden="true">{crate::features::map::glyphs::symbol(glyph, 14)}</span>
                                                         })}
                                                         {logo.map(|svg| view! {
                                                             <Logo
@@ -650,6 +650,35 @@ mod tests {
         .into_iter()
         .map(|action| action.id)
         .collect()
+    }
+
+    /// #74 / rediseño: los glifos de la paleta son texto, nunca emoji (⚙, ✳ se pintaban
+    /// como emoji en algunos sistemas).
+    #[test]
+    fn palette_glyphs_are_text_not_emoji() {
+        const EMOJI_PRONE: [char; 6] = ['⚙', '✳', '⚠', '⛔', '🔒', '⭐'];
+        for action in [
+            ActionId::NewConnection,
+            ActionId::Home,
+            ActionId::Health,
+            ActionId::Optimize,
+            ActionId::History,
+            ActionId::Backup,
+            ActionId::Settings,
+            ActionId::Assistant,
+            ActionId::ThemeDark,
+            ActionId::ThemeLight,
+            ActionId::ThemeSystem,
+            ActionId::RunQuery,
+        ] {
+            let text = super::glyph(action);
+            assert!(
+                !text
+                    .chars()
+                    .any(|c| EMOJI_PRONE.contains(&c) || c as u32 >= 0x1F000),
+                "{action:?} usa un glifo emoji: {text}"
+            );
+        }
     }
 
     #[test]

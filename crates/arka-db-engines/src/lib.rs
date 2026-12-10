@@ -18,6 +18,7 @@ use arka_db_core::shared::{AppResult, Ctx, DomainError};
 mod backup;
 mod backup_router;
 mod catalog_router;
+mod connect_guard;
 mod data_router;
 mod data_sql;
 mod driver_registry;
@@ -216,6 +217,43 @@ impl<'a> PhaseTimeline<'a> {
 
 fn elapsed_ms(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Tiempo máximo de una sentencia (F-07.2, #46).
+///
+/// El vigilante de cancelación de cada adaptador lo consulta junto al `Ctx`: al vencer, pide al
+/// motor que corte la sentencia (`pg_cancel`, `KILL QUERY`, `sqlite3_interrupt`) y deja marcado
+/// que el corte fue por tiempo, para devolver `query.timeout` y no un error genérico del driver.
+pub(crate) struct StatementDeadline {
+    deadline: Option<Instant>,
+    fired: std::sync::atomic::AtomicBool,
+}
+
+impl StatementDeadline {
+    pub(crate) fn start(options: &arka_db_core::query::QueryOptions) -> Self {
+        Self {
+            deadline: options
+                .statement_timeout()
+                .map(|timeout| Instant::now() + timeout),
+            fired: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// `true` si el tiempo ya venció; desde entonces [`Self::fired`] también es `true`.
+    pub(crate) fn expired(&self) -> bool {
+        let expired = self
+            .deadline
+            .is_some_and(|deadline| Instant::now() >= deadline);
+        if expired {
+            self.fired.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        expired
+    }
+
+    /// `true` si el vigilante ya cortó la sentencia por tiempo.
+    pub(crate) fn fired(&self) -> bool {
+        self.fired.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 #[cfg(test)]

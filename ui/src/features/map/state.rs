@@ -23,9 +23,12 @@ pub enum QueryPlacement {
     Right,
     /// Franja horizontal encima del mapa y del grafo.
     Top,
+    /// Maximizada: ocupa todo el centro (el stage) y deja visible la columna izquierda.
+    Center,
 }
 
 impl QueryPlacement {
+    /// Ubicaciones acopladas que ofrece el conmutador; `Center` va en su propio botón.
     pub const ALL: [Self; 2] = [Self::Right, Self::Top];
 
     /// Clave i18n del botón que acopla el panel en esta ubicación.
@@ -33,6 +36,44 @@ impl QueryPlacement {
         match self {
             Self::Right => "query.placement.right",
             Self::Top => "query.placement.top",
+            Self::Center => "query.placement.center",
+        }
+    }
+
+    /// Clave estable para recordar la ubicación entre sesiones.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Right => "right",
+            Self::Top => "top",
+            Self::Center => "center",
+        }
+    }
+
+    /// Ubicación guardada; lo desconocido vuelve a la de por defecto.
+    pub fn from_key(key: &str) -> Self {
+        match key {
+            "top" => Self::Top,
+            "center" => Self::Center,
+            _ => Self::Right,
+        }
+    }
+
+    pub const fn is_center(self) -> bool {
+        matches!(self, Self::Center)
+    }
+
+    /// Maximizar/restaurar (Ctrl/⌘+Mayús+M): desde un acople va al centro recordando el
+    /// acople; desde el centro vuelve al acople recordado. Devuelve `(nueva, recordada)`.
+    pub const fn maximize_toggle(self, docked: Self) -> (Self, Self) {
+        match self {
+            Self::Center => (
+                match docked {
+                    Self::Center => Self::Right,
+                    other => other,
+                },
+                docked,
+            ),
+            other => (Self::Center, other),
         }
     }
 
@@ -44,7 +85,7 @@ impl QueryPlacement {
     pub const fn toggle(self) -> Self {
         match self {
             Self::Right => Self::Top,
-            Self::Top => Self::Right,
+            Self::Top | Self::Center => Self::Right,
         }
     }
 }
@@ -97,12 +138,21 @@ pub struct Workspace {
     pub optimize_open: RwSignal<bool>,
     /// SQL que «Abrir en el editor» deja pendiente; el panel lo consume y lo limpia.
     pub editor_sql: RwSignal<Option<String>>,
+    /// SQL visible ahora en el editor; el panel lo escribe en cada edición y lo vacía al
+    /// desmontarse. Lo lee «Guardar consulta actual» (#70).
+    pub current_sql: RwSignal<String>,
     /// Ubicación del panel de consulta (derecha o arriba); no remonta el panel.
     pub query_placement: RwSignal<QueryPlacement>,
     /// El panel de consulta está visible dentro de la base abierta (F-06).
     pub query_visible: RwSignal<bool>,
+    /// Último acople lateral o superior, al que vuelve «Restaurar» desde el centro.
+    pub query_docked: RwSignal<QueryPlacement>,
     /// Ancho del panel de consulta acoplado a la derecha, en píxeles.
     pub query_width: RwSignal<f64>,
+    /// Alto del editor SQL sobre los resultados, en píxeles.
+    pub editor_height: RwSignal<f64>,
+    /// Ancho de la columna izquierda (servidores, tablas), en píxeles.
+    pub sidebar_width: RwSignal<f64>,
     /// Alto del panel de consulta acoplado arriba, en píxeles.
     pub query_height: RwSignal<f64>,
     /// Ancho del asistente acoplado a la derecha, en píxeles (F-14).
@@ -113,8 +163,12 @@ pub struct Workspace {
     pub schema_expanded: RwSignal<bool>,
     /// Alto del panel de Salud acoplado abajo (F-15).
     pub health_height: RwSignal<f64>,
-    /// Petición de ejecución desde la paleta; el panel consume el incremento.
-    pub run_requested: RwSignal<u64>,
+    /// Petición pendiente de ejecución desde la paleta (#51).
+    ///
+    /// Solo se usa con [`Workspace::request_run`] y [`Workspace::take_run_request`]: se consume
+    /// una vez y se descarta al cambiar de base o volver al mapa, para que un remontaje del
+    /// panel nunca ejecute nada que la persona no pidió en ese momento.
+    pub run_requested: RwSignal<bool>,
     /// Conexión desbloqueada para escritura en esta sesión (F-01.3). La comparten el editor
     /// SQL y el explorador de datos: el backend mantiene el desbloqueo real por sesión.
     pub unlocked: RwSignal<Option<String>>,
@@ -145,15 +199,19 @@ impl Workspace {
             history_open: RwSignal::new(false),
             optimize_open: RwSignal::new(false),
             editor_sql: RwSignal::new(None),
+            current_sql: RwSignal::new(String::new()),
             query_placement: RwSignal::new(QueryPlacement::default()),
             query_visible: RwSignal::new(true),
+            query_docked: RwSignal::new(QueryPlacement::Right),
             query_width: RwSignal::new(620.0),
+            editor_height: RwSignal::new(220.0),
+            sidebar_width: RwSignal::new(320.0),
             query_height: RwSignal::new(320.0),
             assistant_width: RwSignal::new(380.0),
             assistant_height: RwSignal::new(240.0),
             schema_expanded: RwSignal::new(false),
-            health_height: RwSignal::new(420.0),
-            run_requested: RwSignal::new(0),
+            health_height: RwSignal::new(560.0),
+            run_requested: RwSignal::new(false),
             unlocked: RwSignal::new(None),
             selected: RwSignal::new(None),
             origin: RwSignal::new((50.0, 50.0)),
@@ -416,21 +474,71 @@ impl Workspace {
             })
     }
 
+    /// `true` si la base abierta admite consultas (#77: InfluxDB es solo catálogo).
+    pub fn queries_supported(self) -> bool {
+        let engine = self
+            .open
+            .with(|open| open.as_ref().map(|db| db.connection.clone()))
+            .and_then(|connection| self.engine_of(&connection));
+        supports_queries(engine)
+    }
+
+    /// «Ejecutar consulta» desde la paleta: solo tiene sentido con una base abierta que admita
+    /// consultas.
+    pub fn request_run(self) {
+        if self.open.with_untracked(Option::is_some) && self.queries_supported() {
+            self.run_requested.set(true);
+        }
+    }
+
+    /// Consume la petición pendiente; devuelve `true` una sola vez por petición.
+    pub fn take_run_request(self) -> bool {
+        let pending = self.run_requested.get_untracked();
+        if pending {
+            self.run_requested.set(false);
+        }
+        pending
+    }
+
     pub fn enter(self, db: DbRef) {
         self.load_catalog(db.connection.clone());
+        let engine = self.engine_of(&db.connection);
         // Redis abre su propia vista; pedirle un grafo ER solo generaría un error.
-        if self.engine_of(&db.connection) != Some(EngineKindDto::Redis) {
+        if engine != Some(EngineKindDto::Redis) {
             self.load_graph(db.clone());
         }
-        // Entrar en una base vuelve a mostrar la consulta aunque se hubiera ocultado.
-        self.query_visible.set(true);
+        self.open_database(db);
+        // InfluxDB es catálogo Beta (#77): se ve su esquema, pero no se abre la consulta.
+        if !supports_queries(engine) {
+            self.query_visible.set(false);
+        }
+    }
+
+    /// Transición de estado de [`Workspace::enter`], sin E/S: si la base es otra, la abre y
+    /// muestra la consulta. Con la misma base (p. ej. al seleccionar una de sus tablas) no
+    /// toca nada: una consulta oculta sigue oculta.
+    fn open_database(self, db: DbRef) {
         if self.open.get_untracked().as_ref() != Some(&db) {
+            // Entrar en otra base vuelve a mostrar la consulta aunque se hubiera ocultado.
+            self.query_visible.set(true);
+            // Una petición de ejecución era para la base anterior, nunca para esta.
+            self.run_requested.set(false);
             self.selected.set(None);
             self.open.set(Some(db));
         }
     }
 
+    /// `true` si hay un diálogo u overlay del espacio de trabajo abierto (conexión, Salud,
+    /// Historial o asesor). Mientras lo haya, `Esc` es suyo y no abandona la base (#65).
+    pub fn overlay_open_untracked(self) -> bool {
+        self.dialog.with_untracked(Option::is_some)
+            || self.health_open.get_untracked()
+            || self.history_open.get_untracked()
+            || self.optimize_open.get_untracked()
+    }
+
     pub fn leave(self) {
+        self.run_requested.set(false);
         self.selected.set(None);
         self.open.set(None);
         self.schema_expanded.set(false);
@@ -472,6 +580,12 @@ impl Default for Workspace {
     }
 }
 
+/// Motores que admiten el panel de consulta. InfluxDB está en Beta solo como catálogo (#77);
+/// mientras el resumen de conexiones carga (`None`) no se bloquea nada.
+pub fn supports_queries(engine: Option<EngineKindDto>) -> bool {
+    engine != Some(EngineKindDto::Influxdb)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -509,12 +623,150 @@ mod tests {
     }
 
     #[test]
+    fn f_06_1_maximize_goes_to_the_center_and_restores_the_dock() {
+        assert_eq!(
+            QueryPlacement::Right.maximize_toggle(QueryPlacement::Right),
+            (QueryPlacement::Center, QueryPlacement::Right)
+        );
+        assert_eq!(
+            QueryPlacement::Top.maximize_toggle(QueryPlacement::Right),
+            (QueryPlacement::Center, QueryPlacement::Top)
+        );
+        assert_eq!(
+            QueryPlacement::Center.maximize_toggle(QueryPlacement::Top),
+            (QueryPlacement::Top, QueryPlacement::Top)
+        );
+        // Un recuerdo inválido nunca deja el panel atrapado en el centro.
+        assert_eq!(
+            QueryPlacement::Center
+                .maximize_toggle(QueryPlacement::Center)
+                .0,
+            QueryPlacement::Right
+        );
+        assert_eq!(QueryPlacement::Center.toggle(), QueryPlacement::Right);
+    }
+
+    #[test]
+    fn f_06_1_query_placement_round_trips_its_storage_key() {
+        for placement in [
+            QueryPlacement::Right,
+            QueryPlacement::Top,
+            QueryPlacement::Center,
+        ] {
+            assert_eq!(QueryPlacement::from_key(placement.key()), placement);
+        }
+        assert_eq!(QueryPlacement::from_key("basura"), QueryPlacement::Right);
+        assert!(QueryPlacement::Center.is_center());
+        assert!(!QueryPlacement::Right.is_center());
+    }
+
+    #[test]
+    fn f_03_3_layout_sizes_start_at_their_defaults() {
+        let workspace = Workspace::new();
+        assert_eq!(workspace.sidebar_width.get_untracked(), 320.0);
+        assert_eq!(workspace.editor_height.get_untracked(), 220.0);
+        assert_eq!(
+            workspace.query_docked.get_untracked(),
+            QueryPlacement::Right
+        );
+    }
+
+    #[test]
     fn f_06_1_query_placement_labels_match_their_side() {
         assert_eq!(QueryPlacement::Right.label_key(), "query.placement.right");
         assert_eq!(QueryPlacement::Top.label_key(), "query.placement.top");
+        assert_eq!(QueryPlacement::Center.label_key(), "query.placement.center");
         assert_eq!(
             QueryPlacement::ALL,
             [QueryPlacement::Right, QueryPlacement::Top]
         );
+    }
+
+    fn db(name: &str) -> DbRef {
+        DbRef {
+            connection: "c1".to_owned(),
+            database: name.to_owned(),
+        }
+    }
+
+    /// #51: la petición de la paleta se consume una sola vez.
+    #[test]
+    fn f_17_run_request_is_consumed_once() {
+        let workspace = Workspace::new();
+        workspace.open.set(Some(db("shop")));
+
+        workspace.request_run();
+        assert!(workspace.take_run_request());
+        assert!(
+            !workspace.take_run_request(),
+            "un remontaje no vuelve a ejecutar"
+        );
+    }
+
+    #[test]
+    fn f_17_run_request_without_an_open_database_is_ignored() {
+        let workspace = Workspace::new();
+        workspace.request_run();
+        workspace.open.set(Some(db("shop")));
+        assert!(!workspace.take_run_request());
+    }
+
+    /// #77: InfluxDB es catálogo Beta: la UI no ofrece consultas sobre sus buckets. El resto
+    /// de motores (y un motor aún desconocido mientras carga el resumen) sí las ofrecen.
+    #[test]
+    fn f_19_3_issue_77_influxdb_offers_no_queries() {
+        assert!(!supports_queries(Some(EngineKindDto::Influxdb)));
+        assert!(supports_queries(Some(EngineKindDto::Postgres)));
+        assert!(supports_queries(Some(EngineKindDto::Sqlite)));
+        assert!(supports_queries(None));
+    }
+
+    /// #51: tras pedir ejecutar, abrir otra base o volver al mapa no auto-ejecuta nada.
+    #[test]
+    fn f_17_changing_database_or_leaving_drops_a_pending_run_request() {
+        let workspace = Workspace::new();
+        workspace.open.set(Some(db("shop")));
+
+        workspace.request_run();
+        workspace.open_database(db("billing"));
+        assert!(!workspace.take_run_request());
+
+        workspace.request_run();
+        workspace.leave();
+        workspace.open_database(db("shop"));
+        assert!(!workspace.take_run_request());
+
+        // Volver a seleccionar una tabla de la misma base no descarta la petición viva.
+        workspace.request_run();
+        workspace.open_database(db("shop"));
+        assert!(workspace.take_run_request());
+    }
+
+    /// Ocultar la consulta sobrevive a seleccionar tablas de la misma base; solo entrar en una
+    /// base distinta (o volver a entrar tras salir al mapa) la muestra de nuevo.
+    #[test]
+    fn f_06_1_hidden_query_stays_hidden_while_selecting_tables_of_the_same_base() {
+        let workspace = Workspace::new();
+        workspace.open_database(db("shop"));
+        assert!(workspace.query_visible.get_untracked());
+
+        workspace.query_visible.set(false);
+        // `select` pasa por `open_database` con la misma base.
+        workspace.open_database(db("shop"));
+        assert!(
+            !workspace.query_visible.get_untracked(),
+            "seleccionar una tabla no reabre la consulta"
+        );
+
+        workspace.open_database(db("billing"));
+        assert!(
+            workspace.query_visible.get_untracked(),
+            "entrar en otra base sí"
+        );
+
+        workspace.query_visible.set(false);
+        workspace.leave();
+        workspace.open_database(db("billing"));
+        assert!(workspace.query_visible.get_untracked());
     }
 }

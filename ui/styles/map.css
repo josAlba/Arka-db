@@ -1,0 +1,334 @@
+/* Mapa de inicio · cielo de servidores en canvas (F-03) ----------------------
+   Todas las bases son astros en un único cielo; cada servidor, un cúmulo sin líneas
+   (contención, ADR-0004). El canvas lo pinta `sky_canvas.rs` con los tokens del tema; aquí
+   solo vive la gramática del marco: toolbar, leyenda, tooltip, fallos y resumen. */
+
+.sky {
+  position: relative;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.sky__stage {
+  position: relative;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-0);
+  cursor: grab;
+  touch-action: none;
+}
+
+.sky__stage:active {
+  cursor: grabbing;
+}
+
+.sky__stage:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.sky__canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* Tooltip de astro: base, servidor, objetos y tamaño. */
+.sky-tip {
+  position: absolute;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 340px;
+  padding: 6px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-12);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-2);
+  pointer-events: none;
+  transform: translate(14px, 14px);
+}
+
+.sky-tip--flip {
+  transform: translate(calc(-100% - 14px), 14px);
+}
+
+.sky-tip__title {
+  color: var(--fg-1);
+  font-size: var(--text-14);
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.sky-tip__detail {
+  color: var(--fg-2);
+  font-size: var(--text-11);
+}
+
+/* Mini toolbar flotante abajo a la derecha del cielo: arriba queda libre la regla de
+   coordenadas y la carta empieza justo debajo de ella. */
+.sky-toolbar {
+  position: absolute;
+  right: var(--space-3);
+  bottom: calc(var(--space-3) + 32px);
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-12);
+  background: color-mix(in oklab, var(--bg-1) 92%, transparent);
+}
+
+.sky-tool {
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: var(--text-12);
+}
+
+.sky-tool--icon {
+  width: 30px;
+  padding: 0;
+}
+
+.sky-tool[aria-expanded="true"] {
+  border-color: var(--line-strong);
+  background: var(--bg-3);
+  color: var(--fg-1);
+}
+
+.sky-icon {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.sky-zoom {
+  min-width: 52px;
+  color: var(--fg-2);
+  font-size: var(--text-12);
+  text-align: center;
+}
+
+/* Leyenda de magnitudes: placa abajo a la izquierda, como en el ERD. */
+.sky-legend {
+  position: absolute;
+  bottom: calc(var(--space-3) + 32px);
+  left: var(--space-3);
+  z-index: 3;
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-12);
+  background: color-mix(in oklab, var(--bg-1) 92%, transparent);
+  pointer-events: none;
+}
+
+.sky-legend .arka-label {
+  margin: 0;
+}
+
+.sky-legend ul {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sky-legend__mags {
+  grid-template-columns: repeat(3, auto);
+  gap: 4px var(--space-3);
+}
+
+.sky-legend__mags li,
+.sky-legend__keys li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg-2);
+  font-size: var(--text-11);
+}
+
+.sky-legend__star {
+  display: grid;
+  place-items: center;
+  width: var(--sky-mag-0);
+  height: var(--sky-mag-0);
+}
+
+.sky-legend__star::before {
+  content: "";
+  width: var(--mag);
+  height: var(--mag);
+  border-radius: 50%;
+  background: var(--fg-1);
+}
+
+.sky-legend__keys {
+  grid-template-columns: repeat(3, auto);
+  gap: 4px var(--space-4);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--hairline);
+}
+
+/* La forma también cuenta el estado: lleno, anillo discontinuo, anillo rojo. */
+.sky-legend__pip {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.sky-legend__pip--ok {
+  background: var(--ok);
+}
+
+.sky-legend__pip--down {
+  border: 1.5px dashed var(--rest);
+}
+
+.sky-legend__pip--error {
+  border: 1.5px solid var(--danger);
+}
+
+/* Servidor caído: su error y «Reintentar», en el centro de su cúmulo en niebla. */
+.sky-faults {
+  position: absolute;
+  inset: 0 0 32px;
+  z-index: 2;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.sky-fault {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  width: 220px;
+  text-align: center;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+}
+
+.sky-fault--small {
+  width: auto;
+}
+
+.sky-fault__error {
+  margin: 0;
+  color: var(--fg-2);
+  font-size: var(--text-12);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.sky-fault__retry {
+  min-height: 28px;
+  padding: 3px 12px;
+  font-size: var(--text-12);
+  pointer-events: auto;
+}
+
+.sky-summary {
+  display: flex;
+  gap: var(--space-4);
+  justify-content: space-between;
+  min-width: 0;
+  margin: 0;
+  padding: 6px var(--space-4);
+  border-top: 1px solid var(--hairline);
+  background: var(--bg-1);
+  color: var(--fg-2);
+  font-size: var(--text-12);
+  white-space: nowrap;
+}
+
+.sky-summary > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sky-summary__keys {
+  color: var(--fg-3);
+}
+
+/* Entrada a una base: zoom de placa con salida exponencial (afina shell-column.css). */
+.stage > .stage__map {
+  transition:
+    transform var(--motion-spring-soft),
+    opacity var(--motion-smooth),
+    visibility 0s;
+}
+
+.stage > .stage__map--behind {
+  transition:
+    transform var(--motion-spring-soft),
+    opacity var(--motion-smooth),
+    visibility 0s 520ms;
+}
+
+/* Mapa vacío: también es una carta ----------------------------------------- */
+
+.map-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: 30rem;
+  margin: auto;
+  padding: var(--space-6);
+  text-align: center;
+}
+
+/* Retícula de carta alrededor del logo: anillo hairline y marcas cardinales. */
+.map-empty__reticle {
+  display: grid;
+  place-items: center;
+  width: 176px;
+  height: 176px;
+  border: 1px solid var(--hairline);
+  border-radius: 50%;
+  background:
+    linear-gradient(var(--line-strong), var(--line-strong)) 50% 0 / 1px 14px no-repeat,
+    linear-gradient(var(--line-strong), var(--line-strong)) 50% 100% / 1px 14px no-repeat,
+    linear-gradient(var(--line-strong), var(--line-strong)) 0 50% / 14px 1px no-repeat,
+    linear-gradient(var(--line-strong), var(--line-strong)) 100% 50% / 14px 1px no-repeat;
+}
+
+.map-empty__logo {
+  width: 96px;
+  height: 96px;
+  border-radius: var(--radius-16);
+}
+
+.map-empty h1 {
+  margin-top: var(--space-5);
+  color: var(--fg-1);
+  font-size: var(--text-40);
+  line-height: 1.1;
+  text-wrap: balance;
+}
+
+.map-empty__lead {
+  max-width: 34ch;
+  margin-top: var(--space-2);
+  color: var(--fg-2);
+  font-size: var(--text-16);
+  line-height: 1.55;
+}
+
+.map-empty .button {
+  margin-top: var(--space-5);
+}

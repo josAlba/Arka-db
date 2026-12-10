@@ -1,0 +1,309 @@
+/* Redis ----------------------------------------------------------------- */
+
+.redis-layout {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-0);
+  container-type: inline-size;
+}
+
+.redis-engine {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-8);
+  color: var(--fg-2);
+  font-size: var(--text-12);
+}
+
+.redis-engine__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--engine-redis);
+}
+
+.redis-tabs {
+  display: none;
+  flex: none;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--hairline);
+  background: var(--bg-1);
+}
+
+.redis-tabs__tab {
+  padding: 6px 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--fg-3);
+  font-size: var(--text-12);
+  font-weight: 600;
+  cursor: pointer;
+  transition: color var(--motion-instant), border-color var(--motion-instant);
+}
+
+.redis-tabs__tab[aria-pressed="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--fg-1);
+}
+
+.redis-main {
+  display: grid;
+  flex: 1;
+  grid-template-columns:
+    minmax(210px, 0.95fr)
+    minmax(250px, 1.3fr)
+    minmax(250px, 1.1fr);
+  gap: var(--space-3);
+  min-height: 0;
+  padding: var(--space-3);
+  overflow: hidden;
+}
+
+.redis-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-12);
+  background: var(--bg-1);
+}
+
+/* Keyspace -------------------------------------------------------------- */
+
+.redis-keys__search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.redis-keys__search .button {
+  padding: 6px 10px;
+  font-size: var(--text-12);
+}
+
+.redis-input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-8);
+  background: color-mix(in oklab, var(--bg-0) 55%, transparent);
+  color: var(--fg-1);
+  font-size: var(--text-13);
+  transition: border-color var(--motion-quick);
+}
+
+.redis-input:hover:not(:disabled) {
+  border-color: var(--line-strong);
+}
+
+.redis-input:focus-visible {
+  outline: 0;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 22%, transparent);
+}
+
+.redis-input::placeholder {
+  color: var(--fg-3);
+}
+
+.redis-input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.redis-keys__meta {
+  flex: none;
+  padding: var(--space-2) var(--space-3);
+  overflow: hidden;
+  border-bottom: 1px solid var(--hairline);
+  color: var(--fg-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-11);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.redis-keys__head,
+.redis-key {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 58px 74px 54px;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.redis-keys__head {
+  flex: none;
+  padding: 6px var(--space-3);
+  border-bottom: 1px solid var(--line);
+  color: var(--fg-3);
+  font-size: var(--text-11);
+  font-weight: 600;
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+}
+
+.redis-key-list {
+  flex: 1;
+  min-height: 0;
+  padding: 0 var(--space-1) var(--space-1);
+  overflow: auto;
+}
+
+.redis-key {
+  width: 100%;
+  padding: 5px var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-8);
+  background: none;
+  color: var(--fg-2);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--motion-instant);
+}
+
+.redis-key:hover {
+  background: var(--bg-2);
+  color: var(--fg-1);
+}
+
+.redis-key[aria-selected="true"] {
+  border-color: color-mix(in oklab, var(--accent) 55%, transparent);
+  background: var(--selection);
+  color: var(--fg-1);
+}
+
+.redis-key:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.redis-key__name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-12);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.redis-key__ttl,
+.redis-key__size {
+  overflow: hidden;
+  color: var(--fg-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-11);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.redis-key[aria-selected="true"] .redis-key__ttl,
+.redis-key[aria-selected="true"] .redis-key__size {
+  color: var(--fg-2);
+}
+
+.redis-badge {
+  display: inline-flex;
+  justify-content: center;
+  min-width: 0;
+  padding: 1px 6px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-8);
+  color: var(--fg-2);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.redis-badge--string {
+  border-color: color-mix(in oklab, var(--graph-9) 55%, var(--line));
+  color: var(--graph-9);
+}
+
+.redis-badge--hash {
+  border-color: color-mix(in oklab, var(--graph-7) 55%, var(--line));
+  color: var(--graph-7);
+}
+
+.redis-badge--list {
+  border-color: color-mix(in oklab, var(--graph-1) 55%, var(--line));
+  color: var(--graph-1);
+}
+
+.redis-badge--set {
+  border-color: color-mix(in oklab, var(--graph-5) 55%, var(--line));
+  color: var(--graph-5);
+}
+
+.redis-badge--zset {
+  border-color: color-mix(in oklab, var(--graph-6) 55%, var(--line));
+  color: var(--graph-6);
+}
+
+.redis-badge--stream {
+  border-color: color-mix(in oklab, var(--graph-8) 55%, var(--line));
+  color: var(--graph-8);
+}
+
+.redis-badge--none {
+  border-color: var(--line);
+  color: var(--muted);
+}
+
+/* Vacío y error diseñados: placa hairline centrada; el error, tintado y con su acción. */
+.redis-empty {
+  margin: var(--space-3);
+  padding: var(--space-5) var(--space-4);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-12);
+  color: var(--fg-3);
+  font-size: var(--text-12);
+  text-align: center;
+}
+
+.redis-empty--error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  border-color: color-mix(in oklab, var(--danger) 50%, var(--hairline));
+  background: var(--danger-soft);
+  color: var(--fg-2);
+}
+
+.redis-empty__retry {
+  padding: 5px 10px;
+  font-size: var(--text-12);
+}
+
+.redis-more {
+  flex: none;
+  padding: var(--space-2);
+  border-top: 1px solid var(--hairline);
+}
+
+.redis-more .button {
+  width: 100%;
+  padding: 6px 12px;
+  font-size: var(--text-12);
+}
+

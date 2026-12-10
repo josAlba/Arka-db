@@ -56,3 +56,11 @@ Thumbs.db
 # Builds
 /build/
 /dist/
+
+# Claude Code
+.claude/worktrees/
+
+# Impeccable: material de trabajo local
+.impeccable/reference/
+.impeccable/mocks/
+.impeccable/review/

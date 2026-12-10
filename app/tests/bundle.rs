@@ -55,3 +55,55 @@ fn csp_lets_the_ui_fetch_its_own_wasm() {
         .unwrap();
     assert!(connect.split(' ').any(|source| source == "'self'"));
 }
+
+/// #77 · InfluxDB es Beta y solo lista su catálogo: el README no puede prometer consultas.
+#[test]
+fn readme_presents_influxdb_as_catalog_only_beta() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
+    let row = readme
+        .lines()
+        .find(|line| line.starts_with("| InfluxDB"))
+        .expect("fila de InfluxDB en la tabla de motores");
+
+    assert!(row.contains("Beta"), "{row}");
+    assert!(row.contains("solo catálogo"), "{row}");
+    assert!(!row.contains("Disponible"), "{row}");
+}
+
+/// #42 · La rama de integración es `develop`: CI e Integration se disparan en sus PR y nadie usa `developer`.
+#[test]
+fn ci_and_integration_target_the_develop_branch() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let workflows = root.join(".github").join("workflows");
+    for workflow in ["ci.yml", "integration.yml"] {
+        let text = std::fs::read_to_string(workflows.join(workflow)).unwrap();
+        let branches = text
+            .split("pull_request:")
+            .nth(1)
+            .and_then(|rest| rest.lines().find(|line| line.contains("branches:")))
+            .unwrap_or_else(|| panic!("{workflow} sin pull_request.branches"));
+        assert!(
+            branches
+                .split(['[', ']', ','])
+                .any(|branch| branch.trim() == "develop"),
+            "{workflow} debe dispararse en PR a develop: {branches}"
+        );
+    }
+    let docs = [
+        "AGENTS.md",
+        "docs/sdd/00-constitucion.md",
+        "docs/sdd/09-ci-cd-releases.md",
+    ];
+    let workflow_files = std::fs::read_dir(&workflows)
+        .unwrap()
+        .map(|entry| entry.unwrap().path());
+    for file in docs.iter().map(|doc| root.join(doc)).chain(workflow_files) {
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            !text.contains("developer"),
+            "{} aún menciona `developer`",
+            file.display()
+        );
+    }
+}

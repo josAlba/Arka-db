@@ -97,7 +97,8 @@ pub struct RedisReplyDto {
 }
 
 /// La respuesta de un comando de consola es el resultado declarado de una mutación, no un read
-/// model: no puede obtenerse con una consulta porque depende de haber ejecutado el comando.
+/// model: no puede obtenerse con una consulta porque depende de haber ejecutado el comando
+/// (recibo de comando, ADR-0018).
 impl crate::CommandOutput for RedisReplyDto {}
 
 /// Recorre el keyspace con `SCAN`, sin `KEYS *`.
@@ -149,6 +150,10 @@ pub struct RunRedisCommand {
     /// Confirmación explícita para comandos destructivos (`FLUSHALL`, `FLUSHDB`, `CONFIG SET`…).
     #[serde(default)]
     pub confirm_destructive: bool,
+    /// Confirmación tipada: en producción, un comando destructivo exige el nombre exacto de la
+    /// conexión, igual que el SQL destructivo y la edición de datos.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_typed: Option<String>,
 }
 
 impl Message for RunRedisCommand {

@@ -2,6 +2,7 @@
 
 //! Panel del asistente: conversación, contexto del esquema y círculo de uso.
 
+use crate::features::map::glyphs;
 use arka_db_contract::assistant::{
     AskAssistant, ChatMessageDto, ChatRoleDto, ContextPreviewDto, ContextTargetDto, PreviewContext,
 };
@@ -12,6 +13,7 @@ use super::model::{context_usage, segments, Segment};
 use crate::features::map::{QueryPlacement, Workspace};
 use crate::features::resize::{Edge, PanelLimits, PanelResizer};
 use crate::features::settings::{Shell, Tab};
+use crate::i18n::{t, tf};
 use crate::ipc;
 
 const RING: f64 = 2.0 * std::f64::consts::PI * 9.0;
@@ -44,7 +46,7 @@ fn answer_view(content: &str) -> impl IntoView {
                     <div class="chat__code">
                         <div class="chat__code-bar">
                             <span>{language}</span>
-                            <button type="button" on:click=move |_| copy(&source)>"Copiar"</button>
+                            <button type="button" on:click=move |_| copy(&source)>{move || t("common.copy")}</button>
                         </div>
                         <pre><code>{code}</code></pre>
                     </div>
@@ -179,7 +181,7 @@ pub fn AssistantPanel() -> impl IntoView {
         <aside
             class="assistant"
             class:assistant--closed=move || !shell.assistant_open.get()
-            aria-label="Asistente IA"
+            aria-label=move || t("common.assistant")
             style=move || {
                 format!(
                     "--assistant-width:{:.0}px;--assistant-height:{:.0}px",
@@ -199,6 +201,8 @@ pub fn AssistantPanel() -> impl IntoView {
                     edge=Signal::derive(|| Edge::Left)
                     size=workspace.assistant_width
                     limits=ASSISTANT_LIMITS
+                    storage_key="arka.layout.assistant-width"
+                    label="resize.assistant"
                 />
             </Show>
             <Show when=move || bottom.get()>
@@ -206,26 +210,33 @@ pub fn AssistantPanel() -> impl IntoView {
                     edge=Signal::derive(|| Edge::Top)
                     size=workspace.assistant_height
                     limits=ASSISTANT_LIMITS
+                    storage_key="arka.layout.assistant-height"
+                    label="resize.assistant"
                 />
             </Show>
             <div class="assistant__header">
-                <h2>"Asistente"</h2>
+                <h2>
+                    <svg class="assistant__spark" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                        <path d="M8 1.5 9.4 6.6 14.5 8 9.4 9.4 8 14.5 6.6 9.4 1.5 8 6.6 6.6z" />
+                    </svg>
+                    {move || t("assistant.title")}
+                </h2>
                 <span class="assistant__model">{move || shell.settings.get().ai_model}</span>
-                <button type="button" class="icon-button" title="Nueva conversación" aria-label="Nueva conversación" on:click=restart>"+"</button>
-                <button type="button" class="icon-button" aria-label="Cerrar" on:click=move |_| shell.assistant_open.set(false)>"✕"</button>
+                <button type="button" class="icon-button" title=move || t("assistant.new") aria-label=move || t("assistant.new") on:click=restart>{glyphs::stroke(glyphs::PLUS, 16)}</button>
+                <button type="button" class="icon-button" aria-label=move || t("common.close") on:click=move |_| shell.assistant_open.set(false)>{glyphs::stroke(glyphs::CLOSE, 16)}</button>
             </div>
 
             <div class="assistant__chat" aria-live="polite">
                 <Show when=move || !configured.get()>
                     <div class="assistant__setup">
-                        <p>"La IA es opcional y no hace ninguna llamada hasta que la configures. Solo propone: nunca ejecuta nada."</p>
+                        <p>{move || t("assistant.setup")}</p>
                         <button type="button" class="button button--primary" on:click=move |_| shell.dialog.set(Some(Tab::Assistant))>
-                            "Configurar OpenRouter"
+                            {move || t("assistant.configure")}
                         </button>
                     </div>
                 </Show>
                 <Show when=move || configured.get() && messages.with(Vec::is_empty)>
-                    <p class="assistant__empty">"Pregunta por tu esquema o pide una consulta."</p>
+                    <p class="assistant__empty">{move || t("assistant.empty")}</p>
                 </Show>
                 {move || {
                     messages
@@ -242,7 +253,7 @@ pub fn AssistantPanel() -> impl IntoView {
                         .collect_view()
                 }}
                 <Show when=move || sending.get()>
-                    <p class="assistant__thinking" role="status">"Pensando…"</p>
+                    <p class="assistant__thinking" role="status">{move || t("assistant.thinking")}</p>
                 </Show>
                 {move || error.get().map(|message| view! { <p class="form-status form-status--error" role="alert">{message}</p> })}
             </div>
@@ -255,23 +266,26 @@ pub fn AssistantPanel() -> impl IntoView {
                             {target.table.map(|table| view! { <span class="chip chip--table">{table}</span> })}
                         }
                         .into_any(),
-                        None => view! { <span class="chip chip--muted">"Sin base abierta"</span> }.into_any(),
+                        None => view! { <span class="chip chip--muted">{move || t("assistant.no_db")}</span> }.into_any(),
                     }}
                 </div>
                 {move || preview.get().map(|context| view! {
                     <details class="assistant__preview">
                         <summary>
-                            {format!(
-                                "Ver lo que se enviará · {} de {} tablas",
-                                context.tables_included, context.tables_total,
+                            {tf(
+                                "assistant.preview",
+                                &[
+                                    ("included", &context.tables_included.to_string()),
+                                    ("total", &context.tables_total.to_string()),
+                                ],
                             )}
                         </summary>
                         <pre>{context.text}</pre>
                     </details>
                 })}
                 <textarea
-                    aria-label="Mensaje para el asistente"
-                    placeholder="Escribe tu pregunta… (Ctrl + Intro envía)"
+                    aria-label=move || t("assistant.message_aria")
+                    placeholder=move || t("assistant.placeholder")
                     rows="3"
                     prop:value=move || draft.get()
                     on:input=move |event| draft.set(event_target_value(&event))
@@ -288,9 +302,14 @@ pub fn AssistantPanel() -> impl IntoView {
                         role="img"
                         title=move || {
                             let u = usage.get();
-                            format!("Contexto: ~{} de {} tokens", u.used, u.limit)
+                            tf(
+                                "assistant.context_title",
+                                &[("used", &u.used.to_string()), ("limit", &u.limit.to_string())],
+                            )
                         }
-                        aria-label=move || format!("Contexto usado: {} %", usage.get().percent)
+                        aria-label=move || {
+                            tf("assistant.context_aria", &[("percent", &usage.get().percent.to_string())])
+                        }
                     >
                         <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
                             <circle class="context-ring__track" cx="12" cy="12" r="9" />
@@ -308,7 +327,7 @@ pub fn AssistantPanel() -> impl IntoView {
                         <span>{move || format!("{} %", usage.get().percent)}</span>
                     </div>
                     <button type="button" class="button button--primary" disabled=move || !can_send() on:click=move |_| submit()>
-                        "Enviar"
+                        {move || t("assistant.send")}
                     </button>
                 </div>
             </div>

@@ -25,7 +25,7 @@ Una app de escritorio local, escrita en Rust.
 </div>
 
 > [!NOTE]
-> Arka DB está **en desarrollo**. La versión 0.6.0 incluye mapa, ERD, editor SQL con streaming, edición de datos,
+> Arka DB está **en desarrollo**. La versión 0.7.0 incluye mapa, ERD, editor SQL con streaming, edición de datos,
 > DDL/diff/migraciones, salud/optimizador, dumps, Redis, historial, IA inline, ajustes con tema claro, paleta de
 > comandos, onboarding de primera ejecución, logos oficiales, columna izquierda ocultable y consulta acoplable a la
 > derecha/arriba o en ventana. La i18n cubre el chrome principal; algunos formularios profundos siguen en español.
@@ -145,7 +145,7 @@ lectura configurable.
 | MariaDB | ✅ Disponible | Contraseña · TLS · túnel SSH |
 | SQLite | ✅ Disponible | Archivo local |
 | Redis | ✅ Disponible | `AUTH` · TLS · túnel SSH |
-| InfluxDB 2 | ✅ Disponible | Token (lista los buckets) |
+| InfluxDB 2 | 🧪 Beta · solo catálogo | Token · lista los buckets; sin consultas ni edición de datos |
 | SQL Server | ⏳ Previsto | v1.x |
 | MongoDB | ⏳ Previsto | v1.x |
 | CockroachDB, TimescaleDB, YugabyteDB, Redshift, Greenplum, QuestDB, TiDB, OceanBase, SingleStore, PlanetScale, DuckDB, ClickHouse, Cassandra/Scylla, Couchbase, Elasticsearch, Neo4j | 📋 Planificado | Catálogo visual; sin adaptador todavía |
@@ -294,7 +294,7 @@ cd ui && cargo fmt --check && cargo clippy --target wasm32-unknown-unknown -- -D
 
 **Arka DB** is a local, visual database manager written in Rust. The home screen shows every server and its
 databases; opening one reveals an ER graph of its tables. It connects to PostgreSQL, MySQL, MariaDB, SQLite, Redis
-and InfluxDB, with TLS and SSH tunnels. It has a SQL editor with dialect highlighting, autocomplete, selection
+and InfluxDB (beta, bucket catalog only: no queries yet), with TLS and SSH tunnels. It has a SQL editor with dialect highlighting, autocomplete, selection
 execution, streaming results, cancellation, per-statement status and a phase timeline; health/query inspection;
 rule-based optimization; dumps/restore; Redis keyspace and console; history/audit; and an opt-in AI assistant that can
 rewrite SQL with a diff. It also has data editing, DDL/schema diff/migrations, settings with light theme, a command

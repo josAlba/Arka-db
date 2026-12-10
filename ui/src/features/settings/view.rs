@@ -101,7 +101,7 @@ fn GeneralForm() -> impl IntoView {
     view! {
         <form class="settings-form" on:submit=save>
             <section class="settings-section" aria-labelledby="settings-appearance">
-                <h3 id="settings-appearance">{move || t("settings.appearance")}</h3>
+                <h3 id="settings-appearance" class="arka-label">{move || t("settings.appearance")}</h3>
 
                 <div class="settings-group">
                     <span class="form-label">{move || t("settings.theme")}</span>
@@ -213,7 +213,7 @@ fn GeneralForm() -> impl IntoView {
             </section>
 
             <section class="settings-section" aria-labelledby="settings-onboarding">
-                <h3 id="settings-onboarding">{move || t("settings.onboarding")}</h3>
+                <h3 id="settings-onboarding" class="arka-label">{move || t("settings.onboarding")}</h3>
                 <p class="form-hint">{move || t("settings.onboarding.hint")}</p>
                 <div class="settings-actions">
                     <button type="button" class="button" on:click=move |_| shell.reset_onboarding()>
@@ -299,7 +299,7 @@ fn EditorForm() -> impl IntoView {
     view! {
         <form class="settings-form" on:submit=save>
             <section class="settings-section" aria-labelledby="settings-editor">
-                <h3 id="settings-editor">{move || t("settings.tab.editor")}</h3>
+                <h3 id="settings-editor" class="arka-label">{move || t("settings.tab.editor")}</h3>
 
                 <label class="form-field">
                     <span>{move || t("settings.editor.font_size")}</span>
@@ -322,7 +322,7 @@ fn EditorForm() -> impl IntoView {
                 </label>
                 <p id="editor-font-help" class="form-hint">{move || t("settings.editor.font_size_hint")}</p>
                 {move || font_error().map(|key| view! {
-                    <p class="form-error" role="alert">{t(key)}</p>
+                    <p class="form-error" role="alert">{move || t(key)}</p>
                 })}
 
                 <label class="form-field">
@@ -346,7 +346,7 @@ fn EditorForm() -> impl IntoView {
                 </label>
                 <p id="editor-rows-help" class="form-hint">{move || t("settings.editor.row_limit_hint")}</p>
                 {move || rows_error().map(|key| view! {
-                    <p class="form-error" role="alert">{t(key)}</p>
+                    <p class="form-error" role="alert">{move || t(key)}</p>
                 })}
 
                 <label class="form-field">
@@ -369,7 +369,7 @@ fn EditorForm() -> impl IntoView {
                 </label>
                 <p id="editor-timeout-help" class="form-hint">{timeout_note}</p>
                 {move || timeout_error().map(|key| view! {
-                    <p class="form-error" role="alert">{t(key)}</p>
+                    <p class="form-error" role="alert">{move || t(key)}</p>
                 })}
             </section>
 
@@ -659,11 +659,14 @@ pub fn SettingsDialog() -> impl IntoView {
         <div class="wz-backdrop">
             <div class="wz settings-dialog" role="dialog" aria-modal="true"
                 tabindex="-1" node_ref=dialog_ref
+                on:keydown=crate::features::wizard::dialog::tab_trap(dialog_ref)
                 aria-label=move || t("settings.title")>
                 <div class="settings-header">
                     <h2>{move || t("settings.title")}</h2>
                     <button type="button" class="icon-button"
-                        aria-label=move || t("settings.close") on:click=move |_| close()>"✕"</button>
+                        aria-label=move || t("settings.close") on:click=move |_| close()>
+                        {crate::features::wizard::dialog::close_icon()}
+                    </button>
                 </div>
                 <div class="settings-tabs" role="tablist"
                     aria-label=move || t("settings.title") on:keydown=tab_keys>

@@ -17,7 +17,8 @@ use arka_db_core::query::{
 use arka_db_core::shared::{AppResult, Ctx, DomainError};
 use mysql_async::{prelude::Queryable, Pool, Value};
 
-use super::catalog::{connect, mysql_error};
+use super::catalog::{connect_cancellable, mysql_error};
+use crate::connect_guard::{bounded_connect, CONNECT_TIMEOUT};
 use crate::session_cache::{connect_detail, session_key, SessionCache};
 
 const BATCH_SIZE: usize = 256;
@@ -40,6 +41,12 @@ impl MySqlQueryExecutor {
 impl Default for MySqlQueryExecutor {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl arka_db_core::query::application::SessionInvalidator for MySqlQueryExecutor {
+    fn invalidate(&self, connection: &arka_db_core::connections::ConnectionId) {
+        self.sessions.remove_connection(connection.as_str());
     }
 }
 
@@ -87,13 +94,19 @@ impl QueryExecutor for MySqlQueryExecutor {
         let key = session_key(profile);
         let (pool, mut connection, reused) =
             match key.as_deref().and_then(|key| self.sessions.get(key)) {
-                Some(pool) => match pool.get_conn().await {
+                Some(pool) => match bounded_connect(
+                    "mysql",
+                    async { pool.get_conn().await.map_err(mysql_error) },
+                    ctx,
+                    CONNECT_TIMEOUT,
+                )
+                .await
+                {
                     Ok(connection) => (pool, connection, true),
                     Err(error) => {
                         if let Some(key) = &key {
                             self.sessions.remove(key);
                         }
-                        let error = mysql_error(error);
                         let _ = timeline.failed(
                             QueryPhase::Connect,
                             connect_started,
@@ -113,11 +126,12 @@ impl QueryExecutor for MySqlQueryExecutor {
                         return Err(error);
                     }
                 },
-                None => match connect(
+                None => match connect_cancellable(
                     target,
                     profile.tls(),
                     secrets,
                     profile.read_only().is_locked(),
+                    ctx,
                 )
                 .await
                 {
@@ -157,13 +171,26 @@ impl QueryExecutor for MySqlQueryExecutor {
 
         let connection_id = connection.id();
         let stop = Arc::new(AtomicBool::new(false));
-        let cancel_task =
-            spawn_cancel_watcher(pool.clone(), connection_id, ctx.clone(), Arc::clone(&stop));
+        let deadline = Arc::new(crate::StatementDeadline::start(&options));
+        let cancel_task = spawn_cancel_watcher(
+            pool.clone(),
+            connection_id,
+            ctx.clone(),
+            Arc::clone(&stop),
+            Arc::clone(&deadline),
+        );
 
         let outcome = run_query(&mut connection, statement, options, ctx, &mut timeline).await;
 
         stop.store(true, Ordering::SeqCst);
         let _ = cancel_task.await;
+        // Si el vigilante llegó a disparar, la sentencia superó el tiempo máximo aunque el driver
+        // devuelva algo (MySQL responde `SLEEP` interrumpido con una fila): es un timeout.
+        let outcome = if deadline.fired() {
+            Err(options.timeout_error())
+        } else {
+            outcome
+        };
 
         if let (Some(key), Err(error)) = (&key, &outcome) {
             if is_connection_failure(error) {
@@ -205,13 +232,14 @@ fn spawn_cancel_watcher(
     connection_id: u32,
     ctx: Ctx,
     stop: Arc<AtomicBool>,
+    deadline: Arc<crate::StatementDeadline>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             if stop.load(Ordering::SeqCst) {
                 break;
             }
-            if ctx.is_cancelled() {
+            if ctx.is_cancelled() || deadline.expired() {
                 if let Ok(Ok(mut killer)) =
                     tokio::time::timeout(CANCEL_TIMEOUT, pool.get_conn()).await
                 {

@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use crate::features::map::glyphs;
 use arka_db_contract::backup::{
     BackupArtifactDto, BackupJobDto, BackupJobKindDto, DumpContentDto, DumpFormatDto,
     DumpRequestDto, DumpScopeDto, JobStateDto, RestoreRequestDto,
@@ -24,6 +25,7 @@ use super::model::{
     parse_tables, scope_label, short_hash, tool_missing_help, validate_dump, validate_restore,
 };
 use crate::features::map::Workspace;
+use crate::i18n::{t, tf};
 use crate::ipc;
 
 /// Cadencia del polling del trabajo en segundo plano.
@@ -41,9 +43,9 @@ impl BackupTab {
 
     fn label(self) -> &'static str {
         match self {
-            BackupTab::Create => "Crear copia",
-            BackupTab::Restore => "Restaurar",
-            BackupTab::History => "Historial",
+            BackupTab::Create => t("backup.create"),
+            BackupTab::Restore => t("backup.restore"),
+            BackupTab::History => t("history.title"),
         }
     }
 
@@ -112,9 +114,8 @@ impl BackupRuntime {
 
     fn load_history(self, connection: String) {
         if !ipc::is_tauri() {
-            self.history_error.set(Some(
-                "El historial solo está disponible dentro de la app Tauri.".to_owned(),
-            ));
+            self.history_error
+                .set(Some(t("backup.history.tauri_only").to_owned()));
             self.history_loading.set(false);
             return;
         }
@@ -194,7 +195,7 @@ impl BackupRuntime {
         let help_view = help.map(|help| {
             view! {
                 <div class="backup-help" role="alert">
-                    <strong>"Falta la herramienta de copia"</strong>
+                    <strong>{move || t("backup.tool.missing")}</strong>
                     <span>{help}</span>
                 </div>
             }
@@ -203,7 +204,7 @@ impl BackupRuntime {
             view! {
                 <div class="backup-job backup-job--failed" role="alert" aria-live="assertive">
                     <div class="backup-job__head">
-                        <span class="backup-job__symbol" aria-hidden="true">"✕"</span>
+                        <span class="backup-job__symbol" aria-hidden="true">{glyphs::stroke(glyphs::CLOSE, 14)}</span>
                         <span class="backup-job__state">"Error"</span>
                     </div>
                     <p class="backup-job__detail">{message}</p>
@@ -222,13 +223,13 @@ impl BackupRuntime {
                 let created = format_timestamp(artifact.created_at_unix_ms);
                 view! {
                     <dl class="backup-kv">
-                        <dt>"Ruta"</dt>
+                        <dt>{move || t("backup.path")}</dt>
                         <dd class="arka-mono">{path.clone()}</dd>
-                        <dt>"Tamaño"</dt>
+                        <dt>{move || t("health.size")}</dt>
                         <dd class="arka-mono">{bytes}</dd>
                         <dt>"SHA-256"</dt>
                         <dd class="arka-mono" title=hash.clone()>{hash.clone()}</dd>
-                        <dt>"Creado"</dt>
+                        <dt>{move || t("backup.created")}</dt>
                         <dd class="arka-mono">{created}</dd>
                     </dl>
                     <div class="backup-job__actions">
@@ -237,7 +238,7 @@ impl BackupRuntime {
                             class="button button--ghost"
                             on:click=move |_| copy(&path)
                         >
-                            "Copiar ruta"
+                            {move || t("backup.copy_path")}
                         </button>
                     </div>
                 }
@@ -250,7 +251,7 @@ impl BackupRuntime {
                     aria-live="polite"
                 >
                     <div class="backup-job__head">
-                        <span class="backup-job__symbol" aria-hidden="true">{view.state_symbol}</span>
+                        <span class="backup-job__symbol" aria-hidden="true">{glyphs::symbol(view.state_symbol, 14)}</span>
                         <span class="backup-job__kind">{kind}</span>
                         <span class="backup-job__state">{view.state_label}</span>
                         <span class="backup-job__duration arka-mono">{duration}</span>
@@ -280,9 +281,9 @@ fn copy(text: &str) {
 
 fn submit_dump(runtime: BackupRuntime, request: DumpRequestDto) {
     if !ipc::is_tauri() {
-        runtime.job_error.set(Some(
-            "Las copias solo están disponibles dentro de la app Tauri.".to_owned(),
-        ));
+        runtime
+            .job_error
+            .set(Some(t("backup.tauri_only").to_owned()));
         return;
     }
     runtime.begin();
@@ -314,9 +315,9 @@ fn submit_dump(runtime: BackupRuntime, request: DumpRequestDto) {
 
 fn submit_restore(runtime: BackupRuntime, request: RestoreRequestDto) {
     if !ipc::is_tauri() {
-        runtime.job_error.set(Some(
-            "Las restauraciones solo están disponibles dentro de la app Tauri.".to_owned(),
-        ));
+        runtime
+            .job_error
+            .set(Some(t("backup.restore.tauri_only").to_owned()));
         return;
     }
     runtime.begin();
@@ -458,6 +459,9 @@ pub fn BackupDialog(
     });
     let escape = window_event_listener(leptos::ev::keydown, move |event| {
         if event.key() == "Escape" {
+            // El diálogo es dueño de `Esc`: el ERD no debe abandonar la base (#65).
+            event.prevent_default();
+            event.stop_immediate_propagation();
             close();
         }
     });
@@ -535,9 +539,9 @@ pub fn BackupDialog(
     };
 
     let restore_destination_label = if engine == EngineKindDto::Sqlite {
-        "Archivo de base de datos de destino (opcional)"
+        t("backup.target_file")
     } else {
-        "Base de datos de destino (opcional)"
+        t("backup.target_db")
     };
 
     let create_panel = move || {
@@ -550,8 +554,8 @@ pub fn BackupDialog(
         view! {
             <div class="backup-form">
                 <div class="wz-field">
-                    <span>"Qué copiar"</span>
-                    {choices(scope, "Qué copiar", vec![
+                    <span>{move || t("backup.scope")}</span>
+                    {choices(scope, t("backup.scope"), vec![
                         (DumpScopeDto::Database, scope_label(DumpScopeDto::Database)),
                         (DumpScopeDto::Schema, scope_label(DumpScopeDto::Schema)),
                         (DumpScopeDto::Tables, scope_label(DumpScopeDto::Tables)),
@@ -559,7 +563,7 @@ pub fn BackupDialog(
                 </div>
                 <Show when=move || scope.get() == DumpScopeDto::Schema>
                     <label class="wz-field">
-                        <span>"Esquema"</span>
+                        <span>{move || t("schema.tab.schema")}</span>
                         <input
                             class="field"
                             type="text"
@@ -573,7 +577,7 @@ pub fn BackupDialog(
                 </Show>
                 <Show when=move || scope.get() == DumpScopeDto::Tables>
                     <label class="wz-field">
-                        <span>"Tablas (separadas por comas o espacios)"</span>
+                        <span>{move || t("backup.tables")}</span>
                         <input
                             class="field"
                             type="text"
@@ -583,23 +587,23 @@ pub fn BackupDialog(
                             prop:value=move || tables.get()
                             on:input=move |event| tables.set(event_target_value(&event))
                         />
-                        <small class="wz-hint">"Solo se incluirán las tablas nombradas."</small>
+                        <small class="wz-hint">{move || t("backup.tables_hint")}</small>
                     </label>
                 </Show>
                 <div class="wz-field">
-                    <span>"Contenido"</span>
-                    {choices(content, "Contenido", vec![
+                    <span>{move || t("backup.content")}</span>
+                    {choices(content, t("backup.content"), vec![
                         (DumpContentDto::Schema, content_label(DumpContentDto::Schema)),
                         (DumpContentDto::Data, content_label(DumpContentDto::Data)),
                         (DumpContentDto::SchemaAndData, content_label(DumpContentDto::SchemaAndData)),
                     ])}
                 </div>
                 <div class="wz-field">
-                    <span>"Formato"</span>
-                    {choices(dump_format, "Formato de la copia", format_options)}
+                    <span>{move || t("backup.format")}</span>
+                    {choices(dump_format, t("backup.format_aria"), format_options)}
                 </div>
                 <label class="wz-field">
-                    <span>"Ruta de destino"</span>
+                    <span>{move || t("backup.destination")}</span>
                     <input
                         class="field"
                         type="text"
@@ -609,7 +613,7 @@ pub fn BackupDialog(
                         on:input=move |event| destination.set(event_target_value(&event))
                     />
                     <small class="wz-hint">
-                        "Escribe la ruta completa del archivo; todavía no hay selector nativo."
+                        {move || t("backup.destination_hint")}
                     </small>
                 </label>
                 <label class="wz-toggle">
@@ -618,12 +622,12 @@ pub fn BackupDialog(
                         prop:checked=move || overwrite.get()
                         on:change=move |event| overwrite.set(event_target_checked(&event))
                     />
-                    <span>"Sobrescribir si el archivo ya existe"</span>
+                    <span>{move || t("backup.overwrite")}</span>
                 </label>
                 <Show when=move || overwrite.get()>
                     <div class="backup-warning" role="alert">
                         <span>
-                            "Se reemplazará el archivo de destino si ya existe. Esta acción no se puede deshacer."
+                            {move || t("backup.overwrite_hint")}
                         </span>
                         <label class="wz-toggle">
                             <input
@@ -633,7 +637,7 @@ pub fn BackupDialog(
                                     overwrite_confirm.set(event_target_checked(&event))
                                 }
                             />
-                            <span>"Confirmo que quiero sobrescribir el archivo"</span>
+                            <span>{move || t("backup.overwrite_confirm")}</span>
                         </label>
                     </div>
                 </Show>
@@ -669,11 +673,11 @@ pub fn BackupDialog(
                     >
                         {move || {
                             if runtime.job_busy.get() {
-                                "Creando copia…"
+                                t("backup.creating")
                             } else if dump_failed() {
-                                "Reintentar copia"
+                                t("backup.retry")
                             } else {
-                                "Crear copia"
+                                t("backup.create")
                             }
                         }}
                     </button>
@@ -695,7 +699,7 @@ pub fn BackupDialog(
         view! {
             <div class="backup-form">
                 <label class="wz-field">
-                    <span>"Archivo de copia"</span>
+                    <span>{move || t("backup.source")}</span>
                     <input
                         class="field"
                         type="text"
@@ -706,12 +710,12 @@ pub fn BackupDialog(
                         on:input=move |event| restore_source.set(event_target_value(&event))
                     />
                     <small class="wz-hint">
-                        "Ruta del artefacto que se va a restaurar; todavía no hay selector nativo."
+                        {move || t("backup.source_hint")}
                     </small>
                 </label>
                 <div class="wz-field">
-                    <span>"Formato"</span>
-                    {choices(restore_format, "Formato del archivo", format_options)}
+                    <span>{move || t("backup.format")}</span>
+                    {choices(restore_format, t("backup.file_format"), format_options)}
                 </div>
                 <label class="wz-field">
                     <span>{restore_destination_label}</span>
@@ -725,14 +729,14 @@ pub fn BackupDialog(
                     />
                 </label>
                 <div class="backup-warning" role="alert">
-                    <strong>"Restauración destructiva"</strong>
+                    <strong>{move || t("backup.restore.destructive")}</strong>
                     <span>
-                        "Restaurar reemplaza el contenido actual de la base de datos. Revisa el archivo y el destino antes de continuar."
+                        {move || t("backup.restore.destructive_hint")}
                     </span>
                 </div>
                 <Show when=move || read_only>
                     <label class="wz-field">
-                        <span>{format!("Escribe «{expected_name}» para confirmar")}</span>
+                        <span>{tf("backup.confirm_prompt", &[("name", &expected_name)])}</span>
                         <input
                             class="field"
                             type="text"
@@ -742,7 +746,7 @@ pub fn BackupDialog(
                             on:input=move |event| confirm_typed.set(event_target_value(&event))
                         />
                         <small class="wz-hint">
-                            "La conexión está en solo lectura (por ejemplo, producción). La confirmación tipada evita restauraciones accidentales."
+                            {move || t("backup.restore.read_only_hint")}
                         </small>
                     </label>
                 </Show>
@@ -752,7 +756,7 @@ pub fn BackupDialog(
                     })}
                     <button
                         type="button"
-                        class="button button--primary"
+                        class="button button--danger"
                         disabled=move || runtime.job_busy.get() || restore_problem().is_some()
                         on:click=move |_| {
                             let destination_value = restore_destination.get_untracked().trim().to_owned();
@@ -770,11 +774,11 @@ pub fn BackupDialog(
                     >
                         {move || {
                             if runtime.job_busy.get() {
-                                "Restaurando…"
+                                t("backup.restoring")
                             } else if restore_failed() {
-                                "Reintentar restauración"
+                                t("backup.restore.retry")
                             } else {
-                                "Restaurar"
+                                t("backup.restore")
                             }
                         }}
                     </button>
@@ -789,7 +793,7 @@ pub fn BackupDialog(
         if let Some(message) = runtime.history_error.get() {
             return view! {
                 <div class="backup-help" role="alert">
-                    <strong>"Historial no disponible"</strong>
+                    <strong>{move || t("history.unavailable")}</strong>
                     <span>{message}</span>
                 </div>
             }
@@ -797,19 +801,19 @@ pub fn BackupDialog(
         }
         if runtime.history_loading.get() && runtime.history.get().is_none() {
             return view! {
-                <p class="backup-empty" role="status">"Cargando historial…"</p>
+                <p class="backup-empty" role="status">{move || t("history.loading")}</p>
             }
             .into_any();
         }
         let Some(list) = runtime.history.get() else {
             return view! {
-                <p class="backup-empty">"Sin datos del historial."</p>
+                <p class="backup-empty">{move || t("history.no_data")}</p>
             }
             .into_any();
         };
         if list.is_empty() {
             return view! {
-                <p class="backup-empty">"Sin copias registradas para esta conexión."</p>
+                <p class="backup-empty">{move || t("backup.history.empty")}</p>
             }
             .into_any();
         }
@@ -821,11 +825,11 @@ pub fn BackupDialog(
                     <table class="backup-table">
                         <thead>
                             <tr>
-                                <th scope="col">"Ruta"</th>
-                                <th scope="col">"Fecha"</th>
-                                <th scope="col">"Tamaño"</th>
+                                <th scope="col">{move || t("backup.path")}</th>
+                                <th scope="col">{move || t("backup.date")}</th>
+                                <th scope="col">{move || t("health.size")}</th>
                                 <th scope="col">"SHA-256"</th>
-                                <th scope="col"><span class="arka-sr-only">"Acciones"</span></th>
+                                <th scope="col"><span class="arka-sr-only">{move || t("common.actions")}</span></th>
                             </tr>
                         </thead>
                         <tbody>
@@ -857,7 +861,7 @@ pub fn BackupDialog(
                                                     class="button button--ghost"
                                                     on:click=move |_| copy(&copy_path)
                                                 >
-                                                    "Copiar ruta"
+                                                    {move || t("backup.copy_path")}
                                                 </button>
                                                 <button
                                                     type="button"
@@ -868,7 +872,7 @@ pub fn BackupDialog(
                                                         tab.set(BackupTab::Restore);
                                                     }
                                                 >
-                                                    "Usar para restaurar"
+                                                    {move || t("backup.use_for_restore")}
                                                 </button>
                                             </td>
                                         </tr>
@@ -884,7 +888,7 @@ pub fn BackupDialog(
                         class="button button--ghost"
                         on:click=move |_| runtime.load_history(refresh_connection.clone())
                     >
-                        "Actualizar historial"
+                        {move || t("backup.history.refresh")}
                     </button>
                 </div>
             </div>
@@ -901,16 +905,17 @@ pub fn BackupDialog(
                 aria-labelledby="backup-title"
                 tabindex="-1"
                 node_ref=dialog_ref
+                on:keydown=crate::features::wizard::dialog::tab_trap(dialog_ref)
             >
                 <div class="settings-header backup-header">
                     <div>
                         <h2 id="backup-title">
-                            "Copias · " <span class="backup-header__connection">{name.clone()}</span>
+                            t("backup.title_prefix") <span class="backup-header__connection">{name.clone()}</span>
                         </h2>
                         <p class="backup-subtitle">
                             {engine_label}
                             {read_only.then(|| view! {
-                                <span class="backup-badge backup-badge--lock">"Solo lectura"</span>
+                                <span class="backup-badge backup-badge--lock">{move || t("sidebar.read_only")}</span>
                             })}
                         </p>
                     </div>
@@ -918,10 +923,10 @@ pub fn BackupDialog(
                         <button
                             type="button"
                             class="icon-button"
-                            aria-label="Cerrar copias"
+                            aria-label=move || t("backup.close")
                             on:click=move |_| close()
                         >
-                            "✕"
+                            {crate::features::wizard::dialog::close_icon()}
                         </button>
                     </div>
                 </div>
@@ -929,7 +934,7 @@ pub fn BackupDialog(
                 <div
                     class="settings-tabs backup-tabs"
                     role="tablist"
-                    aria-label="Copias de seguridad"
+                    aria-label=move || t("sidebar.backup")
                     on:keydown=tab_keys
                 >
                     {BackupTab::ALL

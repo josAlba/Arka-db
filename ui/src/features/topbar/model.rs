@@ -8,6 +8,7 @@ use arka_db_contract::catalog::CatalogSnapshotDto;
 use arka_db_contract::map::{ServerNodeDto, ServerStatusDto};
 
 use crate::features::tree::model::{DbRef, TableRef};
+use crate::i18n::t;
 
 const MAX_HITS: usize = 12;
 
@@ -44,7 +45,7 @@ pub fn search(
             hits.push(Hit {
                 target: Target::Connection(server.id.clone()),
                 label: server.name.clone(),
-                detail: "Conexión".to_owned(),
+                detail: t("topbar.hit.connection").to_owned(),
             });
         }
         let db = |database: &str| DbRef {
@@ -103,8 +104,9 @@ pub fn notices(servers: &[ServerNodeDto]) -> Vec<Notice> {
             title: server.name.clone(),
             detail: server
                 .last_error
-                .clone()
-                .unwrap_or_else(|| "Sin respuesta".to_owned()),
+                .as_deref()
+                .map(crate::features::map::sky::display_error)
+                .unwrap_or_else(|| t("topbar.no_response").to_owned()),
         })
         .collect()
 }

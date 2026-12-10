@@ -18,6 +18,7 @@ pub mod redis;
 pub mod resize;
 pub mod schema;
 pub mod settings;
+pub mod starmap;
 pub mod topbar;
 pub mod tree;
 pub mod wizard;

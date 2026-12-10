@@ -23,7 +23,7 @@ use tokio_postgres::types::ToSql;
 use tokio_postgres::Client;
 
 use super::catalog::{connect, pg_error, tls_connector};
-use crate::data_sql::{guard_write, preview, qualified_name, DataDialect};
+use crate::data_sql::{ensure_row_matched, guard_write, preview, qualified_name, DataDialect};
 
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -207,7 +207,7 @@ async fn apply_client(
         .map_err(|error| pg_data_error(error, ctx))?;
     let mut affected = 0u64;
 
-    for patch in request.patches() {
+    for (row, patch) in request.patches().iter().enumerate() {
         if ctx.is_cancelled() {
             let _ = transaction.rollback().await;
             return Err(cancelled());
@@ -219,7 +219,13 @@ async fn apply_client(
             .map(|value| value as &(dyn ToSql + Sync))
             .collect();
         match transaction.execute(&sql, &params).await {
-            Ok(count) => affected = affected.saturating_add(count),
+            Ok(count) => {
+                if let Err(conflict) = ensure_row_matched(count, row) {
+                    let _ = transaction.rollback().await;
+                    return Err(conflict);
+                }
+                affected = affected.saturating_add(count);
+            }
             Err(error) => {
                 let _ = transaction.rollback().await;
                 return Err(pg_data_error(error, ctx));
@@ -380,7 +386,12 @@ fn validate_patch(patch: &RowPatch, shape: &TableShape, table: &str) -> AppResul
         )
         .with_detail("table", table));
     }
-    for edit in patch.primary_key().iter().chain(patch.changes().iter()) {
+    for edit in patch
+        .primary_key()
+        .iter()
+        .chain(patch.changes().iter())
+        .chain(patch.expected().iter())
+    {
         if !shape.has_column(edit.column()) {
             return Err(unknown_column(edit.column()));
         }
@@ -411,6 +422,7 @@ fn patch_sql(
             index += 1;
             values.push(pg_text(edit.value()));
         }
+        push_expected(patch, shape, &mut index, &mut conditions, &mut values)?;
         return Ok((
             format!("DELETE FROM {target} WHERE {}", conditions.join(" AND ")),
             values,
@@ -439,6 +451,7 @@ fn patch_sql(
         index += 1;
         values.push(pg_text(edit.value()));
     }
+    push_expected(patch, shape, &mut index, &mut conditions, &mut values)?;
 
     Ok((
         format!(
@@ -448,6 +461,35 @@ fn patch_sql(
         ),
         values,
     ))
+}
+
+/// Valores originales en el `WHERE` (concurrencia optimista, #67).
+///
+/// Se comparan las formas de texto canónicas del tipo (`col::text` frente a
+/// `$n::text::tipo::text`): así funciona también con tipos sin operador `=` (como `json`) y
+/// con formatos de fecha o número distintos al leerlos. `IS NOT DISTINCT FROM` protege los
+/// originales `NULL`.
+fn push_expected(
+    patch: &RowPatch,
+    shape: &TableShape,
+    index: &mut usize,
+    conditions: &mut Vec<String>,
+    values: &mut Vec<Option<String>>,
+) -> AppResult<()> {
+    let dialect = DataDialect::Postgres;
+    for edit in patch.expected() {
+        conditions.push(dialect.null_safe_equals(
+            &format!("{}::text", dialect.quote(edit.column())?),
+            &format!(
+                "{}::text::{}::text",
+                dialect.placeholder(*index),
+                cast_type(shape, edit.column())?
+            ),
+        ));
+        *index += 1;
+        values.push(pg_text(edit.value()));
+    }
+    Ok(())
 }
 
 fn cast_type<'a>(shape: &'a TableShape, column: &str) -> AppResult<&'a str> {
@@ -497,10 +539,16 @@ fn pg_text(value: &CellValue) -> Option<String> {
 }
 
 fn cell_from_pg_text(text: Option<String>, column: &ColumnShape) -> CellValue {
+    cell_from_pg_type(text, &column.udt_name)
+}
+
+/// Convierte el texto de una celda según el nombre del tipo PostgreSQL (`udt_name` o el nombre
+/// del OID). Un tipo desconocido es texto: el valor literal nunca se reinterpreta (#57).
+pub(super) fn cell_from_pg_type(text: Option<String>, type_name: &str) -> CellValue {
     let Some(text) = text else {
         return CellValue::Null;
     };
-    match column.udt_name.as_str() {
+    match type_name {
         "bool" => match text.as_str() {
             "t" | "true" | "1" => CellValue::Bool(true),
             "f" | "false" | "0" => CellValue::Bool(false),
@@ -569,5 +617,47 @@ fn pg_data_error(error: tokio_postgres::Error, ctx: &Ctx) -> DomainError {
             "No se pudo ejecutar la operación de datos PostgreSQL",
         )
         .with_detail("cause", mapped.message().to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use arka_db_core::data::CellEdit;
+
+    fn column(name: &str, udt: &str) -> ColumnShape {
+        ColumnShape {
+            name: name.to_owned(),
+            data_type: udt.to_owned(),
+            udt_name: udt.to_owned(),
+            nullable: true,
+        }
+    }
+
+    #[test]
+    fn f_08_4_issue_67_original_values_are_compared_by_canonical_text_and_null_safe() {
+        let shape = TableShape {
+            columns: vec![column("id", "int4"), column("doc", "json")],
+            primary_key: vec!["id".to_owned()],
+        };
+        let edit = |column: &str, value: CellValue| CellEdit::new(column, value).expect("celda");
+        let patch = RowPatch::new(
+            vec![edit("id", CellValue::Int(1))],
+            vec![edit("doc", CellValue::Json("{}".to_owned()))],
+        )
+        .expect("fila")
+        .with_expected(vec![edit("doc", CellValue::Null)])
+        .expect("original");
+
+        let (sql, values) = patch_sql("public", "docs", &patch, &shape).expect("sql");
+
+        assert_eq!(
+            sql,
+            "UPDATE \"public\".\"docs\" SET \"doc\" = $1::text::json WHERE \"id\" = $2::text::int4 \
+             AND \"doc\"::text IS NOT DISTINCT FROM $3::text::json::text"
+        );
+        assert_eq!(values.len(), 3);
+        assert_eq!(values[2], None, "el original NULL viaja como NULL");
     }
 }

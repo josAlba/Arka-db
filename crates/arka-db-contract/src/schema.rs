@@ -303,7 +303,7 @@ impl Message for ApplyMigration {
 
 impl CommandMessage for ApplyMigration {}
 
-// La UI necesita recibir el resultado (no solo un id) porque incluye el paso fallido.
+// Recibo de comando (ADR-0018): incluye el paso fallido, que solo existe al aplicar.
 impl crate::CommandOutput for MigrationOutcomeDto {}
 
 #[cfg(test)]
