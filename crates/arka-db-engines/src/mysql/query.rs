@@ -157,13 +157,26 @@ impl QueryExecutor for MySqlQueryExecutor {
 
         let connection_id = connection.id();
         let stop = Arc::new(AtomicBool::new(false));
-        let cancel_task =
-            spawn_cancel_watcher(pool.clone(), connection_id, ctx.clone(), Arc::clone(&stop));
+        let deadline = Arc::new(crate::StatementDeadline::start(&options));
+        let cancel_task = spawn_cancel_watcher(
+            pool.clone(),
+            connection_id,
+            ctx.clone(),
+            Arc::clone(&stop),
+            Arc::clone(&deadline),
+        );
 
         let outcome = run_query(&mut connection, statement, options, ctx, &mut timeline).await;
 
         stop.store(true, Ordering::SeqCst);
         let _ = cancel_task.await;
+        // Si el vigilante llegó a disparar, la sentencia superó el tiempo máximo aunque el driver
+        // devuelva algo (MySQL responde `SLEEP` interrumpido con una fila): es un timeout.
+        let outcome = if deadline.fired() {
+            Err(options.timeout_error())
+        } else {
+            outcome
+        };
 
         if let (Some(key), Err(error)) = (&key, &outcome) {
             if is_connection_failure(error) {
@@ -205,13 +218,14 @@ fn spawn_cancel_watcher(
     connection_id: u32,
     ctx: Ctx,
     stop: Arc<AtomicBool>,
+    deadline: Arc<crate::StatementDeadline>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             if stop.load(Ordering::SeqCst) {
                 break;
             }
-            if ctx.is_cancelled() {
+            if ctx.is_cancelled() || deadline.expired() {
                 if let Ok(Ok(mut killer)) =
                     tokio::time::timeout(CANCEL_TIMEOUT, pool.get_conn()).await
                 {

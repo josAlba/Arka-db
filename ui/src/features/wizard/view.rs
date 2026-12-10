@@ -134,7 +134,7 @@ fn driver_card(
     let selectable = catalog::is_selectable(driver.status);
     let planned = driver.status == DriverStatusDto::Planned;
     let status_key = driver_status_key(driver.status);
-    let status = catalog::status_label(driver.status);
+    let status = catalog::driver_status_label(&driver);
     let name = driver.name.clone();
     let family = catalog::family_label(driver.family);
     let protocol = driver.protocol.clone();
@@ -187,7 +187,7 @@ fn driver_card(
 
 fn driver_detail(driver: DriverDescriptorDto) -> impl IntoView {
     let status_key = driver_status_key(driver.status);
-    let status = catalog::status_label(driver.status);
+    let status = catalog::driver_status_label(&driver);
     let family = catalog::family_label(driver.family);
     let protocol = driver.protocol.clone();
     let port = driver

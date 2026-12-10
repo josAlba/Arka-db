@@ -15,7 +15,7 @@
 | Redis | 6.2 | **P0** | `redis` (async) | Sí | `SCAN`, `TYPE`, `TTL`, `MEMORY USAGE`, `COMMAND` |
 | SQL Server | 2019 | P1 | `tiberius` | Sí | `sys.*`, `SET SHOWPLAN_XML`, cancelación |
 | MongoDB | 6.0 | P1 | `mongodb` | Sí | Colecciones, índices, documentos; mapping a nodos |
-| InfluxDB | 2.x | P1 | HTTP API nativa (`reqwest`, rustls) | Sí | `/health`; buckets requieren token del `SecretStore` |
+| InfluxDB | 2.x | P1 · **Beta, solo catálogo** | HTTP API nativa (`reqwest`, rustls) | Sí | `/health`; buckets requieren token del `SecretStore`. Sin `QueryExecutor`: no hay consultas (Flux/InfluxQL) ni datos (#77) |
 | CockroachDB | 23 | P2 | `tokio-postgres` | Sí | Protocolo PG; dialecto propio |
 | DuckDB | 1.0 | P2 | `duckdb` | No | Archivo local; OLAP |
 
@@ -128,8 +128,14 @@ pub trait QueryStatsReader: Send + Sync {
 - **Fases**: cada adaptador emite `query.phase` al empezar/terminar `Connect`, `Prepare`, `Send`, `Execute`,
   `FirstRow`, `Stream` y `Finish`, con `duration_ms` y detalle (versión, lotes, filas, comando). El handler añade el
   total. Si el driver no permite medir una fase, se emite `Skipped` con el motivo.
+- **Tipos de columna**: el tipo de una celda sale de la metadata del motor, nunca de su contenido. PostgreSQL ejecuta
+  por protocolo simple (texto) y describe antes la sentencia (`Prepare`, sin ejecutarla) para conocer el OID de cada
+  columna; una columna `text` con `"t"` o `"123"` sigue siendo texto. Si no se puede describir, todo es texto (#57).
 - Errores: se traducen a `DomainError` con `code` estable (`pg.auth_failed`, `mysql.unknown_table`,
-  `sqlite.busy`, `redis.wrong_type`) y mensaje accionable.
+  `sqlite.busy`, `redis.wrong_type`) y mensaje accionable. SQLite comparte un único mapeo entre consola SQL y grid de
+  datos (`sqlite/errors.rs`): `SQLITE_BUSY`/`SQLITE_LOCKED` → `sqlite.busy`, `SQLITE_CONSTRAINT` →
+  `sqlite.constraint-violation`; el resto usa el código genérico de la superficie (`sqlite.query-failed`,
+  `data.execution-failed`) (#56). Un timeout de sentencia es `query.timeout` en todos los motores (#46).
 
 ## Cancelación
 

@@ -97,7 +97,8 @@ pub struct RedisReplyDto {
 }
 
 /// La respuesta de un comando de consola es el resultado declarado de una mutación, no un read
-/// model: no puede obtenerse con una consulta porque depende de haber ejecutado el comando.
+/// model: no puede obtenerse con una consulta porque depende de haber ejecutado el comando
+/// (recibo de comando, ADR-0018).
 impl crate::CommandOutput for RedisReplyDto {}
 
 /// Recorre el keyspace con `SCAN`, sin `KEYS *`.

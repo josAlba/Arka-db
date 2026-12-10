@@ -236,14 +236,39 @@ async fn read_foreign_keys(
         )
         .await
         .map_err(pg_error)?;
-    let mut grouped: BTreeMap<String, Vec<(String, String, String, String)>> = BTreeMap::new();
-    for row in rows {
-        grouped.entry(row.get(0)).or_default().push((
-            row.get(1),
-            row.get(2),
-            row.get(3),
-            row.get(4),
-        ));
+    let parts = rows
+        .iter()
+        .map(|row| {
+            Ok(ForeignKeyPart {
+                name: row.try_get(0)?,
+                column: row.try_get(1)?,
+                referenced_table: row.try_get(2)?,
+                referenced_column: row.try_get(3)?,
+                // `LEFT JOIN`: sin privilegios sobre la tabla referenciada no hay fila y llega NULL.
+                delete_rule: row.try_get(4)?,
+                update_rule: row.try_get(5)?,
+            })
+        })
+        .collect::<Result<Vec<_>, tokio_postgres::Error>>()
+        .map_err(pg_error)?;
+    foreign_keys_from_parts(parts)
+}
+
+/// Una columna de una clave foránea tal como la devuelve `information_schema`.
+struct ForeignKeyPart {
+    name: String,
+    column: String,
+    referenced_table: String,
+    referenced_column: String,
+    delete_rule: Option<String>,
+    update_rule: Option<String>,
+}
+
+/// Agrupa las columnas por restricción; una regla NULL se trata como ausente (#47).
+fn foreign_keys_from_parts(parts: Vec<ForeignKeyPart>) -> AppResult<Vec<ForeignKey>> {
+    let mut grouped: BTreeMap<String, Vec<ForeignKeyPart>> = BTreeMap::new();
+    for part in parts {
+        grouped.entry(part.name.clone()).or_default().push(part);
     }
     grouped
         .into_iter()
@@ -253,11 +278,14 @@ async fn read_foreign_keys(
             })?;
             ForeignKey::new(
                 Some(name),
-                parts.iter().map(|part| part.0.clone()).collect(),
-                first.1.clone(),
-                parts.iter().map(|part| part.2.clone()).collect(),
-                Some(first.3.clone()),
-                None,
+                parts.iter().map(|part| part.column.clone()).collect(),
+                first.referenced_table.clone(),
+                parts
+                    .iter()
+                    .map(|part| part.referenced_column.clone())
+                    .collect(),
+                first.delete_rule.clone(),
+                first.update_rule.clone(),
             )
         })
         .collect()
@@ -278,4 +306,57 @@ pub(crate) fn pg_error(error: tokio_postgres::Error) -> DomainError {
         "No se pudo consultar PostgreSQL"
     };
     DomainError::new(code, message).with_detail("cause", error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part(
+        name: &str,
+        column: &str,
+        delete_rule: Option<&str>,
+        update_rule: Option<&str>,
+    ) -> ForeignKeyPart {
+        ForeignKeyPart {
+            name: name.to_owned(),
+            column: column.to_owned(),
+            referenced_table: "customers".to_owned(),
+            referenced_column: format!("ref_{column}"),
+            delete_rule: delete_rule.map(str::to_owned),
+            update_rule: update_rule.map(str::to_owned),
+        }
+    }
+
+    /// #47 · Con permisos parciales `referential_constraints` no tiene fila: las reglas llegan
+    /// NULL y la clave foránea se conserva sin acciones, sin pánico.
+    #[test]
+    fn f_02_foreign_key_without_referential_constraints_keeps_rules_absent() {
+        let keys =
+            foreign_keys_from_parts(vec![part("orders_customer_fk", "customer_id", None, None)])
+                .expect("clave foránea");
+
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].name(), Some("orders_customer_fk"));
+        assert_eq!(keys[0].on_delete(), None);
+        assert_eq!(keys[0].on_update(), None);
+    }
+
+    #[test]
+    fn f_02_foreign_key_groups_columns_and_keeps_both_rules() {
+        let keys = foreign_keys_from_parts(vec![
+            part("orders_pair_fk", "a", Some("CASCADE"), Some("NO ACTION")),
+            part("orders_pair_fk", "b", Some("CASCADE"), Some("NO ACTION")),
+        ])
+        .expect("clave foránea");
+
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].columns(), ["a".to_owned(), "b".to_owned()]);
+        assert_eq!(
+            keys[0].referenced_columns(),
+            ["ref_a".to_owned(), "ref_b".to_owned()]
+        );
+        assert_eq!(keys[0].on_delete(), Some("CASCADE"));
+        assert_eq!(keys[0].on_update(), Some("NO ACTION"));
+    }
 }

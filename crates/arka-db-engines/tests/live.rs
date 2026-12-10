@@ -160,7 +160,7 @@ fn f_01_2_connects_to_every_server_engine() {
 }
 
 /// `ARKA_LIVE_SSH=puerto,usuario,clave,passphrase,known_hosts,askpass` + `ARKA_LIVE_MARIADB`.
-fn assert_phase_timeline(outcome: &QueryOutcome) {
+fn assert_phase_timeline(outcome: &QueryOutcome, prepare_status: PhaseStatus) {
     let phases: Vec<QueryPhase> = outcome.phases().iter().map(|phase| phase.phase()).collect();
     for expected in [
         QueryPhase::Connect,
@@ -179,8 +179,11 @@ fn assert_phase_timeline(outcome: &QueryOutcome) {
         .iter()
         .find(|phase| phase.phase() == QueryPhase::Prepare)
         .expect("fase prepare");
-    assert_eq!(prepare.status(), PhaseStatus::Skipped);
-    assert_eq!(prepare.duration_ms(), None);
+    assert_eq!(prepare.status(), prepare_status);
+    assert_eq!(
+        prepare.duration_ms().is_some(),
+        prepare_status != PhaseStatus::Skipped
+    );
     assert!(prepare.detail().is_some());
 
     let finish = outcome
@@ -443,7 +446,8 @@ fn f_07_7_live_query_timelines_reach_finish() {
                 )
                 .await
                 .expect("consulta PostgreSQL");
-            assert_phase_timeline(&outcome);
+            // PostgreSQL describe la sentencia para conocer los tipos reales (#57).
+            assert_phase_timeline(&outcome, PhaseStatus::Done);
         }
 
         if let Some(p) = port("ARKA_LIVE_MYSQL") {
@@ -459,7 +463,7 @@ fn f_07_7_live_query_timelines_reach_finish() {
                 )
                 .await
                 .expect("consulta MySQL");
-            assert_phase_timeline(&outcome);
+            assert_phase_timeline(&outcome, PhaseStatus::Skipped);
         }
     });
 }
@@ -577,6 +581,52 @@ fn f_07_1_live_large_results_stream_and_large_sql_executes() {
                 .await
                 .expect("1MB MySQL");
             assert_eq!(outcome.rows(), 1);
+        }
+    });
+}
+
+/// #46 · El timeout de sentencia corta la consulta con `query.timeout` en PostgreSQL y MySQL.
+#[test]
+#[ignore = "necesita servidores reales"]
+fn f_07_2_live_statement_timeout_cancels_with_a_stable_error() {
+    runtime().block_on(async {
+        let secret = password("arka-secret");
+        let options = QueryOptions::default().with_statement_timeout_ms(200);
+
+        if let Some(p) = port("ARKA_LIVE_POSTGRES") {
+            let profile = profile(ConnectionProfile::postgres, p, Some("shop"), Some("arka"));
+            let executor = PostgresQueryExecutor::new();
+            let statement = SqlStatement::new("SELECT pg_sleep(10)").expect("SQL");
+            let started = Instant::now();
+            let error = executor
+                .execute(&profile, &secret, &statement, options, &Ctx::new())
+                .await
+                .expect_err("timeout PostgreSQL");
+            assert_eq!(error.code(), "query.timeout");
+            assert!(started.elapsed() < Duration::from_secs(3));
+            let next = SqlStatement::new("SELECT 1").expect("SQL");
+            executor
+                .execute(&profile, &secret, &next, options, &Ctx::new())
+                .await
+                .expect("la sesión PostgreSQL sigue usable");
+        }
+
+        if let Some(p) = port("ARKA_LIVE_MYSQL") {
+            let profile = profile(ConnectionProfile::mysql, p, None, Some("arka"));
+            let executor = MySqlQueryExecutor::new();
+            let statement = SqlStatement::new("SELECT SLEEP(10)").expect("SQL");
+            let started = Instant::now();
+            let error = executor
+                .execute(&profile, &secret, &statement, options, &Ctx::new())
+                .await
+                .expect_err("timeout MySQL");
+            assert_eq!(error.code(), "query.timeout");
+            assert!(started.elapsed() < Duration::from_secs(3));
+            let next = SqlStatement::new("SELECT 1").expect("SQL");
+            executor
+                .execute(&profile, &secret, &next, options, &Ctx::new())
+                .await
+                .expect("la sesión MySQL sigue usable");
         }
     });
 }

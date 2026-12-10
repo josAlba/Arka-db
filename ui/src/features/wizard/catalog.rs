@@ -66,6 +66,16 @@ pub fn status_label(status: DriverStatusDto) -> &'static str {
     }
 }
 
+/// Insignia de un driver concreto. Un motor en beta sin SQL (InfluxDB hoy) solo lista su catálogo
+/// (buckets): la insignia lo dice para no prometer consultas ni datos que no existen (#77).
+pub fn driver_status_label(driver: &DriverDescriptorDto) -> &'static str {
+    if driver.status == DriverStatusDto::Beta && !driver.capabilities.sql {
+        "Beta · solo catálogo"
+    } else {
+        status_label(driver.status)
+    }
+}
+
 /// Solo los motores probados o en beta se pueden elegir.
 pub fn is_selectable(status: DriverStatusDto) -> bool {
     matches!(status, DriverStatusDto::Available | DriverStatusDto::Beta)
@@ -250,6 +260,33 @@ mod tests {
             ),
             Vec::<String>::new()
         );
+    }
+
+    /// #77 · Un motor en beta sin SQL (InfluxDB) no promete consultas: su insignia lo dice.
+    #[test]
+    fn f_19_2_beta_drivers_without_sql_are_labelled_catalog_only() {
+        let drivers = catalog();
+        let by_id = |id: &str| {
+            drivers
+                .iter()
+                .find(|driver| driver.id == id)
+                .expect("driver")
+                .clone()
+        };
+
+        assert_eq!(
+            driver_status_label(&by_id("influxdb")),
+            "Beta · solo catálogo"
+        );
+
+        let mut sql_beta = by_id("influxdb");
+        sql_beta.capabilities.sql = true;
+        assert_eq!(driver_status_label(&sql_beta), "Beta");
+
+        let mut postgres = by_id("postgres");
+        postgres.capabilities.sql = true;
+        assert_eq!(driver_status_label(&postgres), "Disponible");
+        assert_eq!(driver_status_label(&by_id("mongodb")), "Previsto");
     }
 
     #[test]

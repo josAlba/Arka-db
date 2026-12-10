@@ -387,4 +387,54 @@ mod tests {
     fn f_11_1_an_empty_text_stays_empty() {
         assert_eq!(redact_secrets(""), "");
     }
+
+    #[test]
+    fn f_15_2_redacts_backslash_escaped_bodies() {
+        assert_eq!(
+            redact_secrets("SELECT E'foo\\'bar' FROM t"),
+            "SELECT E'?' FROM t"
+        );
+    }
+
+    #[test]
+    fn f_15_2_redacts_a_connection_string_followed_by_credentials() {
+        assert_eq!(
+            redact_secrets("postgresql://arka:secreto@db:5432/shop?password=secreto token=abc123"),
+            "<redacted-connection-string> token=<redacted>"
+        );
+    }
+
+    #[test]
+    fn f_15_2_redacts_only_long_numbers_including_decimals() {
+        assert_eq!(
+            redact_secrets("SELECT 9999, 42.5, 1.5e10 FROM t"),
+            "SELECT ?, 42.5, ? FROM t"
+        );
+    }
+
+    #[test]
+    fn f_15_2_preserves_quoted_identifiers_and_redacts_long_numbers_everywhere() {
+        // Los identificadores se conservan; un número largo se redacta también en un
+        // comentario, porque podría ser un dato sensible y no cuesta perderlo.
+        assert_eq!(
+            redact_secrets("SELECT \"user name\" FROM t -- comentario 12345"),
+            "SELECT \"user name\" FROM t -- comentario ?"
+        );
+    }
+
+    #[test]
+    fn f_15_2_overlapping_credential_values_do_not_panic() {
+        assert_eq!(
+            redact_secrets("password=token=abc123 secret=xyz"),
+            "password=<redacted> secret=<redacted>"
+        );
+    }
+
+    #[test]
+    fn f_15_2_redacts_a_quoted_connection_string_as_a_literal() {
+        assert_eq!(
+            redact_secrets("SELECT * FROM t WHERE dsn = 'mysql://u:p@h/db'"),
+            "SELECT * FROM t WHERE dsn = '?'"
+        );
+    }
 }

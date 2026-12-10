@@ -541,22 +541,13 @@ fn sqlite_error(error: rusqlite::Error, ctx: &Ctx) -> DomainError {
     if ctx.is_cancelled() || error.sqlite_error_code() == Some(ErrorCode::OperationInterrupted) {
         return cancelled();
     }
-    match error.sqlite_error_code() {
-        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => {
-            DomainError::new("sqlite.busy", "La base de datos SQLite está bloqueada")
-                .with_detail("cause", error.to_string())
-        }
-        Some(ErrorCode::ConstraintViolation) => DomainError::new(
-            "sqlite.constraint-violation",
-            "El cambio viola una restricción de la tabla",
-        )
-        .with_detail("cause", error.to_string()),
-        _ => DomainError::new(
+    super::errors::sqlite_domain_error(
+        &error,
+        (
             "data.execution-failed",
             "No se pudo ejecutar la operación de datos SQLite",
-        )
-        .with_detail("cause", error.to_string()),
-    }
+        ),
+    )
 }
 
 /// Hilo que llama a `sqlite3_interrupt` mientras el contexto siga cancelado.

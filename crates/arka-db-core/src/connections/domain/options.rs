@@ -47,7 +47,8 @@ impl SshTunnel {
             SshAuth::KeyFile(path) => !path.trim().is_empty() && !path.contains('\0'),
             _ => true,
         };
-        if !safe(&host) || !safe(&user) || port == 0 || !key_ok {
+        let host_ok = safe(&host) && super::server_target::is_valid_host(&host);
+        if !host_ok || !safe(&user) || port == 0 || !key_ok {
             return Err(DomainError::new(
                 "connections.invalid-ssh",
                 "El túnel SSH necesita servidor, puerto, usuario y clave válidos",
@@ -166,7 +167,14 @@ mod tests {
 
     #[test]
     fn f_01_6_ssh_rejects_values_that_look_like_options() {
-        for (host, user) in [("-oProxyCommand=x", "ana"), ("host", "-l"), ("a b", "ana")] {
+        for (host, user) in [
+            ("-oProxyCommand=x", "ana"),
+            ("host", "-l"),
+            ("a b", "ana"),
+            // #59 · El servidor SSH sigue las mismas reglas de host que el destino.
+            ("ana@bastion", "ana"),
+            ("bastion#x", "ana"),
+        ] {
             let error = SshTunnel::new(host, 22, user, SshAuth::Agent).unwrap_err();
             assert_eq!(error.code(), "connections.invalid-ssh");
         }

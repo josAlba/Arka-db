@@ -243,3 +243,37 @@ fn f_00_xi_unknown_messages_and_invalid_payloads_fail_with_stable_codes() {
     .expect_err("el payload no cumple el esquema");
     assert_eq!(invalid.code(), "cqrs.invalid-payload");
 }
+
+/// Recibos de comando autorizados por ADR-0018: describen el efecto de la mutación recién hecha
+/// (filas afectadas, paso fallido, respuesta de consola) y no se pueden pedir después con una query.
+const ADR_0018_COMMAND_RECEIPTS: [&str; 3] =
+    ["DataApplyResultDto", "MigrationOutcomeDto", "RedisReplyDto"];
+
+/// #44 · Un comando devuelve `()`, `MutationId` o un recibo listado en ADR-0018. Cualquier otro
+/// `impl CommandOutput` en el contrato rompe este test hasta que se apruebe en el ADR.
+#[test]
+fn f_00_xi_command_outputs_are_unit_ids_or_adr_0018_receipts() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let contract = root.join("crates/arka-db-contract/src");
+    let mut receipts = Vec::new();
+    for entry in std::fs::read_dir(&contract).expect("contrato") {
+        let text = std::fs::read_to_string(entry.expect("fichero").path()).expect("leer");
+        for line in text.lines() {
+            if let Some(rest) = line.split("CommandOutput for ").nth(1) {
+                let name = rest.trim_end_matches(['{', '}', ' ']);
+                if name != "()" && name != "MutationId" {
+                    receipts.push(name.to_owned());
+                }
+            }
+        }
+    }
+    receipts.sort();
+    assert_eq!(receipts, ADR_0018_COMMAND_RECEIPTS, "recibos sin ADR");
+
+    let adr = std::fs::read_to_string(root.join("docs/adr/0018-recibos-de-comando.md"))
+        .expect("ADR-0018 formaliza la excepción");
+    assert!(adr.contains("**Estado**: aceptada"));
+    for receipt in ADR_0018_COMMAND_RECEIPTS {
+        assert!(adr.contains(receipt), "ADR-0018 debe justificar {receipt}");
+    }
+}
