@@ -17,6 +17,66 @@ pub const ROW_HEIGHT: f64 = 24.0;
 /// rápido nunca muestre huecos antes de que llegue el siguiente frame.
 pub const OVERSCAN_ROWS: usize = 10;
 
+/// Alto del viewport del grid tras medir su contenedor (#54).
+///
+/// Cambiar la consulta de derecha a arriba o plegar la columna izquierda cambia el alto del grid
+/// sin evento `resize` de ventana. Devuelve el alto nuevo si hay que recalcular el rango, o
+/// `None` si la medida no es útil (grid oculto, alto 0, valor no finito) o no ha cambiado.
+pub fn measured_viewport(current: f64, measured: f64) -> Option<f64> {
+    if !measured.is_finite() || measured <= 0.0 {
+        return None;
+    }
+    if current.is_finite() && (measured - current).abs() < 0.5 {
+        return None;
+    }
+    Some(measured)
+}
+
+/// Ejecución activa del panel: correlaciona cada evento de streaming con su petición (#50).
+///
+/// Cada ejecución recibe un id único aunque arranquen en el mismo milisegundo; los eventos y el
+/// cierre de una petición que ya no es la activa se descartan, así una ejecución vieja nunca
+/// inyecta filas ni apaga el estado de la nueva.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ActiveRun {
+    current: Option<String>,
+    sequence: u64,
+}
+
+impl ActiveRun {
+    /// Arranca una ejecución nueva y devuelve su id; la anterior deja de ser la activa.
+    pub fn begin(&mut self, now_ms: u64) -> String {
+        self.sequence = self.sequence.wrapping_add(1);
+        let id = format!("q-{now_ms}-{}", self.sequence);
+        self.current = Some(id.clone());
+        id
+    }
+
+    /// `true` si el evento pertenece a la ejecución activa.
+    pub fn accepts(&self, request_id: &str) -> bool {
+        self.current.as_deref() == Some(request_id)
+    }
+
+    /// Cierra la ejecución solo si es la activa; devuelve si la cerró.
+    pub fn finish(&mut self, request_id: &str) -> bool {
+        if self.accepts(request_id) {
+            self.current = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Olvida la ejecución activa (limpiar resultados o pedir otra confirmación).
+    pub fn clear(&mut self) {
+        self.current = None;
+    }
+
+    pub fn current(&self) -> Option<&str> {
+        self.current.as_deref()
+    }
+}
+
 /// Rango de filas `[start, end)` que hay que montar para un scroll dado (F-07.1/F-07.4).
 ///
 /// `scroll_top` y `viewport` llegan en píxeles, tal como los da el DOM; `row_height` debe ser el
@@ -954,5 +1014,77 @@ mod tests {
         assert!(!buffer.scheduled());
         assert!(buffer.push(vec![row(5)]));
         assert_eq!(buffer.drain(), vec![row(5)]);
+    }
+
+    /// #50: dos ejecuciones solapadas no mezclan filas ni estados.
+    #[test]
+    fn f_07_2_overlapping_runs_never_mix_rows_or_states() {
+        let mut run = ActiveRun::default();
+        let first = run.begin(1_000);
+        // La segunda arranca en el mismo milisegundo mientras llegan eventos de la primera.
+        let second = run.begin(1_000);
+        assert_ne!(first, second);
+
+        let mut rows = Vec::new();
+        for (request, row) in [(&first, 1), (&second, 2), (&first, 3), (&second, 4)] {
+            if run.accepts(request) {
+                rows.push(row);
+            }
+        }
+        assert_eq!(rows, [2, 4], "solo entran las filas de la ejecución activa");
+
+        // El resumen tardío de la primera no apaga la segunda.
+        assert!(!run.finish(&first));
+        assert_eq!(run.current(), Some(second.as_str()));
+
+        assert!(run.finish(&second));
+        assert_eq!(run.current(), None);
+        assert!(!run.accepts(&second), "tras cerrar, nada más entra");
+    }
+
+    #[test]
+    fn f_07_2_clearing_the_active_run_drops_late_events() {
+        let mut run = ActiveRun::default();
+        let id = run.begin(5);
+        run.clear();
+        assert!(!run.accepts(&id));
+        assert!(!run.finish(&id));
+    }
+
+    /// #54: cambiar placement o la columna recalcula el rango sin huecos ni filas de más.
+    #[test]
+    fn f_07_1_layout_change_recomputes_the_visible_range() {
+        let total = 10_000;
+        let scroll = ROW_HEIGHT * 100.0;
+
+        // Panel a la derecha, alto: 20 filas visibles.
+        let mut viewport = ROW_HEIGHT * 20.0;
+        assert_eq!(
+            visible_range(total, scroll, viewport, ROW_HEIGHT, 0),
+            (100, 120)
+        );
+
+        // Arriba, más bajo: el rango encoge sin esperar a un `resize` de ventana.
+        viewport = measured_viewport(viewport, ROW_HEIGHT * 10.0).expect("el alto cambió");
+        assert_eq!(
+            visible_range(total, scroll, viewport, ROW_HEIGHT, 0),
+            (100, 110)
+        );
+
+        // Plegar la columna lo hace crecer: ninguna fila visible queda sin montar.
+        viewport = measured_viewport(viewport, ROW_HEIGHT * 30.0).expect("el alto cambió");
+        assert_eq!(
+            visible_range(total, scroll, viewport, ROW_HEIGHT, 0),
+            (100, 130)
+        );
+    }
+
+    #[test]
+    fn f_07_1_useless_measurements_keep_the_viewport() {
+        assert_eq!(measured_viewport(400.0, 400.0), None);
+        assert_eq!(measured_viewport(400.0, 400.2), None);
+        assert_eq!(measured_viewport(400.0, 0.0), None, "grid oculto");
+        assert_eq!(measured_viewport(400.0, f64::NAN), None);
+        assert_eq!(measured_viewport(f64::NAN, 300.0), Some(300.0));
     }
 }

@@ -151,7 +151,10 @@ fn read_only(connection: &str) -> Result<(), IpcError> {
     if server.read_only && !unlocked {
         return Err(IpcError::new(
             "connection.read-only",
-            format!("«{}» es de solo lectura: desbloquéala para escribir", server.name),
+            format!(
+                "«{}» es de solo lectura: desbloquéala para escribir",
+                server.name
+            ),
         ));
     }
     Ok(())
@@ -174,7 +177,9 @@ pub(super) fn dispatch(request: &DispatchRequest) -> Result<Value, IpcError> {
         ServerMapQuery::TYPE => out(catalog::server_map()),
         ListConnections::TYPE => out(catalog::summaries()),
         ListDrivers::TYPE => out(reports::drivers()),
-        ReadConnection::TYPE => out(catalog::detail(&parse::<ReadConnection>(request)?.connection)?),
+        ReadConnection::TYPE => out(catalog::detail(
+            &parse::<ReadConnection>(request)?.connection,
+        )?),
         TestConnection::TYPE => {
             let TestConnection(draft) = parse(request)?;
             let version = match draft.engine {
@@ -187,9 +192,15 @@ pub(super) fn dispatch(request: &DispatchRequest) -> Result<Value, IpcError> {
                 EngineKindDto::Mongodb => "MongoDB 7.0.12",
                 EngineKindDto::Influxdb => "InfluxDB 2.7",
             };
-            out(ConnectionTestDto { server_version: version.to_owned(), latency_ms: 14, databases: 3 })
+            out(ConnectionTestDto {
+                server_version: version.to_owned(),
+                latency_ms: 14,
+                databases: 3,
+            })
         }
-        CreateConnection::TYPE | CreateSqliteConnection::TYPE => out(MutationId::new(next_id("conn"))),
+        CreateConnection::TYPE | CreateSqliteConnection::TYPE => {
+            out(MutationId::new(next_id("conn")))
+        }
         DuplicateConnection::TYPE => {
             parse::<DuplicateConnection>(request)?;
             out(MutationId::new(next_id("conn")))
@@ -211,19 +222,32 @@ pub(super) fn dispatch(request: &DispatchRequest) -> Result<Value, IpcError> {
             with_state(|state| state.unlocked.insert(message.connection));
             out(())
         }
-        UpdateAppearance::TYPE | UpdateConnection::TYPE | DeleteConnection::TYPE
+        UpdateAppearance::TYPE
+        | UpdateConnection::TYPE
+        | DeleteConnection::TYPE
         | SetConnectionGroup::TYPE => out(()),
 
         // Catálogo, grafo y esquema.
-        ReadCatalog::TYPE => out(catalog::catalog(&parse::<ReadCatalog>(request)?.connection)?),
-        RefreshCatalog::TYPE => out(catalog::catalog(&parse::<RefreshCatalog>(request)?.connection)?),
+        ReadCatalog::TYPE => out(catalog::catalog(
+            &parse::<ReadCatalog>(request)?.connection,
+        )?),
+        RefreshCatalog::TYPE => out(catalog::catalog(
+            &parse::<RefreshCatalog>(request)?.connection,
+        )?),
         ReadSchemaGraph::TYPE => {
             let message: ReadSchemaGraph = parse(request)?;
-            out(catalog::schema_graph(&message.connection, &message.database)?)
+            out(catalog::schema_graph(
+                &message.connection,
+                &message.database,
+            )?)
         }
         ReadDdl::TYPE => {
             let message: ReadDdl = parse(request)?;
-            out(reports::ddl(&message.connection, &message.database, &message.table)?)
+            out(reports::ddl(
+                &message.connection,
+                &message.database,
+                &message.table,
+            )?)
         }
         CompareSchemas::TYPE => {
             let message: CompareSchemas = parse(request)?;
@@ -233,7 +257,11 @@ pub(super) fn dispatch(request: &DispatchRequest) -> Result<Value, IpcError> {
         ApplyMigration::TYPE => {
             let message: ApplyMigration = parse(request)?;
             read_only(&message.plan.target.connection)?;
-            out(MigrationOutcomeDto { applied: true, failed_step: None, error: None })
+            out(MigrationOutcomeDto {
+                applied: true,
+                failed_step: None,
+                error: None,
+            })
         }
 
         // Datos y consultas.
@@ -243,7 +271,13 @@ pub(super) fn dispatch(request: &DispatchRequest) -> Result<Value, IpcError> {
             read_only(&message.connection)?;
             let first = message.changes.first();
             let columns: Vec<String> = first
-                .map(|row| row.changes.iter().zip(1..).map(|(c, n)| format!("\"{}\" = ${n}", c.column)).collect())
+                .map(|row| {
+                    row.changes
+                        .iter()
+                        .zip(1..)
+                        .map(|(c, n)| format!("\"{}\" = ${n}", c.column))
+                        .collect()
+                })
                 .unwrap_or_default();
             out(DataApplyResultDto {
                 affected: message.changes.len() as u64,
@@ -266,7 +300,12 @@ pub(super) fn dispatch(request: &DispatchRequest) -> Result<Value, IpcError> {
         ListHistory::TYPE => {
             let message: ListHistory = parse(request)?;
             let cleared = with_state(|state| state.history_cleared);
-            out(reports::history(message.connection.as_deref(), message.limit, message.offset, cleared))
+            out(reports::history(
+                message.connection.as_deref(),
+                message.limit,
+                message.offset,
+                cleared,
+            ))
         }
         ClearHistory::TYPE => {
             with_state(|state| state.history_cleared = true);
@@ -276,7 +315,11 @@ pub(super) fn dispatch(request: &DispatchRequest) -> Result<Value, IpcError> {
             let message: ListSavedQueries = parse(request)?;
             let list: Vec<SavedQueryDto> = saved()
                 .into_iter()
-                .filter(|q| message.connection.is_none() || q.connection.is_none() || q.connection == message.connection)
+                .filter(|q| {
+                    message.connection.is_none()
+                        || q.connection.is_none()
+                        || q.connection == message.connection
+                })
                 .collect();
             out(list)
         }
@@ -287,16 +330,19 @@ pub(super) fn dispatch(request: &DispatchRequest) -> Result<Value, IpcError> {
             saved();
             with_state(|state| {
                 if let Some(list) = state.saved.as_mut() {
-                    list.insert(0, SavedQueryDto {
-                        id: id.clone(),
-                        name: message.name,
-                        folder: message.folder,
-                        connection: message.connection,
-                        sql: message.sql,
-                        tags: message.tags,
-                        created_at_unix_ms: now,
-                        updated_at_unix_ms: now,
-                    });
+                    list.insert(
+                        0,
+                        SavedQueryDto {
+                            id: id.clone(),
+                            name: message.name,
+                            folder: message.folder,
+                            connection: message.connection,
+                            sql: message.sql,
+                            tags: message.tags,
+                            created_at_unix_ms: now,
+                            updated_at_unix_ms: now,
+                        },
+                    );
                 }
             });
             out(MutationId::new(id))
@@ -313,7 +359,11 @@ pub(super) fn dispatch(request: &DispatchRequest) -> Result<Value, IpcError> {
         }
         ListAudit::TYPE => {
             let message: ListAudit = parse(request)?;
-            out(reports::audit(message.connection.as_deref(), message.limit, message.offset))
+            out(reports::audit(
+                message.connection.as_deref(),
+                message.limit,
+                message.offset,
+            ))
         }
 
         // Salud y asesor.
@@ -322,7 +372,9 @@ pub(super) fn dispatch(request: &DispatchRequest) -> Result<Value, IpcError> {
         OptimizeDatabase::TYPE => out(reports::optimize(&parse::<OptimizeDatabase>(request)?)?),
 
         // Copias.
-        ListBackups::TYPE => out(reports::backups(&parse::<ListBackups>(request)?.connection)?),
+        ListBackups::TYPE => out(reports::backups(
+            &parse::<ListBackups>(request)?.connection,
+        )?),
         StartDump::TYPE => {
             let StartDump(dump) = parse(request)?;
             catalog::online(&dump.connection)?;
@@ -347,7 +399,10 @@ pub(super) fn dispatch(request: &DispatchRequest) -> Result<Value, IpcError> {
                 })
             });
             let (reads, connection) = job.ok_or_else(|| {
-                IpcError::new("backup.job-not-found", format!("No existe el trabajo «{}»", message.id))
+                IpcError::new(
+                    "backup.job-not-found",
+                    format!("No existe el trabajo «{}»", message.id),
+                )
             })?;
             out(reports::backup_job(&message.id, reads, &connection))
         }
@@ -360,7 +415,11 @@ pub(super) fn dispatch(request: &DispatchRequest) -> Result<Value, IpcError> {
         }
         RunRedisCommand::TYPE => {
             let message: RunRedisCommand = parse(request)?;
-            out(redis::command(&message.connection, &message.command, message.confirm_destructive)?)
+            out(redis::command(
+                &message.connection,
+                &message.command,
+                message.confirm_destructive,
+            )?)
         }
 
         // Ajustes, onboarding y asistente.
@@ -500,7 +559,8 @@ mod tests {
     use arka_db_contract::MessageKind;
 
     fn call<M: Message + Serialize>(message: M) -> Result<M::Output, IpcError> {
-        let request = DispatchRequest::new(M::KIND, M::TYPE, serde_json::to_value(&message).unwrap());
+        let request =
+            DispatchRequest::new(M::KIND, M::TYPE, serde_json::to_value(&message).unwrap());
         dispatch(&request).and_then(decode)
     }
 
@@ -525,22 +585,42 @@ mod tests {
         })
         .expect("grafo");
         assert!(graph.nodes.len() >= 40);
-        for cardinality in [CardinalityDto::OneToOne, CardinalityDto::OneToMany, CardinalityDto::ManyToMany] {
-            assert!(graph.edges.iter().any(|e| e.cardinality == cardinality), "{cardinality:?}");
+        for cardinality in [
+            CardinalityDto::OneToOne,
+            CardinalityDto::OneToMany,
+            CardinalityDto::ManyToMany,
+        ] {
+            assert!(
+                graph.edges.iter().any(|e| e.cardinality == cardinality),
+                "{cardinality:?}"
+            );
         }
-        assert!(graph.edges.iter().all(|e| e.from < graph.nodes.len() && e.to < graph.nodes.len()));
+        assert!(graph
+            .edges
+            .iter()
+            .all(|e| e.from < graph.nodes.len() && e.to < graph.nodes.len()));
     }
 
     #[test]
     fn demo_every_catalog_database_has_a_graph_and_a_data_page() {
         for summary in call(ListConnections).expect("conexiones") {
-            let Ok(catalog) = call(ReadCatalog { connection: summary.id.clone() }) else {
+            let Ok(catalog) = call(ReadCatalog {
+                connection: summary.id.clone(),
+            }) else {
                 continue;
             };
             for database in catalog.databases {
-                call(ReadSchemaGraph { connection: summary.id.clone(), database: database.name.clone() })
-                    .expect("grafo");
-                for table in database.schemas.iter().flat_map(|s| s.tables.iter()).take(3) {
+                call(ReadSchemaGraph {
+                    connection: summary.id.clone(),
+                    database: database.name.clone(),
+                })
+                .expect("grafo");
+                for table in database
+                    .schemas
+                    .iter()
+                    .flat_map(|s| s.tables.iter())
+                    .take(3)
+                {
                     let page = call(DataPageQuery {
                         connection: summary.id.clone(),
                         database: database.name.clone(),
@@ -560,7 +640,10 @@ mod tests {
 
     #[test]
     fn demo_offline_server_and_unknown_messages_fail_with_clear_errors() {
-        let error = call(ReadCatalog { connection: "mariadb-erp-legacy".to_owned() }).unwrap_err();
+        let error = call(ReadCatalog {
+            connection: "mariadb-erp-legacy".to_owned(),
+        })
+        .unwrap_err();
         assert_eq!(error.code(), "connection.unreachable");
         let request = DispatchRequest::new(MessageKind::Query, "nope.nothing", Value::Null);
         assert_eq!(dispatch(&request).unwrap_err().code(), "demo.unsupported");
@@ -572,19 +655,61 @@ mod tests {
         call(GetSettings).expect("ajustes");
         call(ListDrivers).expect("drivers");
         call(ReadHealth { connection: shop() }).expect("salud");
-        call(ReadHealth { connection: "redis-sesiones-prod".to_owned() }).expect("salud redis");
-        call(ReadQueryStats { connection: shop(), window_minutes: 60, order: Default::default(), limit: 50, offset: 0 }).expect("stats");
-        call(OptimizeDatabase { connection: shop(), database: "shop".to_owned(), window_minutes: 60, use_ai: true }).expect("asesor");
-        call(ListHistory { connection: None, limit: 50, offset: 0 }).expect("historial");
+        call(ReadHealth {
+            connection: "redis-sesiones-prod".to_owned(),
+        })
+        .expect("salud redis");
+        call(ReadQueryStats {
+            connection: shop(),
+            window_minutes: 60,
+            order: Default::default(),
+            limit: 50,
+            offset: 0,
+        })
+        .expect("stats");
+        call(OptimizeDatabase {
+            connection: shop(),
+            database: "shop".to_owned(),
+            window_minutes: 60,
+            use_ai: true,
+        })
+        .expect("asesor");
+        call(ListHistory {
+            connection: None,
+            limit: 50,
+            offset: 0,
+        })
+        .expect("historial");
         call(ListSavedQueries { connection: None }).expect("guardadas");
-        call(ListAudit { connection: None, limit: 50, offset: 0 }).expect("auditoría");
+        call(ListAudit {
+            connection: None,
+            limit: 50,
+            offset: 0,
+        })
+        .expect("auditoría");
         call(ListBackups { connection: shop() }).expect("copias");
         call(ReadConnection { connection: shop() }).expect("detalle");
-        call(ReadDdl { connection: shop(), database: "shop".to_owned(), schema: "public".to_owned(), table: "orders".to_owned() }).expect("ddl");
-        let page = call(RedisScan { connection: "redis-sesiones-prod".to_owned(), cursor: 0, pattern: None, count: 100 }).expect("scan");
+        call(ReadDdl {
+            connection: shop(),
+            database: "shop".to_owned(),
+            schema: "public".to_owned(),
+            table: "orders".to_owned(),
+        })
+        .expect("ddl");
+        let page = call(RedisScan {
+            connection: "redis-sesiones-prod".to_owned(),
+            cursor: 0,
+            pattern: None,
+            count: 100,
+        })
+        .expect("scan");
         assert!(!page.keys.is_empty() && page.cursor != 0);
         for key in page.keys.iter().take(20) {
-            call(ReadRedisKey { connection: "redis-sesiones-prod".to_owned(), key: key.key.clone() }).expect("clave");
+            call(ReadRedisKey {
+                connection: "redis-sesiones-prod".to_owned(),
+                key: key.key.clone(),
+            })
+            .expect("clave");
         }
     }
 
@@ -601,22 +726,31 @@ mod tests {
                 database: Some("shop".to_owned()),
                 sql: sql.to_owned(),
                 max_rows: None,
+                statement_timeout_ms: None,
                 continue_on_error: false,
                 confirmation: None,
             };
-            let future = execute_stream("q-1".to_owned(), message, move |event| sink.borrow_mut().push(event));
+            let future = execute_stream("q-1".to_owned(), message, move |event| {
+                sink.borrow_mut().push(event)
+            });
             futures_lite_block_on(future).expect("stream");
             Rc::try_unwrap(events).unwrap().into_inner()
         };
 
         let events = run("SELECT * FROM orders ORDER BY placed_at DESC");
         assert!(events.iter().filter(|e| e.kind == QUERY_ROWS).count() >= 4);
-        let finished = events.iter().find(|e| e.kind == QUERY_FINISHED).expect("fin");
+        let finished = events
+            .iter()
+            .find(|e| e.kind == QUERY_FINISHED)
+            .expect("fin");
         let summary: QuerySummaryDto = serde_json::from_value(finished.payload.clone()).unwrap();
         assert_eq!(summary.rows, 200);
 
         let events = run("SELECT * FROM order_lines");
-        let finished = events.iter().find(|e| e.kind == QUERY_FINISHED).expect("fin");
+        let finished = events
+            .iter()
+            .find(|e| e.kind == QUERY_FINISHED)
+            .expect("fin");
         let summary: QuerySummaryDto = serde_json::from_value(finished.payload.clone()).unwrap();
         assert!(summary.statements[0].error.is_some());
     }

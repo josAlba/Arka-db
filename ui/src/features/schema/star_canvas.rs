@@ -111,7 +111,12 @@ fn rounded(ctx: &CanvasRenderingContext2d, rect: Rect, radius: f64) {
 }
 
 /// Pinta un fotograma completo.
-pub fn draw(ctx: &CanvasRenderingContext2d, frame: &Frame, palette: &Palette, scratch: &mut Scratch) {
+pub fn draw(
+    ctx: &CanvasRenderingContext2d,
+    frame: &Frame,
+    palette: &Palette,
+    scratch: &mut Scratch,
+) {
     let Frame {
         camera,
         width,
@@ -147,9 +152,25 @@ pub fn draw(ctx: &CanvasRenderingContext2d, frame: &Frame, palette: &Palette, sc
         draw_cards(ctx, frame, palette, &visible);
     } else {
         if frame.fade < 1.0 {
-            draw_stars(ctx, frame, palette, &visible, frame.previous, 1.0 - frame.fade, scratch);
+            draw_stars(
+                ctx,
+                frame,
+                palette,
+                &visible,
+                frame.previous,
+                1.0 - frame.fade,
+                scratch,
+            );
         }
-        draw_stars(ctx, frame, palette, &visible, frame.focus, frame.fade, scratch);
+        draw_stars(
+            ctx,
+            frame,
+            palette,
+            &visible,
+            frame.focus,
+            frame.fade,
+            scratch,
+        );
         scratch.focus_names.clear();
         draw_names(ctx, frame, palette, level, view, &mut scratch.focus_names);
         let names = &scratch.focus_names;
@@ -467,7 +488,11 @@ fn draw_names(
         };
         let radius = screen_radius(frame, palette, table);
         let (sx, sy) = camera.to_screen(star.x, star.y);
-        let offset = if state == Focus::Selected { radius + 18.0 } else { radius + 5.0 };
+        let offset = if state == Focus::Selected {
+            radius + 18.0
+        } else {
+            radius + 5.0
+        };
         let x = sx + offset;
         let rect = Rect {
             x0: x,
@@ -544,7 +569,13 @@ fn draw_cards(ctx: &CanvasRenderingContext2d, frame: &Frame, palette: &Palette, 
         // Astro de la ficha: misma magnitud que en la placa.
         let dot = palette.magnitudes[usize::from(star.magnitude.min(5))] / 2.0;
         ctx.begin_path();
-        let _ = ctx.arc(card.x0 + 16.0, card.y0 + CARD_HEADER / 2.0, dot.max(2.0), 0.0, TAU);
+        let _ = ctx.arc(
+            card.x0 + 16.0,
+            card.y0 + CARD_HEADER / 2.0,
+            dot.max(2.0),
+            0.0,
+            TAU,
+        );
         ctx.set_fill_style_str(focus_color(palette, state));
         if star.view {
             ctx.set_stroke_style_str(focus_color(palette, state));
@@ -588,7 +619,9 @@ fn draw_cards(ctx: &CanvasRenderingContext2d, frame: &Frame, palette: &Palette, 
                 column.ordinal,
             )
         });
-        let room = ((card.height() - CARD_HEADER - 6.0) / CARD_ROW).floor().max(0.0) as usize;
+        let room = ((card.height() - CARD_HEADER - 6.0) / CARD_ROW)
+            .floor()
+            .max(0.0) as usize;
         let shown = room.min(CARD_COLUMNS);
         ctx.set_font(&format!("400 11px {}", palette.font_mono));
         for (row, column) in columns.iter().take(shown).enumerate() {
@@ -613,12 +646,8 @@ fn draw_cards(ctx: &CanvasRenderingContext2d, frame: &Frame, palette: &Palette, 
             };
             ctx.set_text_align("left");
             ctx.set_fill_style_str(&palette.fg2);
-            let _ = ctx.fill_text_with_max_width(
-                &column.name,
-                card.x0 + 12.0,
-                y,
-                card.width() * 0.5,
-            );
+            let _ =
+                ctx.fill_text_with_max_width(&column.name, card.x0 + 12.0, y, card.width() * 0.5);
             ctx.set_text_align("right");
             ctx.set_fill_style_str(&palette.fg3);
             let _ = ctx.fill_text_with_max_width(

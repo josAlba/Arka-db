@@ -15,22 +15,74 @@ const FIRST: &[&str] = &[
     "Inés", "Bruno", "Olivia", "Raúl",
 ];
 const LAST: &[&str] = &[
-    "García", "Martínez", "López", "Sánchez", "Pérez", "Gómez", "Fernández", "Ruiz", "Díaz",
-    "Moreno", "Navarro", "Torres", "Romero", "Ortega", "Castro", "Ramos", "Vidal", "Serrano",
-    "Molina", "Iglesias", "Herrero", "Cano",
+    "García",
+    "Martínez",
+    "López",
+    "Sánchez",
+    "Pérez",
+    "Gómez",
+    "Fernández",
+    "Ruiz",
+    "Díaz",
+    "Moreno",
+    "Navarro",
+    "Torres",
+    "Romero",
+    "Ortega",
+    "Castro",
+    "Ramos",
+    "Vidal",
+    "Serrano",
+    "Molina",
+    "Iglesias",
+    "Herrero",
+    "Cano",
 ];
 const CITIES: &[&str] = &[
-    "Madrid", "Barcelona", "Valencia", "Sevilla", "Zaragoza", "Málaga", "Bilbao", "Valladolid",
-    "Lisboa", "Oporto", "Ciudad de México", "Bogotá", "Buenos Aires", "Santiago", "Lyon", "Múnich",
+    "Madrid",
+    "Barcelona",
+    "Valencia",
+    "Sevilla",
+    "Zaragoza",
+    "Málaga",
+    "Bilbao",
+    "Valladolid",
+    "Lisboa",
+    "Oporto",
+    "Ciudad de México",
+    "Bogotá",
+    "Buenos Aires",
+    "Santiago",
+    "Lyon",
+    "Múnich",
 ];
-const COUNTRIES: &[&str] = &["ES", "ES", "ES", "ES", "PT", "MX", "CO", "AR", "CL", "FR", "DE", "IT"];
+const COUNTRIES: &[&str] = &[
+    "ES", "ES", "ES", "ES", "PT", "MX", "CO", "AR", "CL", "FR", "DE", "IT",
+];
 const PRODUCTS: &[&str] = &[
-    "Zapatilla Trail Ridge", "Chaqueta impermeable Norte", "Mochila urbana 22 L", "Camiseta técnica Aire",
-    "Botella térmica 750 ml", "Gorra ligera Sol", "Pantalón cargo Tierra", "Sudadera Bruma",
-    "Calcetines Merino (pack 3)", "Linterna frontal 400 lm", "Saco de dormir Ártico", "Esterilla autohinchable",
-    "Gafas de sol Polar", "Cortavientos Brisa", "Bastones de carbono", "Funda impermeable móvil",
+    "Zapatilla Trail Ridge",
+    "Chaqueta impermeable Norte",
+    "Mochila urbana 22 L",
+    "Camiseta técnica Aire",
+    "Botella térmica 750 ml",
+    "Gorra ligera Sol",
+    "Pantalón cargo Tierra",
+    "Sudadera Bruma",
+    "Calcetines Merino (pack 3)",
+    "Linterna frontal 400 lm",
+    "Saco de dormir Ártico",
+    "Esterilla autohinchable",
+    "Gafas de sol Polar",
+    "Cortavientos Brisa",
+    "Bastones de carbono",
+    "Funda impermeable móvil",
 ];
-const DOMAINS: &[&str] = &["correo.example", "mail.example", "empresa.example", "posta.example"];
+const DOMAINS: &[&str] = &[
+    "correo.example",
+    "mail.example",
+    "empresa.example",
+    "posta.example",
+];
 
 fn pick<'a>(list: &[&'a str], seed: u64) -> &'a str {
     list[(seed % list.len() as u64) as usize]
@@ -89,9 +141,31 @@ fn money(seed: u64, low: u64, high: u64) -> String {
 
 fn status_for(table: &str, seed: u64) -> &'static str {
     let options: &[&str] = match table {
-        "orders" => &["delivered", "delivered", "delivered", "shipped", "paid", "pending", "cancelled", "refunded"],
-        "payments" => &["captured", "captured", "captured", "authorized", "failed", "refunded"],
-        "shipments" => &["delivered", "delivered", "in_transit", "label_created", "returned"],
+        "orders" => &[
+            "delivered",
+            "delivered",
+            "delivered",
+            "shipped",
+            "paid",
+            "pending",
+            "cancelled",
+            "refunded",
+        ],
+        "payments" => &[
+            "captured",
+            "captured",
+            "captured",
+            "authorized",
+            "failed",
+            "refunded",
+        ],
+        "shipments" => &[
+            "delivered",
+            "delivered",
+            "in_transit",
+            "label_created",
+            "returned",
+        ],
         "carts" => &["abandoned", "converted", "active", "abandoned", "expired"],
         "returns" => &["requested", "approved", "received", "refunded", "rejected"],
         _ => &["active", "active", "active", "paused", "archived"],
@@ -106,7 +180,7 @@ pub fn cell(db: &Db, table: &TableDto, column: &ColumnDto, id: u64, total: u64) 
     let seed = noise(id.wrapping_mul(1_000_003) ^ u64::from(column.ordinal) ^ hash(&table.name));
     let person = noise(id ^ hash(&table.name));
 
-    if column.nullable && !column.is_primary_key && seed % 9 == 0 {
+    if column.nullable && !column.is_primary_key && seed.is_multiple_of(9) {
         return CellValueDto::Null;
     }
 
@@ -125,11 +199,19 @@ pub fn cell(db: &Db, table: &TableDto, column: &ColumnDto, id: u64, total: u64) 
     if ty.contains("uuid") {
         return CellValueDto::Text(uuid(seed));
     }
-    if let Some(parent) = table.foreign_keys.iter().find(|fk| fk.columns.iter().any(|c| c == name)) {
+    if let Some(parent) = table
+        .foreign_keys
+        .iter()
+        .find(|fk| fk.columns.iter().any(|c| c == name))
+    {
         let parent_rows = db.rows_of(&parent.referenced_table).max(1);
-        if parent.referenced_columns.first().is_some_and(|c| c == "code") {
+        if parent
+            .referenced_columns
+            .first()
+            .is_some_and(|c| c == "code")
+        {
             return CellValueDto::Text(match parent.referenced_table.as_str() {
-                "currencies" => if seed % 6 == 0 { "USD" } else { "EUR" }.to_owned(),
+                "currencies" => if seed.is_multiple_of(6) { "USD" } else { "EUR" }.to_owned(),
                 _ => pick(COUNTRIES, seed).to_owned(),
             });
         }
@@ -143,25 +225,57 @@ pub fn cell(db: &Db, table: &TableDto, column: &ColumnDto, id: u64, total: u64) 
         "email" => {
             let first = ascii(pick(FIRST, person));
             let last = ascii(pick(LAST, person / 7));
-            CellValueDto::Text(format!("{first}.{last}{}@{}", person % 97, pick(DOMAINS, person / 11)))
+            CellValueDto::Text(format!(
+                "{first}.{last}{}@{}",
+                person % 97,
+                pick(DOMAINS, person / 11)
+            ))
         }
-        "full_name" => CellValueDto::Text(format!("{} {}", pick(FIRST, person), pick(LAST, person / 7))),
-        "phone" => CellValueDto::Text(format!("+34 6{:02} {:03} {:03}", seed % 100, seed / 100 % 1_000, seed / 7 % 1_000)),
+        "full_name" => CellValueDto::Text(format!(
+            "{} {}",
+            pick(FIRST, person),
+            pick(LAST, person / 7)
+        )),
+        "phone" => CellValueDto::Text(format!(
+            "+34 6{:02} {:03} {:03}",
+            seed % 100,
+            seed / 100 % 1_000,
+            seed / 7 % 1_000
+        )),
         "city" => CellValueDto::Text(pick(CITIES, seed).to_owned()),
         "country_code" => CellValueDto::Text(pick(COUNTRIES, seed).to_owned()),
         "currency_code" => CellValueDto::Text("EUR".to_owned()),
         "status" => CellValueDto::Text(status_for(&table.name, seed).to_owned()),
-        "sku" => CellValueDto::Text(format!("SKU-{:05}-{}", id, pick(&["S", "M", "L", "XL", "U"], seed))),
+        "sku" => CellValueDto::Text(format!(
+            "SKU-{:05}-{}",
+            id,
+            pick(&["S", "M", "L", "XL", "U"], seed)
+        )),
         "tracking_number" => CellValueDto::Text(format!("1Z{:010}ES", seed % 10_000_000_000)),
         "number" => CellValueDto::Text(format!("F-2026-{id:07}")),
-        "line1" => CellValueDto::Text(format!("Calle {} {}, {}º", pick(LAST, seed), seed % 120 + 1, seed % 8 + 1)),
+        "line1" => CellValueDto::Text(format!(
+            "Calle {} {}, {}º",
+            pick(LAST, seed),
+            seed % 120 + 1,
+            seed % 8 + 1
+        )),
         "postal_code" => CellValueDto::Text(format!("{:05}", 1_000 + seed % 51_000)),
-        "provider" => CellValueDto::Text(pick(&["stripe", "adyen", "paypal", "redsys"], seed).to_owned()),
-        "method" => CellValueDto::Text(pick(&["card", "card", "bizum", "paypal", "transfer"], seed).to_owned()),
-        "loyalty_tier" => CellValueDto::Text(pick(&["bronce", "bronce", "plata", "oro", "platino"], seed).to_owned()),
+        "provider" => {
+            CellValueDto::Text(pick(&["stripe", "adyen", "paypal", "redsys"], seed).to_owned())
+        }
+        "method" => CellValueDto::Text(
+            pick(&["card", "card", "bizum", "paypal", "transfer"], seed).to_owned(),
+        ),
+        "loyalty_tier" => CellValueDto::Text(
+            pick(&["bronce", "bronce", "plata", "oro", "platino"], seed).to_owned(),
+        ),
         "rating" => CellValueDto::Int((seed % 5 + 1) as i64),
         "quantity" => CellValueDto::Int((seed % 4 + 1) as i64),
-        "url" | "pdf_url" => CellValueDto::Text(format!("https://cdn.tienda.example/{}/{:x}.webp", table.name, seed % 0xffffff)),
+        "url" | "pdf_url" => CellValueDto::Text(format!(
+            "https://cdn.tienda.example/{}/{:x}.webp",
+            table.name,
+            seed % 0xffffff
+        )),
         "slug" => CellValueDto::Text(format!("{}-{id}", ascii(pick(PRODUCTS, seed)))),
         "payload" => CellValueDto::Json(format!(
             "{{\"ip\":\"10.{}.{}.{}\",\"cambios\":{}}}",
@@ -174,9 +288,44 @@ pub fn cell(db: &Db, table: &TableDto, column: &ColumnDto, id: u64, total: u64) 
             "products" | "v_top_products" => pick(PRODUCTS, id).to_owned(),
             "brands" => format!("{} Outdoor", pick(LAST, id)),
             "warehouses" => format!("Almacén {}", pick(CITIES, id)),
-            "carriers" => pick(&["SEUR", "Correos Express", "MRW", "DHL", "GLS", "UPS", "Nacex", "CTT", "Zeleris"], id).to_owned(),
-            "roles" => pick(&["Administración", "Atención al cliente", "Logística", "Catálogo", "Finanzas", "Solo lectura"], id).to_owned(),
-            "reviews" => pick(&["Muy cómoda", "Buena relación calidad-precio", "Talla algo pequeña", "Llegó rápido", "Repetiría"], seed).to_owned(),
+            "carriers" => pick(
+                &[
+                    "SEUR",
+                    "Correos Express",
+                    "MRW",
+                    "DHL",
+                    "GLS",
+                    "UPS",
+                    "Nacex",
+                    "CTT",
+                    "Zeleris",
+                ],
+                id,
+            )
+            .to_owned(),
+            "roles" => pick(
+                &[
+                    "Administración",
+                    "Atención al cliente",
+                    "Logística",
+                    "Catálogo",
+                    "Finanzas",
+                    "Solo lectura",
+                ],
+                id,
+            )
+            .to_owned(),
+            "reviews" => pick(
+                &[
+                    "Muy cómoda",
+                    "Buena relación calidad-precio",
+                    "Talla algo pequeña",
+                    "Llegó rápido",
+                    "Repetiría",
+                ],
+                seed,
+            )
+            .to_owned(),
             other => format!("{} {}", other.trim_end_matches('s'), id),
         }),
         n if n.ends_with("_at") && !ty.contains("date") || n == "day" && ty == "date" => {
@@ -192,7 +341,7 @@ pub fn cell(db: &Db, table: &TableDto, column: &ColumnDto, id: u64, total: u64) 
 
 fn typed(ty: &str, seed: u64, id: u64, when: i64) -> CellValueDto {
     if ty.contains("bool") || ty == "bit" || ty == "tinyint(1)" {
-        CellValueDto::Bool(seed % 5 != 0)
+        CellValueDto::Bool(!seed.is_multiple_of(5))
     } else if ty.contains("numeric") || ty.contains("decimal") || ty == "real" {
         CellValueDto::Decimal(money(seed, 4, 240))
     } else if ty.contains("timestamp") || ty.contains("datetime") {
@@ -200,13 +349,28 @@ fn typed(ty: &str, seed: u64, id: u64, when: i64) -> CellValueDto {
     } else if ty == "date" {
         CellValueDto::Date(date(when))
     } else if ty.contains("json") {
-        CellValueDto::Json(format!("{{\"origen\":\"web\",\"version\":{}}}", seed % 9 + 1))
+        CellValueDto::Json(format!(
+            "{{\"origen\":\"web\",\"version\":{}}}",
+            seed % 9 + 1
+        ))
     } else if ty.contains("int") || ty == "integer" {
         CellValueDto::Int((seed % 1_000) as i64)
     } else if ty == "char(2)" {
         CellValueDto::Text(pick(COUNTRIES, seed).to_owned())
     } else {
-        CellValueDto::Text(format!("{} #{id}", pick(&["Pedido web", "Revisado", "Pendiente de revisión", "Importado", "Sin notas"], seed)))
+        CellValueDto::Text(format!(
+            "{} #{id}",
+            pick(
+                &[
+                    "Pedido web",
+                    "Revisado",
+                    "Pendiente de revisión",
+                    "Importado",
+                    "Sin notas"
+                ],
+                seed
+            )
+        ))
     }
 }
 
@@ -224,8 +388,9 @@ fn uuid(seed: u64) -> String {
 }
 
 pub fn hash(text: &str) -> u64 {
-    text.bytes()
-        .fold(0xcbf2_9ce4_8422_2325, |acc, b| (acc ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |acc, b| {
+        (acc ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 pub fn meta(table: &TableDto) -> Vec<ColumnMetaDto> {
@@ -241,7 +406,13 @@ pub fn meta(table: &TableDto) -> Vec<ColumnMetaDto> {
 }
 
 /// Filas `ids` de una tabla, solo con las columnas pedidas.
-pub fn rows(db: &Db, table: &TableDto, columns: &[usize], ids: impl Iterator<Item = u64>, total: u64) -> Vec<Vec<CellValueDto>> {
+pub fn rows(
+    db: &Db,
+    table: &TableDto,
+    columns: &[usize],
+    ids: impl Iterator<Item = u64>,
+    total: u64,
+) -> Vec<Vec<CellValueDto>> {
     ids.map(|id| {
         columns
             .iter()

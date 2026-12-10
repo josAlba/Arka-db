@@ -55,7 +55,10 @@ pub fn line_states(text: &str, marks: &[StatementMark]) -> Vec<GutterLine> {
             continue;
         };
         // La última unidad con texto fija la última línea del bloque.
-        let last = (first..end).rev().find(|index| !units[*index].1).unwrap_or(first);
+        let last = (first..end)
+            .rev()
+            .find(|index| !units[*index].1)
+            .unwrap_or(first);
         let (first_line, last_line) = (units[first].0, units[last].0);
 
         for (index, entry) in lines
@@ -113,7 +116,9 @@ mod tests {
     fn f_07_8_gutter_has_one_entry_per_line_without_marks() {
         let lines = line_states("select 1;\nselect 2;\n", &[]);
         assert_eq!(lines.len(), 3);
-        assert!(lines.iter().all(|line| line.state.is_none() && !line.starts));
+        assert!(lines
+            .iter()
+            .all(|line| line.state.is_none() && !line.starts));
     }
 
     #[test]
@@ -158,7 +163,10 @@ mod tests {
     fn f_07_8_gutter_counts_utf16_units_and_ignores_out_of_range_marks() {
         // «é» ocupa una unidad UTF-16; el emoji ocupa dos.
         let sql = "select 'é😀';\nselect 2;";
-        let second = sql.encode_utf16().position(|unit| unit == u16::from(b'\n')).unwrap();
+        let second = sql
+            .encode_utf16()
+            .position(|unit| unit == u16::from(b'\n'))
+            .unwrap();
         let total = sql.encode_utf16().count();
         let lines = line_states(
             sql,

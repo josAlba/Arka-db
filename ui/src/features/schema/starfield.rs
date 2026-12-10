@@ -15,10 +15,10 @@ use arka_db_contract::catalog::TableKindDto;
 use arka_db_contract::schema::{CardinalityDto, SchemaGraphDto};
 
 use crate::features::schema::relations::Focus;
+use crate::features::starmap::geometry::SpatialGrid;
 pub use crate::features::starmap::geometry::{
     ease_out, grid_step, label_width, star_radius, Camera, LabelGrid, Rect, MAX_SCALE, MIN_SCALE,
 };
-use crate::features::starmap::geometry::SpatialGrid;
 use crate::features::tree::model::format_size;
 
 /// Umbrales de nivel de detalle (LOD).
@@ -51,8 +51,22 @@ impl Basis {
     /// Rótulo de cada magnitud (0 = más brillante) para la leyenda.
     pub fn legend(self) -> [&'static str; 6] {
         match self {
-            Self::Size => ["≥ 1 GB", "≥ 100 MB", "≥ 10 MB", "≥ 1 MB", "≥ 64 KB", "< 64 KB"],
-            Self::Columns => ["≥ 40 col", "≥ 24 col", "≥ 14 col", "≥ 8 col", "≥ 4 col", "< 4 col"],
+            Self::Size => [
+                "≥ 1 GB",
+                "≥ 100 MB",
+                "≥ 10 MB",
+                "≥ 1 MB",
+                "≥ 64 KB",
+                "< 64 KB",
+            ],
+            Self::Columns => [
+                "≥ 40 col",
+                "≥ 24 col",
+                "≥ 14 col",
+                "≥ 8 col",
+                "≥ 4 col",
+                "< 4 col",
+            ],
         }
     }
 
@@ -559,19 +573,15 @@ pub fn visible_mask(
                 || focus.selected.is_none()
                 || matches!(focus.of(table), Focus::Selected | Focus::Related);
             // La selección siempre se ve aunque el filtro de tipo la excluya.
-            isolated && (kind.accepts(index.stars[table].view) || focus.of(table) == Focus::Selected)
+            isolated
+                && (kind.accepts(index.stars[table].view) || focus.of(table) == Focus::Selected)
         })
         .collect()
 }
 
 /// Orden de la columna: alfabético, filtrado por máscara y búsqueda (sin distinguir
 /// mayúsculas).
-pub fn list_order(
-    index: &StarIndex,
-    names: &[&str],
-    mask: &[bool],
-    search: &str,
-) -> Vec<usize> {
+pub fn list_order(index: &StarIndex, names: &[&str], mask: &[bool], search: &str) -> Vec<usize> {
     let needle = search.trim().to_lowercase();
     index
         .alphabetical
@@ -658,7 +668,9 @@ pub fn list_step(order: &[usize], current: Option<usize>, delta: isize) -> Optio
     let last = order.len() as isize - 1;
     let position = current
         .and_then(|current| order.iter().position(|table| *table == current))
-        .map_or(if delta >= 0 { -1 } else { last + 1 }, |position| position as isize);
+        .map_or(if delta >= 0 { -1 } else { last + 1 }, |position| {
+            position as isize
+        });
     let next = (position + delta).clamp(0, last);
     Some(order[next as usize])
 }
@@ -666,7 +678,12 @@ pub fn list_step(order: &[usize], current: Option<usize>, delta: isize) -> Optio
 /* Texto accesible -------------------------------------------------------- */
 
 /// Descripción de una tabla para la región viva y los tooltips.
-pub fn describe(graph: &SchemaGraphDto, index: &StarIndex, focus: &FocusMap, table: usize) -> String {
+pub fn describe(
+    graph: &SchemaGraphDto,
+    index: &StarIndex,
+    focus: &FocusMap,
+    table: usize,
+) -> String {
     let Some(node) = graph.nodes.get(table) else {
         return String::new();
     };
@@ -700,7 +717,11 @@ pub fn neighbourhood_summary(graph: &SchemaGraphDto, focus: &FocusMap) -> Option
         .iter()
         .filter_map(|edge| {
             let edge = graph.edges.get(*edge)?;
-            let other = if edge.from == selected { edge.to } else { edge.from };
+            let other = if edge.from == selected {
+                edge.to
+            } else {
+                edge.from
+            };
             let other = &graph.nodes.get(other)?.table.name;
             Some(format!("{other} {}", edge.cardinality.label()))
         })
@@ -809,7 +830,8 @@ mod tests {
             .collect();
         let edges = (0..n)
             .flat_map(|i| {
-                (1..=edges_per_node).map(move |k| edge(i, (i * 7 + k * 13) % n, CardinalityDto::OneToMany))
+                (1..=edges_per_node)
+                    .map(move |k| edge(i, (i * 7 + k * 13) % n, CardinalityDto::OneToMany))
             })
             .collect();
         SchemaGraphDto {
@@ -836,7 +858,10 @@ mod tests {
         assert_eq!(magnitude(Basis::Columns, None, 3), 5);
         assert_eq!(Basis::of(&graph()), Basis::Size);
         let mut columns_only = graph();
-        columns_only.nodes.iter_mut().for_each(|node| node.table.size_bytes = None);
+        columns_only
+            .nodes
+            .iter_mut()
+            .for_each(|node| node.table.size_bytes = None);
         assert_eq!(Basis::of(&columns_only), Basis::Columns);
         assert_eq!(Basis::Size.legend().len(), 6);
     }
@@ -1005,7 +1030,9 @@ mod tests {
         let focus = FocusMap::compute(&index, Some(42));
         assert_eq!(focus.edges.len(), index.adjacency[42].len());
         assert!(focus.edges.len() < 50);
-        let related = (0..index.len()).filter(|t| focus.of(*t) == Focus::Related).count();
+        let related = (0..index.len())
+            .filter(|t| focus.of(*t) == Focus::Related)
+            .count();
         assert_eq!(related, focus.related.len());
     }
 
@@ -1122,7 +1149,10 @@ mod tests {
         let index = StarIndex::build(&graph, Layout::Chart);
         let focus = FocusMap::compute(&index, Some(1));
         let text = describe(&graph, &index, &focus, 1);
-        assert!(text.starts_with("orders, tabla, seleccionada, magnitud 2"), "{text}");
+        assert!(
+            text.starts_with("orders, tabla, seleccionada, magnitud 2"),
+            "{text}"
+        );
         assert!(text.ends_with("2 relaciones"), "{text}");
         assert!(describe(&graph, &index, &focus, 0).contains("relacionada"));
         assert_eq!(

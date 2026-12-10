@@ -343,7 +343,7 @@ fn run_action(workspace: Workspace, shell: Shell, action: ActionId) {
         ActionId::ThemeDark => shell.set_theme("dark"),
         ActionId::ThemeLight => shell.set_theme("light"),
         ActionId::ThemeSystem => shell.set_theme("system"),
-        ActionId::RunQuery => workspace.run_requested.update(|count| *count += 1),
+        ActionId::RunQuery => workspace.request_run(),
     }
 }
 
@@ -673,7 +673,9 @@ mod tests {
         ] {
             let text = super::glyph(action);
             assert!(
-                !text.chars().any(|c| EMOJI_PRONE.contains(&c) || c as u32 >= 0x1F000),
+                !text
+                    .chars()
+                    .any(|c| EMOJI_PRONE.contains(&c) || c as u32 >= 0x1F000),
                 "{action:?} usa un glifo emoji: {text}"
             );
         }

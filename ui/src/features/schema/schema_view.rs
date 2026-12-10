@@ -149,7 +149,11 @@ fn ErdView() -> impl IntoView {
         workspace.open.get().map(|db| {
             workspace
                 .targets
-                .with(|targets| targets.get(&db.connection).map(|target| target.name.clone()))
+                .with(|targets| {
+                    targets
+                        .get(&db.connection)
+                        .map(|target| target.name.clone())
+                })
                 .unwrap_or(db.connection)
         })
     };

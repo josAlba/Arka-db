@@ -49,7 +49,12 @@ fn reduced_motion() -> bool {
         .is_some_and(|value| value == "reduced");
     attribute
         || web_sys::window()
-            .and_then(|window| window.match_media("(prefers-reduced-motion: reduce)").ok().flatten())
+            .and_then(|window| {
+                window
+                    .match_media("(prefers-reduced-motion: reduce)")
+                    .ok()
+                    .flatten()
+            })
             .is_some_and(|query| query.matches())
 }
 
@@ -67,7 +72,9 @@ fn load_layout() -> Layout {
 }
 
 fn save_layout(layout: Layout) {
-    if let Some(storage) = web_sys::window().and_then(|window| window.local_storage().ok().flatten()) {
+    if let Some(storage) =
+        web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+    {
         let _ = storage.set_item(LAYOUT_KEY, layout.key());
     }
 }
@@ -188,14 +195,20 @@ pub fn plate_view(
         index_version.track();
         let kind = kind_filter.get();
         let isolated = isolate.get();
-        index.with_value(|index| focus.with_value(|focus| visible_mask(index, kind, isolated, focus)))
+        index.with_value(|index| {
+            focus.with_value(|focus| visible_mask(index, kind, isolated, focus))
+        })
     });
 
     let order = Memo::new(move |_| {
         let needle = search.get();
         let mask = mask.get();
         graph.with_value(|graph| {
-            let names: Vec<&str> = graph.nodes.iter().map(|node| node.table.name.as_str()).collect();
+            let names: Vec<&str> = graph
+                .nodes
+                .iter()
+                .map(|node| node.table.name.as_str())
+                .collect();
             index.with_value(|index| list_order(index, &names, &mask, &needle))
         })
     });
@@ -249,7 +262,11 @@ pub fn plate_view(
 
         let state = motion.get_value();
         if let Some((from, to, start)) = state.camera {
-            let progress = if reduced { 1.0 } else { (time - start) / CAMERA_MS };
+            let progress = if reduced {
+                1.0
+            } else {
+                (time - start) / CAMERA_MS
+            };
             camera.set(from.lerp(to, ease_out(progress)));
             if progress >= 1.0 {
                 motion.update_value(|motion| motion.camera = None);
@@ -271,11 +288,13 @@ pub fn plate_view(
 
         let theme = theme_key();
         renderer.update_value(|slot| {
-            let stale = slot
-                .as_ref()
-                .is_none_or(|renderer| renderer.theme != theme);
+            let stale = slot.as_ref().is_none_or(|renderer| renderer.theme != theme);
             if stale {
-                if let Some(ctx) = slot.take().map(|renderer| renderer.ctx).or_else(|| context(&element)) {
+                if let Some(ctx) = slot
+                    .take()
+                    .map(|renderer| renderer.ctx)
+                    .or_else(|| context(&element))
+                {
                     *slot = Some(Renderer {
                         ctx,
                         palette: Palette::read(&element),
@@ -362,7 +381,8 @@ pub fn plate_view(
     };
 
     let resize = move || {
-        let (Some(element), Some(canvas_element)) = (sky.get_untracked(), canvas.get_untracked()) else {
+        let (Some(element), Some(canvas_element)) = (sky.get_untracked(), canvas.get_untracked())
+        else {
             return;
         };
         let width = f64::from(element.client_width());
@@ -382,10 +402,9 @@ pub fn plate_view(
             });
         }
         if !user_moved.get_value() {
-            match selected
-                .get_untracked()
-                .and_then(|_| focus.with_value(|focus| index.with_value(|index| neighbourhood_rect(index, focus))))
-            {
+            match selected.get_untracked().and_then(|_| {
+                focus.with_value(|focus| index.with_value(|index| neighbourhood_rect(index, focus)))
+            }) {
                 Some(rect) => {
                     let base = index.with_value(|index| Camera::fit(index.bounds, width, height));
                     let anchor = selected_point();
@@ -413,7 +432,9 @@ pub fn plate_view(
             }
             let callback = wasm_bindgen::closure::Closure::<
                 dyn FnMut(js_sys::Array, web_sys::ResizeObserver),
-            >::new(move |_entries: js_sys::Array, _observer: web_sys::ResizeObserver| resize());
+            >::new(
+                move |_entries: js_sys::Array, _observer: web_sys::ResizeObserver| resize(),
+            );
             if let Ok(observer) = web_sys::ResizeObserver::new(callback.as_ref().unchecked_ref()) {
                 observer.observe(element.unchecked_ref::<web_sys::Element>());
                 resize_observer.set_value(Some((observer, callback)));
@@ -556,7 +577,8 @@ pub fn plate_view(
         let height = list_height.get().max(480.0);
         order.with(|order| {
             let start = ((top / ROW_HEIGHT).floor() as usize).saturating_sub(OVERSCAN);
-            let end = (start + (height / ROW_HEIGHT).ceil() as usize + 2 * OVERSCAN).min(order.len());
+            let end =
+                (start + (height / ROW_HEIGHT).ceil() as usize + 2 * OVERSCAN).min(order.len());
             (start..end)
                 .map(|position| (position, order[position]))
                 .collect::<Vec<_>>()
@@ -694,7 +716,10 @@ pub fn plate_view(
     let local = move |client_x: i32, client_y: i32| -> Option<(f64, f64)> {
         let element = sky.get_untracked()?;
         let rect = element.get_bounding_client_rect();
-        Some((f64::from(client_x) - rect.left(), f64::from(client_y) - rect.top()))
+        Some((
+            f64::from(client_x) - rect.left(),
+            f64::from(client_y) - rect.top(),
+        ))
     };
     let pick = move |sx: f64, sy: f64| -> Option<usize> {
         let current = camera.get_untracked();
@@ -744,9 +769,10 @@ pub fn plate_view(
         }
         let content = if let Some(edge) = edge {
             graph.with_value(|graph| {
-                graph.edges.get(edge).map(|edge| {
-                    (edge.cardinality.label().to_owned(), edge.label.clone())
-                })
+                graph
+                    .edges
+                    .get(edge)
+                    .map(|edge| (edge.cardinality.label().to_owned(), edge.label.clone()))
             })
         } else {
             table.map(|table| {
@@ -863,7 +889,11 @@ pub fn plate_view(
         move || {
             workspace
                 .targets
-                .with_untracked(|targets| targets.get(&db.connection).map(|target| target.name.clone()))
+                .with_untracked(|targets| {
+                    targets
+                        .get(&db.connection)
+                        .map(|target| target.name.clone())
+                })
                 .unwrap_or_else(|| db.connection.clone())
         }
     };

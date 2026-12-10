@@ -2,8 +2,8 @@
 
 //! Dock derecho de consulta (F-06 y F-07): editor, ejecución con streaming, cancelación y grid.
 //!
-//! Todo el estado del panel vive aquí; la ejecución real la hace el motor por `dispatch_stream`
-//! y los `RowBatch` se pintan sin esperar al resumen final.
+//! El estado de cada base vive en una sesión que sobrevive al panel (#55); la ejecución real la
+//! hace el motor por `dispatch_stream` y los `RowBatch` se pintan sin esperar al resumen final.
 
 use arka_db_contract::assistant::SettingsDto;
 use arka_db_contract::assistant::SqlRewriteSuggestionDto;
@@ -22,16 +22,17 @@ use super::ai::{apply_rewrite, diff_lines, summarize, AiIssue, AppliedChange, Ap
 use super::editor::{EditorState, SqlDialect, SqlEditor};
 use super::export::{download, export_rows, results_filename, ExportFormat};
 use super::grid::{
-    aria_sort, drag_column_width, fit_column_width, grid_statement, run_outcome, is_numeric_type, move_cell, next_sort, result_tabs, sort_order,
-    statement_failure, GridSort, SortDir,
+    aria_sort, drag_column_width, fit_column_width, grid_statement, is_numeric_type, move_cell,
+    next_sort, result_tabs, run_outcome, sort_order, statement_failure, GridSort, SortDir,
 };
 use super::model::{
     cell_class, cell_text, confirmation_for, consolidate_statements, execution_sql,
-    fail_current_statement, settle_cancelled_statements, statement_kind_label, statement_marks,
-    statement_state_label, statement_state_symbol,
-    statement_status, unlock_confirmation, upsert_statement, visible_range, RowBuffer,
-    StatementMark, OVERSCAN_ROWS, ROW_HEIGHT,
+    fail_current_statement, measured_viewport, settle_cancelled_statements, statement_kind_label,
+    statement_marks, statement_state_label, statement_state_symbol, statement_status,
+    unlock_confirmation, upsert_statement, visible_range, ActiveRun, RowBuffer, StatementMark,
+    OVERSCAN_ROWS, ROW_HEIGHT,
 };
+use super::session::{SessionStore, MAX_QUERY_SESSIONS};
 use super::timeline::{
     apply_phase, fail_running, finalize, format_duration, PhaseView, QueryTimeline,
 };
@@ -40,6 +41,7 @@ use crate::features::map::plate::{database_code, server_code};
 use crate::features::map::{QueryPlacement, Workspace};
 use crate::features::resize::{Edge, PanelLimits, PanelResizer};
 use crate::features::settings::{Preferences, Shell, Tab};
+use crate::features::tree::model::DbRef;
 use crate::i18n::{t, tf};
 use crate::ipc;
 
@@ -76,7 +78,8 @@ struct QueryState {
     flush_handle: StoredValue<Option<AnimationFrameRequestHandle>>,
     summary: RwSignal<Option<QuerySummaryDto>>,
     error: RwSignal<Option<String>>,
-    request_id: RwSignal<Option<String>>,
+    /// Ejecución activa; los eventos de otra petición se descartan (#50).
+    run: RwSignal<ActiveRun>,
     /// Panel de confirmación firmada abierto (F-07.8).
     confirm_pending: RwSignal<bool>,
     /// Estado de cada sentencia del script, actualizado por `query.statement`.
@@ -142,7 +145,7 @@ impl QueryState {
             flush_handle: StoredValue::new(None),
             summary: RwSignal::new(None),
             error: RwSignal::new(None),
-            request_id: RwSignal::new(None),
+            run: RwSignal::new(ActiveRun::default()),
             confirm_pending: RwSignal::new(false),
             statements: RwSignal::new(Vec::new()),
             run_sql: RwSignal::new(None),
@@ -362,8 +365,9 @@ impl QueryState {
         self.cancelling.set(false);
         self.timeline_open.set(true);
 
-        let request_id = format!("q-{}", js_sys::Date::now() as u64);
-        self.request_id.set(Some(request_id.clone()));
+        let mut request_id = String::new();
+        self.run
+            .update(|run| request_id = run.begin(js_sys::Date::now() as u64));
         let continue_on_error = self.continue_on_error.get_untracked();
         let (max_rows, statement_timeout_ms) = self
             .settings
@@ -373,6 +377,7 @@ impl QueryState {
 
         let state = self;
         let event_connection = connection.clone();
+        let event_request = request_id.clone();
         spawn_local(async move {
             let result = ipc::execute_query_stream(
                 request_id.clone(),
@@ -383,15 +388,15 @@ impl QueryState {
                 statement_timeout_ms,
                 continue_on_error,
                 confirmation,
-                move |event| state.on_event(event_connection.clone(), event),
+                move |event| state.on_event(&event_request, event_connection.clone(), event),
             )
             .await;
 
             // Si el motor no cerró con un evento, el comando sí terminó: libera el panel.
-            if state.request_id.get_untracked().as_deref() == Some(request_id.as_str()) {
+            // Solo si sigue siendo la ejecución activa y el panel no se ha desmontado.
+            if state.finish_run(&request_id) {
                 state.running.set(false);
                 state.cancelling.set(false);
-                state.request_id.set(None);
                 if let Err(error) = result {
                     let message = error.message().to_owned();
                     state.phases.update(|phases| {
@@ -403,7 +408,25 @@ impl QueryState {
         });
     }
 
-    fn on_event(self, connection: String, event: StreamEvent) {
+    /// `true` si la petición es la activa (y el panel sigue vivo).
+    fn is_active_run(self, request_id: &str) -> bool {
+        self.run
+            .try_with_untracked(|run| run.accepts(request_id))
+            .unwrap_or(false)
+    }
+
+    /// Cierra la ejecución si es la activa; devuelve si la cerró.
+    fn finish_run(self, request_id: &str) -> bool {
+        self.run
+            .try_update(|run| run.finish(request_id))
+            .unwrap_or(false)
+    }
+
+    fn on_event(self, request_id: &str, connection: String, event: StreamEvent) {
+        // Un evento de otra ejecución (vieja o ya cerrada) nunca toca el estado actual (#50).
+        if !self.is_active_run(request_id) {
+            return;
+        }
         match event.kind.as_str() {
             QUERY_STARTED => {
                 if let Ok(started) = serde_json::from_value::<QueryStartedDto>(event.payload) {
@@ -456,9 +479,9 @@ impl QueryState {
                     }
                     self.summary.set(Some(summary));
                 }
+                self.finish_run(request_id);
                 self.running.set(false);
                 self.cancelling.set(false);
-                self.request_id.set(None);
             }
             QUERY_FAILED => {
                 // Las filas anteriores al error son válidas y deben quedar visibles.
@@ -488,9 +511,9 @@ impl QueryState {
                         *phases = fail_running(phases, Some(message));
                     });
                 }
+                self.finish_run(request_id);
                 self.running.set(false);
                 self.cancelling.set(false);
-                self.request_id.set(None);
             }
             _ => {}
         }
@@ -500,7 +523,10 @@ impl QueryState {
         if !self.running.get_untracked() || self.cancelling.get_untracked() {
             return;
         }
-        let Some(request_id) = self.request_id.get_untracked() else {
+        let Some(request_id) = self
+            .run
+            .with_untracked(|run| run.current().map(str::to_owned))
+        else {
             return;
         };
 
@@ -659,13 +685,30 @@ impl QueryState {
         self.selection_start.set(0);
     }
 
+    /// Libera el estado: descarta lo pendiente y cancela la ejecución viva, si la hay.
+    fn release(self) {
+        let _ = self
+            .flush_handle
+            .try_update_value(|handle| handle.take().map(|handle| handle.cancel()));
+        let _ = self.pending_rows.try_update_value(RowBuffer::clear);
+        if let Some(request_id) = self
+            .run
+            .try_with_untracked(|run| run.current().map(str::to_owned))
+            .flatten()
+        {
+            spawn_local(async move {
+                let _ = ipc::cancel_query(request_id).await;
+            });
+        }
+    }
+
     fn clear(self) {
         if self.running.get_untracked() {
             return;
         }
         self.reset_results();
         self.scope.set(None);
-        self.request_id.set(None);
+        self.run.update(ActiveRun::clear);
         self.pending_sql.set(None);
         self.pending_scope.set(None);
         self.pending_offset_utf16.set(0);
@@ -781,6 +824,32 @@ fn spacer_row(rows: usize, columns: usize) -> AnyView {
     .into_any()
 }
 
+/// `ResizeObserver` del contenedor del grid con su callback, que vive mientras observa.
+struct GridObserver {
+    observer: web_sys::ResizeObserver,
+    _callback: wasm_bindgen::closure::Closure<dyn FnMut(js_sys::Array)>,
+}
+
+impl GridObserver {
+    fn observe(element: &web_sys::HtmlDivElement, on_resize: impl Fn() + 'static) -> Option<Self> {
+        use wasm_bindgen::JsCast as _;
+
+        let callback = wasm_bindgen::closure::Closure::<dyn FnMut(js_sys::Array)>::new(
+            move |_entries: js_sys::Array| on_resize(),
+        );
+        let observer = web_sys::ResizeObserver::new(callback.as_ref().unchecked_ref()).ok()?;
+        observer.observe(element);
+        Some(Self {
+            observer,
+            _callback: callback,
+        })
+    }
+
+    fn disconnect(self) {
+        self.observer.disconnect();
+    }
+}
+
 /// Icono del conmutador de ubicación: la barra naranja marca dónde queda el panel.
 fn placement_icon(placement: QueryPlacement) -> AnyView {
     match placement {
@@ -890,10 +959,84 @@ fn state_icon(kind: &'static str) -> AnyView {
     }
 }
 
+/// Estado de consulta de cada base, vivo aunque el panel se desmonte (#55).
+///
+/// Las signals de cada sesión cuelgan de un `Owner` hijo del que crea el almacén (la raíz de la
+/// app), no del panel: volver al mapa o a otra base no las destruye. Al expulsar una sesión por
+/// capacidad se cancela su consulta y se liberan sus signals.
+#[derive(Clone, Copy)]
+pub struct QuerySessions {
+    owner: StoredValue<Option<Owner>>,
+    store: StoredValue<SessionStore<DbRef, (Owner, QueryState)>>,
+}
+
+impl QuerySessions {
+    pub fn new() -> Self {
+        Self {
+            owner: StoredValue::new(Owner::current()),
+            store: StoredValue::new(SessionStore::new(MAX_QUERY_SESSIONS)),
+        }
+    }
+
+    /// Sesión de la base: la conservada o una nueva colgada de la raíz.
+    fn state_for(self, db: DbRef) -> QueryState {
+        if let Some((_, state)) = self
+            .store
+            .try_update_value(|store| store.get(&db))
+            .flatten()
+        {
+            return state;
+        }
+
+        let owner = self
+            .owner
+            .get_value()
+            .map(|owner| owner.child())
+            .unwrap_or_default();
+        let state = owner.with(QueryState::new);
+        let evicted = self
+            .store
+            .try_update_value(|store| store.insert(db, (owner, state)))
+            .flatten();
+        // La base menos usada sale del almacén: su consulta se cancela y sus signals se liberan.
+        if let Some((_, (owner, state))) = evicted {
+            state.release();
+            owner.cleanup();
+        }
+        state
+    }
+}
+
+impl Default for QuerySessions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Panel de consulta de la base abierta.
+///
+/// Con [`QuerySessions`] en contexto (ventana principal) cada base conserva su SQL, resultados
+/// y ejecución al volver al mapa o cambiar de base (#55). Sin él (ventana independiente) el
+/// estado vive con el panel, como antes.
 #[component]
 pub fn QueryPanel() -> impl IntoView {
     let workspace = expect_context::<Workspace>();
-    let state = QueryState::new();
+    let sessions = use_context::<QuerySessions>();
+    let open = Memo::new(move |_| workspace.open.get());
+
+    move || {
+        let db = open.get()?;
+        let (state, persistent) = match sessions {
+            Some(sessions) => (sessions.state_for(db), true),
+            None => (QueryState::new(), false),
+        };
+        Some(view! { <QueryPanelBody state=state persistent=persistent /> })
+    }
+}
+
+#[component]
+fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
+    let workspace = expect_context::<Workspace>();
 
     // «Abrir en el editor» (salud y consultas) deja el SQL pendiente: se copia una vez, no se
     // ejecuta y el panel lo retira para que un remontaje no lo vuelva a aplicar.
@@ -905,10 +1048,10 @@ pub fn QueryPanel() -> impl IntoView {
     });
 
     // La paleta de comandos puede pedir «Ejecutar consulta»; el panel reutiliza su flujo real
-    // de vista previa, confirmación y streaming.
+    // de vista previa, confirmación y streaming. La petición se consume aquí una sola vez (#51):
+    // un remontaje posterior del panel nunca la vuelve a atender.
     Effect::new(move |_| {
-        let requested = workspace.run_requested.get();
-        if requested == 0 {
+        if !workspace.run_requested.get() || !workspace.take_run_request() {
             return;
         }
         if state.running.get_untracked() || state.sql.with(|sql| sql.trim().is_empty()) {
@@ -941,8 +1084,9 @@ pub fn QueryPanel() -> impl IntoView {
         };
         // Se lee el DOM en el propio evento de scroll: un solo signal por frame, sin bucles.
         scroll_top.set(grid.scroll_top() as f64);
-        let height = grid.client_height() as f64;
-        if height > 0.0 {
+        if let Some(height) =
+            measured_viewport(viewport.get_untracked(), grid.client_height() as f64)
+        {
             viewport.set(height);
         }
     };
@@ -1014,10 +1158,11 @@ pub fn QueryPanel() -> impl IntoView {
     };
 
     // F-07.8: al editar desaparecen los estados de la ejecución anterior. Se conservan al
-    // terminar y hasta que la persona toque el texto o pulse «Limpiar».
-    Effect::new(move |_| {
+    // terminar y hasta que la persona toque el texto o pulse «Limpiar». La primera pasada solo
+    // suscribe: remontar el panel con una sesión conservada no es una edición (#55).
+    Effect::new(move |previous: Option<()>| {
         let _ = state.sql.get();
-        if state.running.get_untracked() {
+        if previous.is_none() || state.running.get_untracked() {
             return;
         }
         // Un preview abierto deja de valer si el texto cambia: se ejecutaría otro SQL.
@@ -1054,6 +1199,26 @@ pub fn QueryPanel() -> impl IntoView {
             state.running.get(),
         );
         request_animation_frame(measure_grid);
+    });
+
+    // También cambia sin `resize` de ventana: mover la consulta arriba, plegar la columna o
+    // redimensionar el panel. Un `ResizeObserver` sobre el grid recalcula el viewport (#54).
+    let grid_observer = StoredValue::new_local(None::<GridObserver>);
+    Effect::new(move |_| {
+        let grid = grid_ref.get();
+        grid_observer.update_value(|slot| {
+            if let Some(previous) = slot.take() {
+                previous.disconnect();
+            }
+            *slot = grid.and_then(|grid| GridObserver::observe(&grid, measure_grid));
+        });
+    });
+    on_cleanup(move || {
+        grid_observer.update_value(|slot| {
+            if let Some(observer) = slot.take() {
+                observer.disconnect();
+            }
+        });
     });
 
     // Al empezar una ejecución nueva el grid vuelve arriba; durante el streaming no se toca,
@@ -1128,9 +1293,18 @@ pub fn QueryPanel() -> impl IntoView {
     // Pestañas por sentencia (F-07.8): la elegida enseña sus cifras; la del grid, sus filas.
     let active_tab = RwSignal::new(None::<u32>);
     let tabs = Memo::new(move |_| state.statements.with(|statements| result_tabs(statements)));
-    let shown_tab = move || active_tab.get().or_else(|| tabs.with(|tabs| grid_statement(tabs)));
+    let shown_tab = move || {
+        active_tab
+            .get()
+            .or_else(|| tabs.with(|tabs| grid_statement(tabs)))
+    };
     let grid_tab_selected = move || {
-        tabs.with(|tabs| tabs.is_empty() || active_tab.get().is_none_or(|tab| Some(tab) == grid_statement(tabs)))
+        tabs.with(|tabs| {
+            tabs.is_empty()
+                || active_tab
+                    .get()
+                    .is_none_or(|tab| Some(tab) == grid_statement(tabs))
+        })
     };
     Effect::new(move |_| {
         let _ = state.columns.with(Vec::len);
@@ -1154,7 +1328,9 @@ pub fn QueryPanel() -> impl IntoView {
             run_outcome(
                 state.running.get(),
                 state.summary.with(Option::is_some),
-                state.summary.with(|summary| summary.as_ref().is_some_and(|summary| summary.cancelled)),
+                state
+                    .summary
+                    .with(|summary| summary.as_ref().is_some_and(|summary| summary.cancelled)),
                 state.error.with(Option::is_some),
                 statements,
             )
@@ -1240,13 +1416,11 @@ pub fn QueryPanel() -> impl IntoView {
         }
     });
 
-    // Al cerrar la base, no se deja una consulta huérfana consumiendo la conexión.
+    // Con sesión conservada, volver al mapa no pierde nada: la consulta sigue y sus filas se
+    // verán al volver (#55). Sin sesión, no se deja una consulta huérfana en la conexión.
     on_cleanup(move || {
-        state.discard_pending_rows();
-        if let Some(request_id) = state.request_id.get_untracked() {
-            spawn_local(async move {
-                let _ = ipc::cancel_query(request_id).await;
-            });
+        if !persistent {
+            state.release();
         }
     });
 
@@ -2662,5 +2836,62 @@ pub fn QueryPanel() -> impl IntoView {
 
             </div>
         </aside>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db(database: &str) -> DbRef {
+        DbRef {
+            connection: "c1".to_owned(),
+            database: database.to_owned(),
+        }
+    }
+
+    /// #55: volver a la misma base conserva SQL y resultados aunque el panel se desmonte.
+    #[test]
+    fn f_06_returning_to_the_same_database_keeps_sql_and_results() {
+        let root = Owner::new();
+        root.set();
+        let sessions = QuerySessions::new();
+
+        // El panel monta la sesión de «shop» dentro de su propio owner y luego se desmonta.
+        let panel = root.child();
+        let shop = panel.with(|| sessions.state_for(db("shop")));
+        shop.sql.set("select 1".to_owned());
+        shop.columns.set(vec![ColumnMetaDto {
+            name: "n".to_owned(),
+            data_type: "int".to_owned(),
+            nullable: false,
+        }]);
+        shop.rows.set(vec![vec![CellValueDto::Int(1)]]);
+        panel.cleanup();
+
+        // Otra base tiene su propia sesión vacía.
+        let billing = root.child().with(|| sessions.state_for(db("billing")));
+        assert!(billing.sql.get_untracked().is_empty());
+
+        let again = root.child().with(|| sessions.state_for(db("shop")));
+        assert_eq!(again.sql.get_untracked(), "select 1");
+        assert_eq!(again.rows.with_untracked(Vec::len), 1);
+        assert_eq!(again.columns.with_untracked(Vec::len), 1);
+    }
+
+    #[test]
+    fn f_06_evicted_sessions_start_empty_again() {
+        let root = Owner::new();
+        root.set();
+        let sessions = QuerySessions::new();
+
+        let first = sessions.state_for(db("db-0"));
+        first.sql.set("select 0".to_owned());
+        for index in 1..=MAX_QUERY_SESSIONS {
+            sessions.state_for(db(&format!("db-{index}")));
+        }
+
+        let reopened = sessions.state_for(db("db-0"));
+        assert!(reopened.sql.get_untracked().is_empty());
     }
 }

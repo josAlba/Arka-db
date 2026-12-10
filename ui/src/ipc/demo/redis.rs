@@ -36,7 +36,12 @@ fn listed() -> Vec<String> {
     }
     for n in 0..30_u64 {
         let ip = noise(n + 2_000);
-        keys.push(format!("rate:api:10.{}.{}.{}", ip % 255, ip / 3 % 255, ip / 7 % 255));
+        keys.push(format!(
+            "rate:api:10.{}.{}.{}",
+            ip % 255,
+            ip / 3 % 255,
+            ip / 7 % 255
+        ));
     }
     // Orden de `SCAN`: estable pero no alfabético.
     keys.sort_by_key(|key| super::rows::hash(key));
@@ -109,7 +114,11 @@ pub fn scan(message: &RedisScan) -> Result<RedisKeyPageDto, IpcError> {
     let count = message.count.clamp(10, 1_000) as usize;
     let start = (message.cursor as usize).min(keys.len());
     let end = (start + count).min(keys.len());
-    let pattern = message.pattern.as_deref().filter(|p| !p.is_empty()).unwrap_or("*");
+    let pattern = message
+        .pattern
+        .as_deref()
+        .filter(|p| !p.is_empty())
+        .unwrap_or("*");
     Ok(RedisKeyPageDto {
         cursor: if end >= keys.len() { 0 } else { end as u64 },
         keys: keys[start..end]
@@ -160,7 +169,11 @@ pub fn key(connection: &str, key: &str) -> Result<RedisKeyValueDto, IpcError> {
             field("timeout_ms", "8000"),
             field("proveedor_pago", "stripe"),
         ]),
-        "online_users" => RedisValueDto::Set((0..24).map(|n| format!("user:{}", 1_000 + noise(n) % 180_000)).collect()),
+        "online_users" => RedisValueDto::Set(
+            (0..24)
+                .map(|n| format!("user:{}", 1_000 + noise(n) % 180_000))
+                .collect(),
+        ),
         "leaderboard:semanal" => RedisValueDto::ZSet(
             (0..15)
                 .map(|n| RedisScoreDto {
@@ -177,8 +190,18 @@ pub fn key(connection: &str, key: &str) -> Result<RedisKeyValueDto, IpcError> {
                         id: format!("{}-0", now - (n as i64) * 47_000),
                         fields: vec![
                             field("order_id", (1_248_903 - n).to_string()),
-                            field("evento", if n % 3 == 0 { "order.paid" } else { "order.created" }),
-                            field("importe", format!("{}.{:02}", 20 + noise(n) % 300, noise(n) % 100)),
+                            field(
+                                "evento",
+                                if n % 3 == 0 {
+                                    "order.paid"
+                                } else {
+                                    "order.created"
+                                },
+                            ),
+                            field(
+                                "importe",
+                                format!("{}.{:02}", 20 + noise(n) % 300, noise(n) % 100),
+                            ),
                         ],
                     })
                     .collect(),
@@ -186,19 +209,33 @@ pub fn key(connection: &str, key: &str) -> Result<RedisKeyValueDto, IpcError> {
         }
         k if k.starts_with("queue:") => RedisValueDto::List(
             (0..18)
-                .map(|n| format!("{{\"id\":\"job-{:06}\",\"intentos\":{}}}", noise(n + seed) % 1_000_000, n % 3))
+                .map(|n| {
+                    format!(
+                        "{{\"id\":\"job-{:06}\",\"intentos\":{}}}",
+                        noise(n + seed) % 1_000_000,
+                        n % 3
+                    )
+                })
                 .collect(),
         ),
         k if k.starts_with("cart:") => RedisValueDto::Hash(
             (0..(seed % 5 + 1))
-                .map(|n| field(&format!("variant:{}", noise(n + seed) % 58_330 + 1), (n % 3 + 1).to_string()))
+                .map(|n| {
+                    field(
+                        &format!("variant:{}", noise(n + seed) % 58_330 + 1),
+                        (n % 3 + 1).to_string(),
+                    )
+                })
                 .collect(),
         ),
         k if k.ends_with(":profile") => RedisValueDto::Hash(vec![
             field("nombre", "Lucía Ortega"),
             field("idioma", "es"),
             field("nivel", "oro"),
-            field("ultimo_acceso", super::rows::timestamp(now_ms() - (seed % 86_400_000) as i64)),
+            field(
+                "ultimo_acceso",
+                super::rows::timestamp(now_ms() - (seed % 86_400_000) as i64),
+            ),
         ]),
         k if k.starts_with("cache:product:") => RedisValueDto::String(format!(
             "{{\"id\":{},\"precio\":\"{}.{:02}\",\"stock\":{}}}",
@@ -226,7 +263,10 @@ pub fn key(connection: &str, key: &str) -> Result<RedisKeyValueDto, IpcError> {
 pub fn command(connection: &str, command: &str, confirm: bool) -> Result<RedisReplyDto, IpcError> {
     ensure_redis(connection)?;
     let parts: Vec<&str> = command.split_whitespace().collect();
-    let verb = parts.first().map(|v| v.to_ascii_uppercase()).unwrap_or_default();
+    let verb = parts
+        .first()
+        .map(|v| v.to_ascii_uppercase())
+        .unwrap_or_default();
     let text = match verb.as_str() {
         "" => return Err(IpcError::new("redis.empty", "Escribe un comando")),
         "PING" => "PONG".to_owned(),

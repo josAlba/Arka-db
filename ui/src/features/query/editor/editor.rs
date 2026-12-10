@@ -12,12 +12,12 @@ use std::time::Duration;
 
 use super::complete::{apply_suggestion, completion_prefix, suggest, Suggestion};
 use super::dialect::SqlDialect;
-use super::highlight::{apply_statement_marks, highlight, Segment, TokenClass};
-pub use crate::features::query::model::{utf16_len, utf16_slice};
 use super::gutter::{line_class, line_states};
+use super::highlight::{apply_statement_marks, highlight, Segment, TokenClass};
 use crate::features::query::model::{
     statement_state_label, statement_state_symbol, utf16_to_byte, StatementMark,
 };
+pub use crate::features::query::model::{utf16_len, utf16_slice};
 
 /// Estado compartido entre el editor y el panel de consulta.
 #[derive(Clone, Copy)]

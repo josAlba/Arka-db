@@ -3,17 +3,21 @@
 //! Salud, asesor, historial, auditoría, copias, drivers, ajustes y asistente sintéticos.
 
 use arka_db_contract::advisor::{
-    ConfidenceDto, FindingKindDto, FindingSourceDto, OptimizationFindingDto,
-    OptimizationReportDto, OptimizeDatabase, SeverityDto,
+    ConfidenceDto, FindingKindDto, FindingSourceDto, OptimizationFindingDto, OptimizationReportDto,
+    OptimizeDatabase, SeverityDto,
 };
 use arka_db_contract::assistant::{
     AiModelDto, AssistantAnswerDto, ContextPreviewDto, RewriteSql, SettingsDto,
     SqlRewriteSuggestionDto,
 };
-use arka_db_contract::backup::{BackupArtifactDto, BackupJobDto, BackupJobKindDto, DumpFormatDto, JobStateDto};
+use arka_db_contract::backup::{
+    BackupArtifactDto, BackupJobDto, BackupJobKindDto, DumpFormatDto, JobStateDto,
+};
 use arka_db_contract::catalog::TableKindDto;
 use arka_db_contract::connection::EngineKindDto;
-use arka_db_contract::driver::{DriverDescriptorDto, DriverStatusDto, EngineCapabilitiesDto, EngineFamilyDto};
+use arka_db_contract::driver::{
+    DriverDescriptorDto, DriverStatusDto, EngineCapabilitiesDto, EngineFamilyDto,
+};
 use arka_db_contract::health::{
     CacheStatsDto, ConnectionStatsDto, HealthSnapshotDto, HealthStatusDto, IndexUsageDto,
     LockInfoDto, MetricGapDto, MetricGapReasonDto, QueryActivityDto, QueryStatDto,
@@ -56,11 +60,27 @@ pub fn settings() -> SettingsDto {
 
 pub fn models() -> Vec<AiModelDto> {
     [
-        ("anthropic/claude-sonnet-4.5", "Claude Sonnet 4.5", Some(200_000)),
-        ("anthropic/claude-haiku-4.5", "Claude Haiku 4.5", Some(200_000)),
+        (
+            "anthropic/claude-sonnet-4.5",
+            "Claude Sonnet 4.5",
+            Some(200_000),
+        ),
+        (
+            "anthropic/claude-haiku-4.5",
+            "Claude Haiku 4.5",
+            Some(200_000),
+        ),
         ("openai/gpt-4.1-mini", "GPT-4.1 mini", Some(1_047_576)),
-        ("meta-llama/llama-3.3-70b-instruct", "Llama 3.3 70B Instruct", Some(131_072)),
-        ("ollama/qwen2.5-coder:14b", "Qwen2.5 Coder 14B (local)", None),
+        (
+            "meta-llama/llama-3.3-70b-instruct",
+            "Llama 3.3 70B Instruct",
+            Some(131_072),
+        ),
+        (
+            "ollama/qwen2.5-coder:14b",
+            "Qwen2.5 Coder 14B (local)",
+            None,
+        ),
     ]
     .into_iter()
     .map(|(id, name, context_length)| AiModelDto {
@@ -89,7 +109,14 @@ pub fn drivers() -> Vec<DriverDescriptorDto> {
         backup: true,
         keyspace: false,
     };
-    let entry = |id: &str, name: &str, family, protocol: &str, status, port: Option<u16>, min: &str, caps| DriverDescriptorDto {
+    let entry = |id: &str,
+                 name: &str,
+                 family,
+                 protocol: &str,
+                 status,
+                 port: Option<u16>,
+                 min: &str,
+                 caps| DriverDescriptorDto {
         id: id.to_owned(),
         name: name.to_owned(),
         family,
@@ -97,21 +124,127 @@ pub fn drivers() -> Vec<DriverDescriptorDto> {
         status,
         default_port: port,
         min_version: Some(min.to_owned()),
-        transports: if port.is_some() { vec!["tcp".to_owned(), "ssh".to_owned(), "tls".to_owned()] } else { vec!["file".to_owned()] },
-        auth: if port.is_some() { vec!["password".to_owned()] } else { Vec::new() },
+        transports: if port.is_some() {
+            vec!["tcp".to_owned(), "ssh".to_owned(), "tls".to_owned()]
+        } else {
+            vec!["file".to_owned()]
+        },
+        auth: if port.is_some() {
+            vec!["password".to_owned()]
+        } else {
+            Vec::new()
+        },
         capabilities: caps,
     };
     use DriverStatusDto as S;
     use EngineFamilyDto as F;
     vec![
-        entry("postgres", "PostgreSQL", F::Relational, "postgres-wire", S::Available, Some(5432), "12", sql),
-        entry("mysql", "MySQL", F::Relational, "mysql-wire", S::Available, Some(3306), "8.0", EngineCapabilitiesDto { materialized_views: false, returning: false, user_types: false, ..sql }),
-        entry("mariadb", "MariaDB", F::Relational, "mysql-wire", S::Available, Some(3306), "10.5", EngineCapabilitiesDto { materialized_views: false, user_types: false, ..sql }),
-        entry("sqlite", "SQLite", F::File, "embedded", S::Available, None, "3.35", EngineCapabilitiesDto { multiple_databases: false, routines: false, sequences: false, user_types: false, materialized_views: false, ..sql }),
-        entry("redis", "Redis", F::KeyValue, "resp", S::Available, Some(6379), "6.2", EngineCapabilitiesDto { keyspace: true, ..EngineCapabilitiesDto::default() }),
-        entry("sqlserver", "SQL Server", F::Relational, "tds", S::Beta, Some(1433), "2017", EngineCapabilitiesDto { backup: false, ..sql }),
-        entry("mongodb", "MongoDB", F::Document, "mongodb-wire", S::Beta, Some(27017), "5.0", EngineCapabilitiesDto { multiple_databases: true, cancellation: true, ..EngineCapabilitiesDto::default() }),
-        entry("influxdb", "InfluxDB", F::TimeSeries, "http", S::Planned, Some(8086), "2.7", EngineCapabilitiesDto::default()),
+        entry(
+            "postgres",
+            "PostgreSQL",
+            F::Relational,
+            "postgres-wire",
+            S::Available,
+            Some(5432),
+            "12",
+            sql,
+        ),
+        entry(
+            "mysql",
+            "MySQL",
+            F::Relational,
+            "mysql-wire",
+            S::Available,
+            Some(3306),
+            "8.0",
+            EngineCapabilitiesDto {
+                materialized_views: false,
+                returning: false,
+                user_types: false,
+                ..sql
+            },
+        ),
+        entry(
+            "mariadb",
+            "MariaDB",
+            F::Relational,
+            "mysql-wire",
+            S::Available,
+            Some(3306),
+            "10.5",
+            EngineCapabilitiesDto {
+                materialized_views: false,
+                user_types: false,
+                ..sql
+            },
+        ),
+        entry(
+            "sqlite",
+            "SQLite",
+            F::File,
+            "embedded",
+            S::Available,
+            None,
+            "3.35",
+            EngineCapabilitiesDto {
+                multiple_databases: false,
+                routines: false,
+                sequences: false,
+                user_types: false,
+                materialized_views: false,
+                ..sql
+            },
+        ),
+        entry(
+            "redis",
+            "Redis",
+            F::KeyValue,
+            "resp",
+            S::Available,
+            Some(6379),
+            "6.2",
+            EngineCapabilitiesDto {
+                keyspace: true,
+                ..EngineCapabilitiesDto::default()
+            },
+        ),
+        entry(
+            "sqlserver",
+            "SQL Server",
+            F::Relational,
+            "tds",
+            S::Beta,
+            Some(1433),
+            "2017",
+            EngineCapabilitiesDto {
+                backup: false,
+                ..sql
+            },
+        ),
+        entry(
+            "mongodb",
+            "MongoDB",
+            F::Document,
+            "mongodb-wire",
+            S::Beta,
+            Some(27017),
+            "5.0",
+            EngineCapabilitiesDto {
+                multiple_databases: true,
+                cancellation: true,
+                ..EngineCapabilitiesDto::default()
+            },
+        ),
+        entry(
+            "influxdb",
+            "InfluxDB",
+            F::TimeSeries,
+            "http",
+            S::Planned,
+            Some(8086),
+            "2.7",
+            EngineCapabilitiesDto::default(),
+        ),
     ]
 }
 
@@ -122,9 +255,20 @@ pub fn health(connection: &str) -> Result<HealthSnapshotDto, IpcError> {
     let busiest: Vec<(String, String, u64, u64)> = server
         .databases
         .iter()
-        .flat_map(|db| db.tables.iter().map(move |(table, rows)| (db.schema.clone(), table, *rows)))
+        .flat_map(|db| {
+            db.tables
+                .iter()
+                .map(move |(table, rows)| (db.schema.clone(), table, *rows))
+        })
         .filter(|(_, table, _)| table.kind == TableKindDto::Table)
-        .map(|(schema, table, rows)| (schema, table.name.clone(), rows, table.size_bytes.unwrap_or(0)))
+        .map(|(schema, table, rows)| {
+            (
+                schema,
+                table.name.clone(),
+                rows,
+                table.size_bytes.unwrap_or(0),
+            )
+        })
         .collect();
     let mut by_size = busiest.clone();
     by_size.sort_by_key(|(_, _, _, bytes)| std::cmp::Reverse(*bytes));
@@ -132,19 +276,37 @@ pub fn health(connection: &str) -> Result<HealthSnapshotDto, IpcError> {
 
     let mut sizes = vec![SizeStatDto {
         scope: SizeScopeDto::Database,
-        name: server.databases.first().map_or_else(String::new, |db| db.name.clone()),
+        name: server
+            .databases
+            .first()
+            .map_or_else(String::new, |db| db.name.clone()),
         bytes: total,
         growth_bytes: Some((total / 180) as i64),
     }];
-    sizes.extend(by_size.iter().take(6).map(|(schema, name, _, bytes)| SizeStatDto {
-        scope: SizeScopeDto::Table,
-        name: format!("{schema}.{name}"),
-        bytes: *bytes,
-        growth_bytes: Some((bytes / 120) as i64),
-    }));
+    sizes.extend(
+        by_size
+            .iter()
+            .take(6)
+            .map(|(schema, name, _, bytes)| SizeStatDto {
+                scope: SizeScopeDto::Table,
+                name: format!("{schema}.{name}"),
+                bytes: *bytes,
+                growth_bytes: Some((bytes / 120) as i64),
+            }),
+    );
     if relational {
-        sizes.push(SizeStatDto { scope: SizeScopeDto::Index, name: "orders_customer_id_idx".to_owned(), bytes: 41_943_040, growth_bytes: Some(212_992) });
-        sizes.push(SizeStatDto { scope: SizeScopeDto::Wal, name: "pg_wal".to_owned(), bytes: 1_073_741_824, growth_bytes: None });
+        sizes.push(SizeStatDto {
+            scope: SizeScopeDto::Index,
+            name: "orders_customer_id_idx".to_owned(),
+            bytes: 41_943_040,
+            growth_bytes: Some(212_992),
+        });
+        sizes.push(SizeStatDto {
+            scope: SizeScopeDto::Wal,
+            name: "pg_wal".to_owned(),
+            bytes: 1_073_741_824,
+            growth_bytes: None,
+        });
     }
 
     let mut unavailable = Vec::new();
@@ -186,16 +348,40 @@ pub fn health(connection: &str) -> Result<HealthSnapshotDto, IpcError> {
             transactions: 1_804_221,
             commits: 1_802_977,
             rollbacks: 1_244,
-            deadlocks: u64::from(seed % 3 == 0),
+            deadlocks: u64::from(seed.is_multiple_of(3)),
             rows_read: 9_412_004_118,
             rows_written: 48_220_917,
         },
         sizes,
         locks: if relational {
             vec![
-                LockInfoDto { pid: 48_211, user: Some("app".to_owned()), relation: Some("public.orders".to_owned()), mode: "RowExclusiveLock".to_owned(), granted: true, blocking_pid: None, wait_ms: None },
-                LockInfoDto { pid: 48_377, user: Some("etl".to_owned()), relation: Some("public.orders".to_owned()), mode: "ShareLock".to_owned(), granted: false, blocking_pid: Some(48_211), wait_ms: Some(4_210) },
-                LockInfoDto { pid: 48_402, user: Some("app".to_owned()), relation: Some("public.payments".to_owned()), mode: "AccessShareLock".to_owned(), granted: true, blocking_pid: None, wait_ms: None },
+                LockInfoDto {
+                    pid: 48_211,
+                    user: Some("app".to_owned()),
+                    relation: Some("public.orders".to_owned()),
+                    mode: "RowExclusiveLock".to_owned(),
+                    granted: true,
+                    blocking_pid: None,
+                    wait_ms: None,
+                },
+                LockInfoDto {
+                    pid: 48_377,
+                    user: Some("etl".to_owned()),
+                    relation: Some("public.orders".to_owned()),
+                    mode: "ShareLock".to_owned(),
+                    granted: false,
+                    blocking_pid: Some(48_211),
+                    wait_ms: Some(4_210),
+                },
+                LockInfoDto {
+                    pid: 48_402,
+                    user: Some("app".to_owned()),
+                    relation: Some("public.payments".to_owned()),
+                    mode: "AccessShareLock".to_owned(),
+                    granted: true,
+                    blocking_pid: None,
+                    wait_ms: None,
+                },
             ]
         } else {
             Vec::new()
@@ -217,8 +403,18 @@ pub fn health(connection: &str) -> Result<HealthSnapshotDto, IpcError> {
                     seq_tup_read: rows * [12, 4_812, 3, 204, 9][n % 5],
                     live_rows: *rows,
                     indexes: vec![
-                        IndexUsageDto { name: format!("{name}_pkey"), columns: vec!["id".to_owned()], scans: 18_204_117 / (n as u64 + 1), unique: true },
-                        IndexUsageDto { name: format!("{name}_created_at_idx"), columns: vec!["created_at".to_owned()], scans: if n == 1 { 0 } else { 2_118 }, unique: false },
+                        IndexUsageDto {
+                            name: format!("{name}_pkey"),
+                            columns: vec!["id".to_owned()],
+                            scans: 18_204_117 / (n as u64 + 1),
+                            unique: true,
+                        },
+                        IndexUsageDto {
+                            name: format!("{name}_created_at_idx"),
+                            columns: vec!["created_at".to_owned()],
+                            scans: if n == 1 { 0 } else { 2_118 },
+                            unique: false,
+                        },
                     ],
                 })
                 .collect()
@@ -282,7 +478,15 @@ pub fn query_stats(message: &ReadQueryStats) -> Result<QueryStatPageDto, IpcErro
 
 pub fn optimize(message: &OptimizeDatabase) -> Result<OptimizationReportDto, IpcError> {
     catalog::database(&message.connection, &message.database)?;
-    let finding = |id: &str, kind, severity, confidence, table: &str, columns: &[&str], evidence: &[&str], sql: Option<&str>, explanation: &str| OptimizationFindingDto {
+    let finding = |id: &str,
+                   kind,
+                   severity,
+                   confidence,
+                   table: &str,
+                   columns: &[&str],
+                   evidence: &[&str],
+                   sql: Option<&str>,
+                   explanation: &str| OptimizationFindingDto {
         id: id.to_owned(),
         kind,
         severity,
@@ -332,7 +536,27 @@ pub fn optimize(message: &OptimizeDatabase) -> Result<OptimizationReportDto, Ipc
     })
 }
 
-const HISTORY: &[(&str, &str, u64, u64, StatementKindDto, Option<&str>)] = &[
+/// (sql, base, duración ms, filas, tipo, error).
+/// (acción, objetivo, sql, riesgo, resultado, filas).
+type AuditSeed = (
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    AuditRiskDto,
+    AuditOutcomeDto,
+    Option<u64>,
+);
+
+type HistorySeed = (
+    &'static str,
+    &'static str,
+    u64,
+    u64,
+    StatementKindDto,
+    Option<&'static str>,
+);
+
+const HISTORY: &[HistorySeed] = &[
     ("pg-shop-local", "SELECT * FROM orders WHERE status = 'pending' ORDER BY placed_at DESC LIMIT 200;", 38, 200, StatementKindDto::Select, None),
     ("pg-shop-local", "SELECT c.full_name, count(o.id) AS pedidos FROM customers c JOIN orders o ON o.customer_id = c.id GROUP BY 1 ORDER BY 2 DESC LIMIT 20;", 412, 20, StatementKindDto::Select, None),
     ("pg-billing-prod", "SELECT plan_id, count(*) FROM subscriptions WHERE status = 'active' GROUP BY plan_id;", 96, 12, StatementKindDto::Select, None),
@@ -352,39 +576,54 @@ const HISTORY: &[(&str, &str, u64, u64, StatementKindDto, Option<&str>)] = &[
 
 pub fn history(connection: Option<&str>, limit: u32, offset: u32, cleared: bool) -> HistoryPageDto {
     if cleared {
-        return HistoryPageDto { items: Vec::new(), total: 0 };
+        return HistoryPageDto {
+            items: Vec::new(),
+            total: 0,
+        };
     }
     let now = now_ms();
     let items: Vec<QueryHistoryEntryDto> = HISTORY
         .iter()
         .enumerate()
         .filter(|(_, entry)| connection.is_none_or(|c| c == entry.0))
-        .map(|(n, (conn, sql, duration, rows, kind, error))| QueryHistoryEntryDto {
-            id: format!("h-{:04}", 900 - n),
-            connection: (*conn).to_owned(),
-            sql_redacted: (*sql).to_owned(),
-            started_at_unix_ms: now - (n as i64 * 47 + 3) * MINUTE,
-            duration_ms: *duration,
-            rows: *rows,
-            state: match error {
-                Some(e) if e.starts_with("cancelada") => QueryHistoryStateDto::Cancelled,
-                Some(_) => QueryHistoryStateDto::Error,
-                None => QueryHistoryStateDto::Ok,
+        .map(
+            |(n, (conn, sql, duration, rows, kind, error))| QueryHistoryEntryDto {
+                id: format!("h-{:04}", 900 - n),
+                connection: (*conn).to_owned(),
+                sql_redacted: (*sql).to_owned(),
+                started_at_unix_ms: now - (n as i64 * 47 + 3) * MINUTE,
+                duration_ms: *duration,
+                rows: *rows,
+                state: match error {
+                    Some(e) if e.starts_with("cancelada") => QueryHistoryStateDto::Cancelled,
+                    Some(_) => QueryHistoryStateDto::Error,
+                    None => QueryHistoryStateDto::Ok,
+                },
+                error: error.map(str::to_owned),
+                kind: *kind,
             },
-            error: error.map(str::to_owned),
-            kind: *kind,
-        })
+        )
         .collect();
     let total = items.len() as u64;
     HistoryPageDto {
-        items: items.into_iter().skip(offset as usize).take(limit.max(1) as usize).collect(),
+        items: items
+            .into_iter()
+            .skip(offset as usize)
+            .take(limit.max(1) as usize)
+            .collect(),
         total,
     }
 }
 
 pub fn saved_seed() -> Vec<SavedQueryDto> {
     let now = now_ms();
-    let saved = |id: &str, name: &str, folder: Option<&str>, conn: Option<&str>, sql: &str, tags: &[&str], age_days: i64| SavedQueryDto {
+    let saved = |id: &str,
+                 name: &str,
+                 folder: Option<&str>,
+                 conn: Option<&str>,
+                 sql: &str,
+                 tags: &[&str],
+                 age_days: i64| SavedQueryDto {
         id: id.to_owned(),
         name: name.to_owned(),
         folder: folder.map(str::to_owned),
@@ -405,7 +644,7 @@ pub fn saved_seed() -> Vec<SavedQueryDto> {
 
 pub fn audit(connection: Option<&str>, limit: u32, offset: u32) -> AuditPageDto {
     let now = now_ms();
-    let rows: &[(&str, &str, Option<&str>, AuditRiskDto, AuditOutcomeDto, Option<u64>)] = &[
+    let rows: &[AuditSeed] = &[
         ("pg-shop-local", "query.execute", Some("UPDATE products SET is_active = false WHERE id = 8812;"), AuditRiskDto::Write, AuditOutcomeDto::Success, Some(1)),
         ("pg-shop-staging", "schema.apply_migration", Some("ALTER TABLE reviews ADD COLUMN verified boolean NOT NULL DEFAULT false;"), AuditRiskDto::Write, AuditOutcomeDto::Success, None),
         ("pg-shop-local", "query.execute", Some("DELETE FROM carts WHERE status = 'expired' AND updated_at < now() - interval '90 days';"), AuditRiskDto::Destructive, AuditOutcomeDto::Success, Some(41_207)),
@@ -420,22 +659,33 @@ pub fn audit(connection: Option<&str>, limit: u32, offset: u32) -> AuditPageDto 
         .iter()
         .enumerate()
         .filter(|(_, row)| connection.is_none_or(|c| c == row.0))
-        .map(|(n, (conn, action, sql, risk, outcome, affected))| AuditEntryDto {
-            id: format!("a-{:04}", 500 - n),
-            connection: Some((*conn).to_owned()),
-            action: (*action).to_owned(),
-            sql_redacted: sql.map(str::to_owned),
-            risk: *risk,
-            started_at_unix_ms: now - (n as i64 * 3 + 1) * HOUR,
-            duration_ms: Some(12 + noise(n as u64) % 900),
-            rows: *affected,
-            outcome: *outcome,
-            origin: if n % 4 == 1 { "ventana de consulta" } else { "app" }.to_owned(),
-        })
+        .map(
+            |(n, (conn, action, sql, risk, outcome, affected))| AuditEntryDto {
+                id: format!("a-{:04}", 500 - n),
+                connection: Some((*conn).to_owned()),
+                action: (*action).to_owned(),
+                sql_redacted: sql.map(str::to_owned),
+                risk: *risk,
+                started_at_unix_ms: now - (n as i64 * 3 + 1) * HOUR,
+                duration_ms: Some(12 + noise(n as u64) % 900),
+                rows: *affected,
+                outcome: *outcome,
+                origin: if n % 4 == 1 {
+                    "ventana de consulta"
+                } else {
+                    "app"
+                }
+                .to_owned(),
+            },
+        )
         .collect();
     let total = items.len() as u64;
     AuditPageDto {
-        items: items.into_iter().skip(offset as usize).take(limit.max(1) as usize).collect(),
+        items: items
+            .into_iter()
+            .skip(offset as usize)
+            .take(limit.max(1) as usize)
+            .collect(),
         total,
     }
 }
@@ -448,16 +698,36 @@ pub fn backups(connection: &str) -> Result<Vec<BackupArtifactDto>, IpcError> {
         EngineKindDto::Sqlite => (DumpFormatDto::SqliteFile, "db"),
         _ => (DumpFormatDto::Sql, "sql"),
     };
-    Ok([(1, 1_884_212_004_u64), (8, 1_840_117_322), (15, 1_791_004_883), (31, 1_702_771_120)]
-        .into_iter()
-        .map(|(days, bytes)| BackupArtifactDto {
-            path: format!("~/Copias/arka/{}/{}-{}.{ext}", server.id, server.id, &super::rows::timestamp(now - days * DAY)[..10]),
-            format,
-            bytes: if server.engine == EngineKindDto::Sqlite { bytes / 300 } else { bytes },
-            sha256: format!("{:016x}{:016x}{:016x}{:016x}", noise(days as u64), noise(days as u64 + 1), noise(days as u64 + 2), noise(days as u64 + 3)),
-            created_at_unix_ms: now - days * DAY - 3 * HOUR,
-        })
-        .collect())
+    Ok([
+        (1, 1_884_212_004_u64),
+        (8, 1_840_117_322),
+        (15, 1_791_004_883),
+        (31, 1_702_771_120),
+    ]
+    .into_iter()
+    .map(|(days, bytes)| BackupArtifactDto {
+        path: format!(
+            "~/Copias/arka/{}/{}-{}.{ext}",
+            server.id,
+            server.id,
+            &super::rows::timestamp(now - days * DAY)[..10]
+        ),
+        format,
+        bytes: if server.engine == EngineKindDto::Sqlite {
+            bytes / 300
+        } else {
+            bytes
+        },
+        sha256: format!(
+            "{:016x}{:016x}{:016x}{:016x}",
+            noise(days as u64),
+            noise(days as u64 + 1),
+            noise(days as u64 + 2),
+            noise(days as u64 + 3)
+        ),
+        created_at_unix_ms: now - days * DAY - 3 * HOUR,
+    })
+    .collect())
 }
 
 /// Un trabajo de copia avanza `Queued → Running → Done` con cada lectura.
@@ -470,12 +740,20 @@ pub fn backup_job(id: &str, reads: u32, connection: &str) -> BackupJobDto {
     };
     BackupJobDto {
         id: id.to_owned(),
-        kind: if id.starts_with("restore") { BackupJobKindDto::Restore } else { BackupJobKindDto::Dump },
+        kind: if id.starts_with("restore") {
+            BackupJobKindDto::Restore
+        } else {
+            BackupJobKindDto::Dump
+        },
         state,
         started_at_unix_ms: Some(now - i64::from(reads) * 1_500),
         duration_ms: (state == JobStateDto::Done).then_some(4_812),
         artifact: (state == JobStateDto::Done)
-            .then(|| backups(connection).ok().and_then(|list| list.into_iter().next()))
+            .then(|| {
+                backups(connection)
+                    .ok()
+                    .and_then(|list| list.into_iter().next())
+            })
             .flatten(),
         error: None,
     }
@@ -490,7 +768,11 @@ pub fn context(connection: Option<&str>, database: Option<&str>) -> ContextPrevi
                 .tables
                 .iter()
                 .map(|(table, _)| {
-                    let columns: Vec<String> = table.columns.iter().map(|c| format!("{} {}", c.name, c.data_type)).collect();
+                    let columns: Vec<String> = table
+                        .columns
+                        .iter()
+                        .map(|c| format!("{} {}", c.name, c.data_type))
+                        .collect();
                     format!("{}({})", table.name, columns.join(", "))
                 })
                 .collect::<Vec<_>>()
@@ -515,7 +797,12 @@ pub fn answer() -> AssistantAnswerDto {
 }
 
 pub fn rewrite(message: &RewriteSql) -> SqlRewriteSuggestionDto {
-    let base = message.selection.as_deref().unwrap_or(&message.current_sql).trim().trim_end_matches(';');
+    let base = message
+        .selection
+        .as_deref()
+        .unwrap_or(&message.current_sql)
+        .trim()
+        .trim_end_matches(';');
     let sql = if base.is_empty() {
         "SELECT id, email, full_name\nFROM customers\nWHERE is_active\nORDER BY created_at DESC\nLIMIT 100;".to_owned()
     } else if base.to_ascii_lowercase().contains(" limit ") {
@@ -525,8 +812,13 @@ pub fn rewrite(message: &RewriteSql) -> SqlRewriteSuggestionDto {
     };
     SqlRewriteSuggestionDto {
         sql,
-        explanation: format!("Propuesta para «{}»: acoto el resultado y mantengo los filtros originales.", message.instruction.trim()),
-        warnings: vec!["Revisa el orden: sin ORDER BY, LIMIT devuelve filas arbitrarias.".to_owned()],
+        explanation: format!(
+            "Propuesta para «{}»: acoto el resultado y mantengo los filtros originales.",
+            message.instruction.trim()
+        ),
+        warnings: vec![
+            "Revisa el orden: sin ORDER BY, LIMIT devuelve filas arbitrarias.".to_owned(),
+        ],
         destructive: false,
         estimated_prompt_tokens: Some(2_870),
     }
@@ -539,16 +831,33 @@ pub fn ddl(connection: &str, database: &str, table_name: &str) -> Result<DdlDto,
         EngineKindDto::Mysql => DialectDto::Mysql,
         EngineKindDto::Mariadb => DialectDto::Mariadb,
         EngineKindDto::Sqlite => DialectDto::Sqlite,
-        _ => return Err(IpcError::new("schema.dialect-unsupported", "Este motor todavía no genera DDL")),
+        _ => {
+            return Err(IpcError::new(
+                "schema.dialect-unsupported",
+                "Este motor todavía no genera DDL",
+            ))
+        }
     };
     let db = &server.databases[index];
-    let (table, _) = db
-        .table(table_name)
-        .ok_or_else(|| IpcError::new("schema.table-not-found", format!("La tabla «{table_name}» no existe")))?;
+    let (table, _) = db.table(table_name).ok_or_else(|| {
+        IpcError::new(
+            "schema.table-not-found",
+            format!("La tabla «{table_name}» no existe"),
+        )
+    })?;
     if table.kind == TableKindDto::View {
-        return Err(IpcError::new("schema.ddl-unsupported", "Las vistas todavía no generan DDL"));
+        return Err(IpcError::new(
+            "schema.ddl-unsupported",
+            "Las vistas todavía no generan DDL",
+        ));
     }
-    let q = |name: &str| if dialect == DialectDto::Postgres || dialect == DialectDto::Sqlite { format!("\"{name}\"") } else { format!("`{name}`") };
+    let q = |name: &str| {
+        if dialect == DialectDto::Postgres || dialect == DialectDto::Sqlite {
+            format!("\"{name}\"")
+        } else {
+            format!("`{name}`")
+        }
+    };
     let mut lines: Vec<String> = table
         .columns
         .iter()
@@ -565,18 +874,34 @@ pub fn ddl(connection: &str, database: &str, table_name: &str) -> Result<DdlDto,
         .collect();
     if !table.primary_key.is_empty() {
         let pk: Vec<String> = table.primary_key.iter().map(|c| q(c)).collect();
-        lines.push(format!("    CONSTRAINT {} PRIMARY KEY ({})", q(&format!("{}_pkey", table.name)), pk.join(", ")));
+        lines.push(format!(
+            "    CONSTRAINT {} PRIMARY KEY ({})",
+            q(&format!("{}_pkey", table.name)),
+            pk.join(", ")
+        ));
     }
     for fk in &table.foreign_keys {
         lines.push(format!(
             "    CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} ({})",
             q(fk.name.as_deref().unwrap_or("fk")),
-            fk.columns.iter().map(|c| q(c)).collect::<Vec<_>>().join(", "),
+            fk.columns
+                .iter()
+                .map(|c| q(c))
+                .collect::<Vec<_>>()
+                .join(", "),
             q(&fk.referenced_table),
-            fk.referenced_columns.iter().map(|c| q(c)).collect::<Vec<_>>().join(", ")
+            fk.referenced_columns
+                .iter()
+                .map(|c| q(c))
+                .collect::<Vec<_>>()
+                .join(", ")
         ));
     }
-    let qualified = if dialect == DialectDto::Postgres { format!("{}.{}", q(&db.schema), q(&table.name)) } else { q(&table.name) };
+    let qualified = if dialect == DialectDto::Postgres {
+        format!("{}.{}", q(&db.schema), q(&table.name))
+    } else {
+        q(&table.name)
+    };
     Ok(DdlDto {
         sql: format!("CREATE TABLE {qualified} (\n{}\n);", lines.join(",\n")),
         dialect,
@@ -645,7 +970,11 @@ pub fn plan(diff: SchemaDiffDto) -> MigrationPlanDto {
             manual: detail.manual,
         })
         .collect();
-    let script = steps.iter().map(|s| s.up_sql.as_str()).collect::<Vec<_>>().join("\n");
+    let script = steps
+        .iter()
+        .map(|s| s.up_sql.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
     MigrationPlanDto {
         risk: steps.iter().map(|s| s.risk).max().unwrap_or(RiskDto::Safe),
         destructive: steps.iter().any(|s| s.risk == RiskDto::Breaking),

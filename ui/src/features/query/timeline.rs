@@ -810,9 +810,21 @@ mod tests {
     #[test]
     fn f_07_7_ruler_places_measured_phases_in_order_over_the_whole_axis() {
         let phases = vec![
-            phase_view(QueryPhaseDtoKind::Connect, QueryPhaseStatusDto::Done, Some(10)),
-            phase_view(QueryPhaseDtoKind::Prepare, QueryPhaseStatusDto::Skipped, None),
-            phase_view(QueryPhaseDtoKind::Execute, QueryPhaseStatusDto::Done, Some(30)),
+            phase_view(
+                QueryPhaseDtoKind::Connect,
+                QueryPhaseStatusDto::Done,
+                Some(10),
+            ),
+            phase_view(
+                QueryPhaseDtoKind::Prepare,
+                QueryPhaseStatusDto::Skipped,
+                None,
+            ),
+            phase_view(
+                QueryPhaseDtoKind::Execute,
+                QueryPhaseStatusDto::Done,
+                Some(30),
+            ),
         ];
         let segments = ruler_segments(&phases, Some(40));
 
@@ -839,8 +851,16 @@ mod tests {
     #[test]
     fn f_07_7_ruler_reserves_the_tail_for_the_running_phase() {
         let phases = vec![
-            phase_view(QueryPhaseDtoKind::Connect, QueryPhaseStatusDto::Done, Some(20)),
-            phase_view(QueryPhaseDtoKind::Execute, QueryPhaseStatusDto::Running, None),
+            phase_view(
+                QueryPhaseDtoKind::Connect,
+                QueryPhaseStatusDto::Done,
+                Some(20),
+            ),
+            phase_view(
+                QueryPhaseDtoKind::Execute,
+                QueryPhaseStatusDto::Running,
+                None,
+            ),
         ];
         let segments = ruler_segments(&phases, None);
         assert_eq!(segments.len(), 2);

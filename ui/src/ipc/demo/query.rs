@@ -43,18 +43,25 @@ fn split(sql: &str) -> Vec<Statement> {
             return;
         }
         let offset = from + sql[from..to].find(text).unwrap_or(0);
-        let lower = text.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+        let lower = text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase();
         let first = lower.split_whitespace().next().unwrap_or("");
         let kind = match first {
             "select" | "with" | "show" | "values" | "table" => StatementKindDto::Select,
             "insert" => StatementKindDto::Insert,
             "update" => StatementKindDto::Update,
             "delete" => StatementKindDto::Delete,
-            "create" | "alter" | "drop" | "truncate" | "comment" | "rename" => StatementKindDto::Ddl,
+            "create" | "alter" | "drop" | "truncate" | "comment" | "rename" => {
+                StatementKindDto::Ddl
+            }
             _ => StatementKindDto::Other,
         };
         let destructive = matches!(first, "drop" | "truncate")
-            || matches!(kind, StatementKindDto::Delete | StatementKindDto::Update) && !lower.contains(" where ")
+            || matches!(kind, StatementKindDto::Delete | StatementKindDto::Update)
+                && !lower.contains(" where ")
             || first == "alter" && lower.contains(" drop ");
         statements.push(Statement {
             start: offset,
@@ -123,8 +130,17 @@ fn word_after<'a>(lower: &str, text: &'a str, keyword: &str) -> Option<&'a str> 
         .find(|word| !word.is_empty())
 }
 
-fn resolve(server: &Server, db: Option<&Db>, statement: &Statement, max_rows: Option<u32>) -> Resolved {
-    let normalized = statement.text.split_whitespace().collect::<Vec<_>>().join(" ");
+fn resolve(
+    server: &Server,
+    db: Option<&Db>,
+    statement: &Statement,
+    max_rows: Option<u32>,
+) -> Resolved {
+    let normalized = statement
+        .text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     let text = normalized.as_str();
     let lower = text.to_ascii_lowercase();
     let limit = word_after(&lower, text, " limit ")
@@ -140,28 +156,50 @@ fn resolve(server: &Server, db: Option<&Db>, statement: &Statement, max_rows: Op
             .filter(|item| !item.is_empty())
             .map(|item| {
                 let lower = item.to_ascii_lowercase();
-                let (expr, alias) = lower
-                    .split_once(" as ")
-                    .map_or((item, None), |(e, a)| (&item[..e.len()], Some(a.trim().to_owned())));
+                let (expr, alias) = lower.split_once(" as ").map_or((item, None), |(e, a)| {
+                    (&item[..e.len()], Some(a.trim().to_owned()))
+                });
                 let (ty, value) = if let Ok(n) = expr.parse::<i64>() {
                     ("integer", CellValueDto::Int(n))
                 } else if expr.starts_with('\'') {
-                    ("text", CellValueDto::Text(expr.trim_matches('\'').to_owned()))
+                    (
+                        "text",
+                        CellValueDto::Text(expr.trim_matches('\'').to_owned()),
+                    )
                 } else if lower.contains("now()") || lower.contains("current_timestamp") {
-                    ("timestamptz", CellValueDto::Timestamp(rows::timestamp(now_ms())))
+                    (
+                        "timestamptz",
+                        CellValueDto::Timestamp(rows::timestamp(now_ms())),
+                    )
                 } else if lower.contains("version()") {
                     ("text", CellValueDto::Text(server.version.to_owned()))
                 } else {
                     ("text", CellValueDto::Text(expr.to_owned()))
                 };
                 let name = alias.unwrap_or_else(|| {
-                    expr.split('(').next().filter(|n| n.chars().all(|c| c.is_alphanumeric() || c == '_') && !n.is_empty() && expr.contains('('))
+                    expr.split('(')
+                        .next()
+                        .filter(|n| {
+                            n.chars().all(|c| c.is_alphanumeric() || c == '_')
+                                && !n.is_empty()
+                                && expr.contains('(')
+                        })
                         .map_or_else(|| "?column?".to_owned(), str::to_owned)
                 });
-                (ColumnMetaDto { name, data_type: ty.to_owned(), nullable: true }, value)
+                (
+                    ColumnMetaDto {
+                        name,
+                        data_type: ty.to_owned(),
+                        nullable: true,
+                    },
+                    value,
+                )
             })
             .unzip::<_, _, Vec<_>, Vec<_>>();
-        return Resolved::Rows { columns, rows: vec![values] };
+        return Resolved::Rows {
+            columns,
+            rows: vec![values],
+        };
     };
 
     let table_name = raw_table.rsplit('.').next().unwrap_or(raw_table);
@@ -178,15 +216,27 @@ fn resolve(server: &Server, db: Option<&Db>, statement: &Statement, max_rows: Op
     let list = text.get(6..list_end).unwrap_or("").trim();
     if list.to_ascii_lowercase().starts_with("count(") {
         return Resolved::Rows {
-            columns: vec![ColumnMetaDto { name: "count".to_owned(), data_type: "bigint".to_owned(), nullable: false }],
+            columns: vec![ColumnMetaDto {
+                name: "count".to_owned(),
+                data_type: "bigint".to_owned(),
+                nullable: false,
+            }],
             rows: vec![vec![CellValueDto::Int(*total as i64)]],
         };
     }
     let mut picked: Vec<usize> = list
         .split(',')
         .filter_map(|item| {
-            let name = item.trim().split_whitespace().next()?.rsplit('.').next()?.trim_matches('"');
-            table.columns.iter().position(|c| c.name.eq_ignore_ascii_case(name))
+            let name = item
+                .split_whitespace()
+                .next()?
+                .rsplit('.')
+                .next()?
+                .trim_matches('"');
+            table
+                .columns
+                .iter()
+                .position(|c| c.name.eq_ignore_ascii_case(name))
         })
         .collect();
     if picked.is_empty() || list.contains('*') {
@@ -203,7 +253,11 @@ fn resolve(server: &Server, db: Option<&Db>, statement: &Statement, max_rows: Op
             .iter()
             .map(|&i| {
                 let column = &table.columns[i];
-                ColumnMetaDto { name: column.name.clone(), data_type: column.data_type.clone(), nullable: column.nullable }
+                ColumnMetaDto {
+                    name: column.name.clone(),
+                    data_type: column.data_type.clone(),
+                    nullable: column.nullable,
+                }
             })
             .collect(),
         rows: rows::rows(db, table, &picked, ids, *total),
@@ -217,8 +271,19 @@ fn event<T: serde::Serialize>(kind: &str, payload: &T) -> StreamEvent {
 struct Phases(Vec<QueryPhaseDto>);
 
 impl Phases {
-    fn set(&mut self, phase: QueryPhaseDtoKind, status: QueryPhaseStatusDto, duration_ms: Option<u64>, detail: Option<String>) -> StreamEvent {
-        let dto = QueryPhaseDto { phase, status, duration_ms, detail };
+    fn set(
+        &mut self,
+        phase: QueryPhaseDtoKind,
+        status: QueryPhaseStatusDto,
+        duration_ms: Option<u64>,
+        detail: Option<String>,
+    ) -> StreamEvent {
+        let dto = QueryPhaseDto {
+            phase,
+            status,
+            duration_ms,
+            detail,
+        };
         match self.0.iter_mut().find(|p| p.phase == phase) {
             Some(existing) => *existing = dto.clone(),
             None => self.0.push(dto.clone()),
@@ -228,7 +293,11 @@ impl Phases {
 }
 
 /// Ejecuta el script emitiendo los mismos eventos que el motor, con pausas reales entre lotes.
-pub async fn execute<F>(request_id: String, message: ExecuteQuery, mut emit: F) -> Result<(), IpcError>
+pub async fn execute<F>(
+    request_id: String,
+    message: ExecuteQuery,
+    mut emit: F,
+) -> Result<(), IpcError>
 where
     F: FnMut(StreamEvent),
 {
@@ -239,7 +308,12 @@ where
     let db_index = message
         .database
         .as_deref()
-        .and_then(|name| server.databases.iter().position(|db| db.name == name || db.schema == name))
+        .and_then(|name| {
+            server
+                .databases
+                .iter()
+                .position(|db| db.name == name || db.schema == name)
+        })
         .or_else(|| (!server.databases.is_empty()).then_some(0));
     let statements = split(&message.sql);
     let started = now_ms();
@@ -250,7 +324,10 @@ where
             QUERY_FAILED,
             &ErrorDto::new(
                 "connection.read-only",
-                format!("«{}» es de producción y está en solo lectura: desbloquéala para escribir", server.name),
+                format!(
+                    "«{}» es de producción y está en solo lectura: desbloquéala para escribir",
+                    server.name
+                ),
             ),
         ));
         return Ok(());
@@ -258,7 +335,10 @@ where
     if statements.iter().any(|s| s.destructive) && message.confirmation.is_none() {
         emit(event(
             QUERY_FAILED,
-            &ErrorDto::new("query.confirmation-required", "La sentencia es destructiva y necesita confirmación"),
+            &ErrorDto::new(
+                "query.confirmation-required",
+                "La sentencia es destructiva y necesita confirmación",
+            ),
         ));
         return Ok(());
     }
@@ -266,7 +346,12 @@ where
     emit(phases.set(P::Connect, S::Running, None, None));
     super::sleep(60.0).await;
     let latency = u64::from(server.latency_ms.unwrap_or(1));
-    emit(phases.set(P::Connect, S::Done, Some(latency + 1), Some(format!("pool · {}", server.name))));
+    emit(phases.set(
+        P::Connect,
+        S::Done,
+        Some(latency + 1),
+        Some(format!("pool · {}", server.name)),
+    ));
     emit(phases.set(P::Prepare, S::Done, Some(1), None));
 
     let mut states: Vec<QueryStatementDto> = statements
@@ -283,8 +368,11 @@ where
             error: None,
         })
         .collect();
-    let (mut columns, mut total_rows, mut affected, mut cancelled) = (Vec::new(), 0_u64, None, false);
-    let mut kind = statements.first().map_or(StatementKindDto::Other, |s| s.kind);
+    let (mut columns, mut total_rows, mut affected, mut cancelled) =
+        (Vec::new(), 0_u64, None, false);
+    let mut kind = statements
+        .first()
+        .map_or(StatementKindDto::Other, |s| s.kind);
 
     for (index, statement) in statements.iter().enumerate() {
         if super::take_cancel(&request_id) {
@@ -318,7 +406,12 @@ where
         let db = db_index.map(|i| &server.databases[i]);
         match resolve(&server, db, statement, message.max_rows) {
             Resolved::Failed(error) => {
-                emit(phases.set(P::Execute, S::Failed, Some(execute_ms), Some(error.message.clone())));
+                emit(phases.set(
+                    P::Execute,
+                    S::Failed,
+                    Some(execute_ms),
+                    Some(error.message.clone()),
+                ));
                 states[index].state = QueryStatementStateDto::Error;
                 states[index].duration_ms = Some(execute_ms);
                 states[index].error = Some(error);
@@ -327,9 +420,18 @@ where
                     break;
                 }
             }
-            Resolved::Rows { columns: meta, rows: data } => {
+            Resolved::Rows {
+                columns: meta,
+                rows: data,
+            } => {
                 emit(phases.set(P::Execute, S::Done, Some(execute_ms), None));
-                emit(event(QUERY_STARTED, &QueryStartedDto { columns: meta.clone(), kind: StatementKindDto::Select }));
+                emit(event(
+                    QUERY_STARTED,
+                    &QueryStartedDto {
+                        columns: meta.clone(),
+                        kind: StatementKindDto::Select,
+                    },
+                ));
                 emit(phases.set(P::FirstRow, S::Done, Some(2 + latency / 2), None));
                 emit(phases.set(P::Stream, S::Running, None, None));
                 let stream_started = now_ms();
@@ -339,7 +441,13 @@ where
                         cancelled = true;
                         break;
                     }
-                    emit(event(QUERY_ROWS, &RowBatchDto { index: batch as u32, rows: chunk.to_vec() }));
+                    emit(event(
+                        QUERY_ROWS,
+                        &RowBatchDto {
+                            index: batch as u32,
+                            rows: chunk.to_vec(),
+                        },
+                    ));
                     sent += chunk.len() as u64;
                     super::sleep(BATCH_PAUSE_MS).await;
                 }
@@ -350,7 +458,11 @@ where
                     Some(stream_ms),
                     Some(format!("{sent} filas · {} lotes", sent.div_ceil(BATCH))),
                 ));
-                states[index].state = if cancelled { QueryStatementStateDto::Cancelled } else { QueryStatementStateDto::Ok };
+                states[index].state = if cancelled {
+                    QueryStatementStateDto::Cancelled
+                } else {
+                    QueryStatementStateDto::Ok
+                };
                 states[index].duration_ms = Some(execute_ms + stream_ms);
                 states[index].rows = Some(sent);
                 emit(event(QUERY_STATEMENT, &states[index]));

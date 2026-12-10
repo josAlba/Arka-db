@@ -8,6 +8,7 @@ pub mod export;
 pub mod grid;
 pub mod model;
 mod panel;
+pub mod session;
 pub mod timeline;
 
-pub use panel::QueryPanel;
+pub use panel::{QueryPanel, QuerySessions};

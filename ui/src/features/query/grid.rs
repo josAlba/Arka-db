@@ -48,7 +48,10 @@ pub fn next_sort(current: Option<GridSort>, column: usize) -> Option<GridSort> {
 /// Valor de `aria-sort` de una cabecera.
 pub fn aria_sort(sort: Option<GridSort>, column: usize) -> &'static str {
     match sort {
-        Some(GridSort { column: active, dir }) if active == column => match dir {
+        Some(GridSort {
+            column: active,
+            dir,
+        }) if active == column => match dir {
             SortDir::Asc => "ascending",
             SortDir::Desc => "descending",
         },
@@ -304,7 +307,10 @@ pub fn statement_failure(statements: &[QueryStatementDto]) -> Option<String> {
         .as_ref()
         .map(|error| error.message.clone())
         .unwrap_or_else(|| "el motor no dio detalle".to_owned());
-    Some(format!("Sentencia {}: {message}", failed.index.saturating_add(1)))
+    Some(format!(
+        "Sentencia {}: {message}",
+        failed.index.saturating_add(1)
+    ))
 }
 
 #[cfg(test)]
@@ -312,7 +318,11 @@ mod tests {
     use super::*;
     use arka_db_contract::ErrorDto;
 
-    fn statement(index: u32, state: QueryStatementStateDto, error: Option<&str>) -> QueryStatementDto {
+    fn statement(
+        index: u32,
+        state: QueryStatementStateDto,
+        error: Option<&str>,
+    ) -> QueryStatementDto {
         QueryStatementDto {
             index,
             start: 0,
@@ -327,10 +337,25 @@ mod tests {
 
     #[test]
     fn f_07_4_numeric_headers_follow_their_column_type() {
-        for numeric in ["int4", "BIGINT", "numeric(10,2)", "double precision", "bigserial", "money"] {
+        for numeric in [
+            "int4",
+            "BIGINT",
+            "numeric(10,2)",
+            "double precision",
+            "bigserial",
+            "money",
+        ] {
             assert!(is_numeric_type(numeric), "{numeric}");
         }
-        for other in ["text", "varchar(20)", "timestamptz", "interval", "point", "uuid", "jsonb"] {
+        for other in [
+            "text",
+            "varchar(20)",
+            "timestamptz",
+            "interval",
+            "point",
+            "uuid",
+            "jsonb",
+        ] {
             assert!(!is_numeric_type(other), "{other}");
         }
     }
@@ -339,12 +364,30 @@ mod tests {
     fn f_07_8_outcome_never_reports_success_with_a_failed_statement() {
         let ok = statement(0, QueryStatementStateDto::Ok, None);
         let failed = statement(1, QueryStatementStateDto::Error, Some("boom"));
-        assert_eq!(run_outcome(false, true, false, false, &[ok.clone(), failed.clone()]), RunOutcome::Failed);
-        assert_eq!(run_outcome(false, true, false, false, &[ok.clone()]), RunOutcome::Ok);
-        assert_eq!(run_outcome(false, false, false, true, &[]), RunOutcome::Failed);
-        assert_eq!(run_outcome(false, true, true, false, &[ok.clone()]), RunOutcome::Cancelled);
-        assert_eq!(run_outcome(true, false, false, false, &[failed]), RunOutcome::Running);
-        assert_eq!(run_outcome(false, false, false, false, &[]), RunOutcome::Idle);
+        assert_eq!(
+            run_outcome(false, true, false, false, &[ok.clone(), failed.clone()]),
+            RunOutcome::Failed
+        );
+        assert_eq!(
+            run_outcome(false, true, false, false, std::slice::from_ref(&ok)),
+            RunOutcome::Ok
+        );
+        assert_eq!(
+            run_outcome(false, false, false, true, &[]),
+            RunOutcome::Failed
+        );
+        assert_eq!(
+            run_outcome(false, true, true, false, std::slice::from_ref(&ok)),
+            RunOutcome::Cancelled
+        );
+        assert_eq!(
+            run_outcome(true, false, false, false, &[failed]),
+            RunOutcome::Running
+        );
+        assert_eq!(
+            run_outcome(false, false, false, false, &[]),
+            RunOutcome::Idle
+        );
         assert_eq!(RunOutcome::Failed.label(), "Con errores");
         assert_ne!(RunOutcome::Failed.symbol(), RunOutcome::Ok.symbol());
     }
@@ -375,7 +418,10 @@ mod tests {
     #[test]
     fn f_07_8_result_tabs_appear_only_for_scripts_and_follow_the_order() {
         let single = vec![statement(0, QueryStatementStateDto::Ok, None)];
-        assert!(result_tabs(&single).is_empty(), "una sola sentencia no necesita pestañas");
+        assert!(
+            result_tabs(&single).is_empty(),
+            "una sola sentencia no necesita pestañas"
+        );
 
         let mut update = statement(1, QueryStatementStateDto::Ok, None);
         update.affected_rows = Some(3);
@@ -385,7 +431,10 @@ mod tests {
         let failed = statement(2, QueryStatementStateDto::Error, Some("x"));
         let tabs = result_tabs(&[update, select, failed]);
 
-        assert_eq!(tabs.iter().map(|tab| tab.index).collect::<Vec<_>>(), vec![0, 1, 2]);
+        assert_eq!(
+            tabs.iter().map(|tab| tab.index).collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
         assert_eq!(tabs[0].rows, Some(40));
         assert_eq!(tabs[1].affected, Some(3));
         assert_eq!(tabs[1].duration_ms, Some(12));
@@ -454,7 +503,11 @@ mod tests {
     #[test]
     fn f_07_4_sort_is_numeric_and_leaves_null_last() {
         let rows = rows();
-        assert_eq!(sort_order(&rows, None), None, "sin orden se conserva el del motor");
+        assert_eq!(
+            sort_order(&rows, None),
+            None,
+            "sin orden se conserva el del motor"
+        );
 
         let asc = sort_order(
             &rows,
@@ -472,7 +525,11 @@ mod tests {
                 dir: SortDir::Desc,
             }),
         );
-        assert_eq!(desc, Some(vec![0, 3, 2, 1]), "NULL al final también en descendente");
+        assert_eq!(
+            desc,
+            Some(vec![0, 3, 2, 1]),
+            "NULL al final también en descendente"
+        );
     }
 
     #[test]
