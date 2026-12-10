@@ -4,6 +4,7 @@
 
 mod catalog;
 mod data;
+mod errors;
 mod health;
 mod query;
 

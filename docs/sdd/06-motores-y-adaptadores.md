@@ -129,7 +129,10 @@ pub trait QueryStatsReader: Send + Sync {
   `FirstRow`, `Stream` y `Finish`, con `duration_ms` y detalle (versión, lotes, filas, comando). El handler añade el
   total. Si el driver no permite medir una fase, se emite `Skipped` con el motivo.
 - Errores: se traducen a `DomainError` con `code` estable (`pg.auth_failed`, `mysql.unknown_table`,
-  `sqlite.busy`, `redis.wrong_type`) y mensaje accionable.
+  `sqlite.busy`, `redis.wrong_type`) y mensaje accionable. SQLite comparte un único mapeo entre consola SQL y grid de
+  datos (`sqlite/errors.rs`): `SQLITE_BUSY`/`SQLITE_LOCKED` → `sqlite.busy`, `SQLITE_CONSTRAINT` →
+  `sqlite.constraint-violation`; el resto usa el código genérico de la superficie (`sqlite.query-failed`,
+  `data.execution-failed`) (#56). Un timeout de sentencia es `query.timeout` en todos los motores (#46).
 
 ## Cancelación
 

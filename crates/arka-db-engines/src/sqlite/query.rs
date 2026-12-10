@@ -423,11 +423,13 @@ fn to_hex(bytes: &[u8]) -> String {
 }
 
 fn sqlite_query_error(error: rusqlite::Error) -> DomainError {
-    DomainError::new(
-        "sqlite.query-failed",
-        "No se pudo ejecutar la consulta SQLite",
+    super::errors::sqlite_domain_error(
+        &error,
+        (
+            "sqlite.query-failed",
+            "No se pudo ejecutar la consulta SQLite",
+        ),
     )
-    .with_detail("cause", error.to_string())
 }
 
 fn evict_if_connection_failed(
@@ -925,6 +927,29 @@ mod tests {
             .await
             .expect("la sesión sigue usable");
         assert_eq!(next.rows(), 1);
+    }
+
+    /// #56 · La consola SQL usa los mismos códigos estables que el grid de datos.
+    #[tokio::test]
+    async fn f_07_3_constraint_violation_has_the_same_code_as_the_data_grid() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let path = directory.path().join("query.db");
+        seed(&path);
+
+        let duplicate =
+            SqlStatement::new("INSERT INTO customers (id, name) VALUES (1, 'Otra')").expect("SQL");
+        let error = SqliteQueryExecutor::new()
+            .execute(
+                &profile(&path, Environment::Dev),
+                &ConnectionSecrets::default(),
+                &duplicate,
+                QueryOptions::default(),
+                &Ctx::new(),
+            )
+            .await
+            .expect_err("PK duplicada");
+
+        assert_eq!(error.code(), "sqlite.constraint-violation");
     }
 
     /// #46 · El timeout también corta una escritura larga (sentencia sin columnas).
