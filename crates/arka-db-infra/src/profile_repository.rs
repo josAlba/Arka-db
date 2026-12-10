@@ -232,8 +232,15 @@ impl ConnectionReader for SqliteProfileRepository {
 
         let mut profiles = Vec::new();
         for row in rows {
-            let profile = profile_from_stored(row.map_err(|error| storage("list", error))?)?;
-            profiles.push(read_options(&connection, profile)?);
+            let loaded = profile_from_stored(row.map_err(|error| storage("list", error))?)
+                .and_then(|profile| read_options(&connection, profile));
+            match loaded {
+                Ok(profile) => profiles.push(profile),
+                // #59: un perfil guardado antes de endurecer la validación del host no debe
+                // impedir cargar el resto; sigue accesible por id para editarlo o borrarlo.
+                Err(error) if is_legacy_invalid_host(&error) => continue,
+                Err(error) => return Err(error),
+            }
         }
         Ok(profiles)
     }
@@ -371,6 +378,14 @@ fn stored_profile(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredProfile> {
         row.get(5)?,
         row.get(6)?,
     ))
+}
+
+/// Errores de validación de host que solo puede producir un perfil heredado (#59).
+fn is_legacy_invalid_host(error: &DomainError) -> bool {
+    matches!(
+        error.code(),
+        "connections.invalid-host" | "connections.invalid-ssh"
+    )
 }
 
 fn profile_from_stored(stored: StoredProfile) -> AppResult<ConnectionProfile> {
@@ -600,6 +615,37 @@ mod tests {
             "Tienda",
             "el update del perfil se revierte"
         );
+    }
+
+    /// #59 · Un perfil antiguo con un host que hoy no pasa la validación no tumba la lista:
+    /// el resto de conexiones se cargan y el perfil inválido se puede seguir buscando por id
+    /// (para editarlo o borrarlo), que devuelve el error de dominio.
+    #[test]
+    fn f_01_5_issue_59_a_legacy_invalid_host_does_not_break_the_list() {
+        let repository = SqliteProfileRepository::in_memory().expect("repo");
+        repository
+            .save(&profile("conn-1", "Tienda"))
+            .expect("save válido");
+        repository
+            .lock()
+            .expect("lock")
+            .execute(
+                "INSERT INTO connection_profiles
+                     (id, name, engine, location, username, environment, read_only)
+                 VALUES ('conn-legacy', 'Legado', 'postgres', 'db host:5432/shop', 'app',
+                         'dev', 0)",
+                [],
+            )
+            .expect("fila heredada");
+
+        let profiles = repository.list().expect("la lista sigue cargando");
+        let names: Vec<_> = profiles.iter().map(|p| p.name().as_str()).collect();
+        assert_eq!(names, vec!["Tienda"]);
+
+        let legacy = repository
+            .find(&ConnectionId::new("conn-legacy").expect("id"))
+            .expect_err("host inválido");
+        assert_eq!(legacy.code(), "connections.invalid-host");
     }
 
     #[test]
