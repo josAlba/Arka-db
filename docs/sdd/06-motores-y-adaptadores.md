@@ -15,7 +15,7 @@
 | Redis | 6.2 | **P0** | `redis` (async) | Sí | `SCAN`, `TYPE`, `TTL`, `MEMORY USAGE`, `COMMAND` |
 | SQL Server | 2019 | P1 | `tiberius` | Sí | `sys.*`, `SET SHOWPLAN_XML`, cancelación |
 | MongoDB | 6.0 | P1 | `mongodb` | Sí | Colecciones, índices, documentos; mapping a nodos |
-| InfluxDB | 2.x | P1 | HTTP API nativa (`reqwest`, rustls) | Sí | `/health`; buckets requieren token del `SecretStore` |
+| InfluxDB | 2.x | P1 · **Beta, solo catálogo** | HTTP API nativa (`reqwest`, rustls) | Sí | `/health`; buckets requieren token del `SecretStore`. Sin `QueryExecutor`: no hay consultas (Flux/InfluxQL) ni datos (#77) |
 | CockroachDB | 23 | P2 | `tokio-postgres` | Sí | Protocolo PG; dialecto propio |
 | DuckDB | 1.0 | P2 | `duckdb` | No | Archivo local; OLAP |
 

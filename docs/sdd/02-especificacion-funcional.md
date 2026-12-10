@@ -900,6 +900,9 @@ capacidades, para elegir el mío sin adivinar ni leer documentación.
   tipos definidos por el usuario, `EXPLAIN`, cancelación, transacciones, `RETURNING`, DDL, dump/restore y keyspace.
 - La UI oculta o deshabilita lo no soportado con el motivo en el tooltip; el backend no finge capacidades.
 - La matriz se prueba con contract tests por motor y se muestra en el catálogo.
+- Un motor `beta` sin la capacidad `sql` se presenta como **«Beta · solo catálogo»** en la rejilla y en el detalle.
+  Hoy es el caso de InfluxDB 2: se puede crear la conexión y lista sus buckets en el mapa, pero no ofrece editor SQL,
+  datos ni salud; `query.execute` responde `query.engine-unsupported`. README y UI no prometen consultas (#77).
 
 ### F-19.4 Registro de adaptadores
 - Un motor = un adaptador que implementa los puertos del núcleo; el registro es estático y tipado.

@@ -56,6 +56,21 @@ fn csp_lets_the_ui_fetch_its_own_wasm() {
     assert!(connect.split(' ').any(|source| source == "'self'"));
 }
 
+/// #77 · InfluxDB es Beta y solo lista su catálogo: el README no puede prometer consultas.
+#[test]
+fn readme_presents_influxdb_as_catalog_only_beta() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
+    let row = readme
+        .lines()
+        .find(|line| line.starts_with("| InfluxDB"))
+        .expect("fila de InfluxDB en la tabla de motores");
+
+    assert!(row.contains("Beta"), "{row}");
+    assert!(row.contains("solo catálogo"), "{row}");
+    assert!(!row.contains("Disponible"), "{row}");
+}
+
 /// #42 · La rama de integración es `develop`: CI e Integration se disparan en sus PR y nadie usa `developer`.
 #[test]
 fn ci_and_integration_target_the_develop_branch() {
