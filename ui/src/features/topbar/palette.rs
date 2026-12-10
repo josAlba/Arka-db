@@ -343,7 +343,7 @@ fn run_action(workspace: Workspace, shell: Shell, action: ActionId) {
         ActionId::ThemeDark => shell.set_theme("dark"),
         ActionId::ThemeLight => shell.set_theme("light"),
         ActionId::ThemeSystem => shell.set_theme("system"),
-        ActionId::RunQuery => workspace.run_requested.update(|count| *count += 1),
+        ActionId::RunQuery => workspace.request_run(),
     }
 }
 

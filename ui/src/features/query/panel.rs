@@ -817,10 +817,10 @@ pub fn QueryPanel() -> impl IntoView {
     });
 
     // La paleta de comandos puede pedir «Ejecutar consulta»; el panel reutiliza su flujo real
-    // de vista previa, confirmación y streaming.
+    // de vista previa, confirmación y streaming. La petición se consume aquí una sola vez (#51):
+    // un remontaje posterior del panel nunca la vuelve a atender.
     Effect::new(move |_| {
-        let requested = workspace.run_requested.get();
-        if requested == 0 {
+        if !workspace.run_requested.get() || !workspace.take_run_request() {
             return;
         }
         if state.running.get_untracked() || state.sql.with(|sql| sql.trim().is_empty()) {

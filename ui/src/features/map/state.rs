@@ -113,8 +113,12 @@ pub struct Workspace {
     pub schema_expanded: RwSignal<bool>,
     /// Alto del panel de Salud acoplado abajo (F-15).
     pub health_height: RwSignal<f64>,
-    /// Petición de ejecución desde la paleta; el panel consume el incremento.
-    pub run_requested: RwSignal<u64>,
+    /// Petición pendiente de ejecución desde la paleta (#51).
+    ///
+    /// Solo se usa con [`Workspace::request_run`] y [`Workspace::take_run_request`]: se consume
+    /// una vez y se descarta al cambiar de base o volver al mapa, para que un remontaje del
+    /// panel nunca ejecute nada que la persona no pidió en ese momento.
+    pub run_requested: RwSignal<bool>,
     /// Conexión desbloqueada para escritura en esta sesión (F-01.3). La comparten el editor
     /// SQL y el explorador de datos: el backend mantiene el desbloqueo real por sesión.
     pub unlocked: RwSignal<Option<String>>,
@@ -153,7 +157,7 @@ impl Workspace {
             assistant_height: RwSignal::new(240.0),
             schema_expanded: RwSignal::new(false),
             health_height: RwSignal::new(420.0),
-            run_requested: RwSignal::new(0),
+            run_requested: RwSignal::new(false),
             unlocked: RwSignal::new(None),
             selected: RwSignal::new(None),
             origin: RwSignal::new((50.0, 50.0)),
@@ -416,21 +420,46 @@ impl Workspace {
             })
     }
 
+    /// «Ejecutar consulta» desde la paleta: solo tiene sentido con una base abierta.
+    pub fn request_run(self) {
+        if self.open.with_untracked(Option::is_some) {
+            self.run_requested.set(true);
+        }
+    }
+
+    /// Consume la petición pendiente; devuelve `true` una sola vez por petición.
+    pub fn take_run_request(self) -> bool {
+        let pending = self.run_requested.get_untracked();
+        if pending {
+            self.run_requested.set(false);
+        }
+        pending
+    }
+
     pub fn enter(self, db: DbRef) {
         self.load_catalog(db.connection.clone());
         // Redis abre su propia vista; pedirle un grafo ER solo generaría un error.
         if self.engine_of(&db.connection) != Some(EngineKindDto::Redis) {
             self.load_graph(db.clone());
         }
+        self.open_database(db);
+    }
+
+    /// Transición de estado de [`Workspace::enter`], sin E/S: muestra la consulta y cambia la
+    /// base abierta si es otra.
+    fn open_database(self, db: DbRef) {
         // Entrar en una base vuelve a mostrar la consulta aunque se hubiera ocultado.
         self.query_visible.set(true);
         if self.open.get_untracked().as_ref() != Some(&db) {
+            // Una petición de ejecución era para la base anterior, nunca para esta.
+            self.run_requested.set(false);
             self.selected.set(None);
             self.open.set(Some(db));
         }
     }
 
     pub fn leave(self) {
+        self.run_requested.set(false);
         self.selected.set(None);
         self.open.set(None);
         self.schema_expanded.set(false);
@@ -516,5 +545,55 @@ mod tests {
             QueryPlacement::ALL,
             [QueryPlacement::Right, QueryPlacement::Top]
         );
+    }
+
+    fn db(name: &str) -> DbRef {
+        DbRef {
+            connection: "c1".to_owned(),
+            database: name.to_owned(),
+        }
+    }
+
+    /// #51: la petición de la paleta se consume una sola vez.
+    #[test]
+    fn f_17_run_request_is_consumed_once() {
+        let workspace = Workspace::new();
+        workspace.open.set(Some(db("shop")));
+
+        workspace.request_run();
+        assert!(workspace.take_run_request());
+        assert!(
+            !workspace.take_run_request(),
+            "un remontaje no vuelve a ejecutar"
+        );
+    }
+
+    #[test]
+    fn f_17_run_request_without_an_open_database_is_ignored() {
+        let workspace = Workspace::new();
+        workspace.request_run();
+        workspace.open.set(Some(db("shop")));
+        assert!(!workspace.take_run_request());
+    }
+
+    /// #51: tras pedir ejecutar, abrir otra base o volver al mapa no auto-ejecuta nada.
+    #[test]
+    fn f_17_changing_database_or_leaving_drops_a_pending_run_request() {
+        let workspace = Workspace::new();
+        workspace.open.set(Some(db("shop")));
+
+        workspace.request_run();
+        workspace.open_database(db("billing"));
+        assert!(!workspace.take_run_request());
+
+        workspace.request_run();
+        workspace.leave();
+        workspace.open_database(db("shop"));
+        assert!(!workspace.take_run_request());
+
+        // Volver a seleccionar una tabla de la misma base no descarta la petición viva.
+        workspace.request_run();
+        workspace.open_database(db("shop"));
+        assert!(workspace.take_run_request());
     }
 }
