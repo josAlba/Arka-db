@@ -587,7 +587,7 @@ pub fn CommandPalette() -> impl IntoView {
                                                 >
                                                     <span class="command-palette__icon" aria-hidden="true">
                                                         {entry.glyph.map(|glyph| view! {
-                                                            <span class="command-palette__glyph">{glyph}</span>
+                                                            <span class="command-palette__glyph" aria-hidden="true">{crate::features::map::glyphs::symbol(glyph, 14)}</span>
                                                         })}
                                                         {logo.map(|svg| view! {
                                                             <Logo

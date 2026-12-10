@@ -210,7 +210,7 @@ impl Workspace {
             assistant_width: RwSignal::new(380.0),
             assistant_height: RwSignal::new(240.0),
             schema_expanded: RwSignal::new(false),
-            health_height: RwSignal::new(420.0),
+            health_height: RwSignal::new(560.0),
             run_requested: RwSignal::new(false),
             unlocked: RwSignal::new(None),
             selected: RwSignal::new(None),

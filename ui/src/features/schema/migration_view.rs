@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::features::map::glyphs;
 use arka_db_contract::query::QueryPreviewDto;
 use arka_db_contract::schema::{
     ChangeKindDto, MigrationOutcomeDto, MigrationPlanDto, MigrationStepDto, RiskDto, SchemaDiffDto,
@@ -197,7 +198,7 @@ fn connection_is_production(workspace: Workspace, connection: &str) -> bool {
 fn risk_badge(risk: RiskDto) -> impl IntoView {
     view! {
         <span class=format!("schema-risk schema-risk--{}", risk_class(risk))>
-            <span class="schema-risk__symbol" aria-hidden="true">{risk_symbol(risk)}</span>
+            <span class="schema-risk__symbol" aria-hidden="true">{glyphs::symbol(risk_symbol(risk), 12)}</span>
             <span>{risk_label(risk)}</span>
         </span>
     }
@@ -206,7 +207,7 @@ fn risk_badge(risk: RiskDto) -> impl IntoView {
 fn kind_badge(kind: ChangeKindDto) -> impl IntoView {
     view! {
         <span class=format!("schema-kind schema-kind--{}", kind_class(kind))>
-            <span class="schema-kind__symbol" aria-hidden="true">{kind_symbol(kind)}</span>
+            <span class="schema-kind__symbol" aria-hidden="true">{glyphs::symbol(kind_symbol(kind), 12)}</span>
             <span>{kind_label(kind)}</span>
         </span>
     }

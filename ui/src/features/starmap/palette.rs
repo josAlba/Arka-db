@@ -28,6 +28,8 @@ pub struct Palette {
     pub brand: String,
     pub accent: String,
     pub related: String,
+    /// Texto en ámbar de relación (más oscuro en el tema claro para AA).
+    pub related_ink: String,
     pub rest: String,
     pub font_ui: String,
     pub font_mono: String,
@@ -40,6 +42,8 @@ pub struct Palette {
     pub engines: Vec<(&'static str, String)>,
     /// Diámetros `--mag-0` … `--mag-5` en px.
     pub magnitudes: [f64; 6],
+    /// Diámetros `--sky-mag-0` … `--sky-mag-5` en px (mapa de inicio).
+    pub sky_magnitudes: [f64; 6],
 }
 
 impl Palette {
@@ -55,15 +59,19 @@ impl Palette {
                 // Sin estilo calculado (no debería ocurrir) se usa el color del texto.
                 .unwrap_or_else(|| "currentColor".to_owned())
         };
-        let mut magnitudes = [14.0, 11.0, 9.0, 7.0, 5.0, 3.0];
-        for (level, slot) in magnitudes.iter_mut().enumerate() {
-            if let Ok(value) = token(&format!("--mag-{level}"))
-                .trim_end_matches("px")
-                .parse::<f64>()
-            {
-                *slot = value;
+        let ramp = |prefix: &str, mut out: [f64; 6]| {
+            for (level, slot) in out.iter_mut().enumerate() {
+                if let Ok(value) = token(&format!("--{prefix}-{level}"))
+                    .trim_end_matches("px")
+                    .parse::<f64>()
+                {
+                    *slot = value;
+                }
             }
-        }
+            out
+        };
+        let magnitudes = ramp("mag", [14.0, 11.0, 9.0, 7.0, 5.0, 3.0]);
+        let sky_magnitudes = ramp("sky-mag", [30.0, 21.0, 14.0, 9.0, 5.5, 3.0]);
         Self {
             bg: token("--bg-0"),
             grid: token("--grid-dot"),
@@ -73,9 +81,11 @@ impl Palette {
             fg1: token("--fg-1"),
             fg2: token("--fg-2"),
             fg3: token("--fg-3"),
-            brand: token("--brand-500"),
+            // La seleccionada es el naranja intenso del tema (en el claro, más profundo).
+            brand: token("--accent"),
             accent: token("--accent"),
             related: token("--related"),
+            related_ink: token("--related-ink"),
             rest: token("--rest"),
             font_ui: token("--font-ui"),
             font_mono: token("--font-mono"),
@@ -89,6 +99,7 @@ impl Palette {
                 .map(|key| (*key, token(&format!("--engine-{key}"))))
                 .collect(),
             magnitudes,
+            sky_magnitudes,
         }
     }
 

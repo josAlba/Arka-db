@@ -5,6 +5,7 @@
 //! El estado de cada base vive en una sesión que sobrevive al panel (#55); la ejecución real la
 //! hace el motor por `dispatch_stream` y los `RowBatch` se pintan sin esperar al resumen final.
 
+use crate::features::map::glyphs;
 use arka_db_contract::assistant::SettingsDto;
 use arka_db_contract::assistant::SqlRewriteSuggestionDto;
 use arka_db_contract::catalog::DatabaseDto;
@@ -1910,7 +1911,7 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                         title=move || t("query.ai.title")
                         on:click=move |_| state.ai_open.update(|open| *open = !*open)
                     >
-                        <span class="query-panel__ai-spark" aria-hidden="true">"✦"</span>
+                        <span class="query-panel__ai-spark" aria-hidden="true">{glyphs::stroke(glyphs::SPARK, 14)}</span>
                         {move || t("advisor.source.ai")}
                     </button>
                     <label class="query-panel__language" title=move || t("query.language")>
@@ -2050,7 +2051,7 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
             >
                 <Show when=move || state.ai_open.get()>
                     <div class="query-ai__head">
-                        <span class="query-ai__spark" aria-hidden="true">"✦"</span>
+                        <span class="query-ai__spark" aria-hidden="true">{glyphs::stroke(glyphs::SPARK, 14)}</span>
                         <span class="query-ai__label">{move || t("advisor.source.ai")}</span>
                         <span class="query-ai__toggle-hint">{move || t("query.ai.heading")}</span>
                         <button
@@ -2543,7 +2544,7 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                                     on:click=move |_| active_tab.set(Some(index))
                                 >
                                     <span class="query-tabs__icon" aria-hidden="true">
-                                        {statement_state_symbol(tab.state)}
+                                        {glyphs::symbol(statement_state_symbol(tab.state), 12)}
                                     </span>
                                     <span class="query-tabs__name">{tf("query.tab.name", &[("number", &number.to_string())])}</span>
                                     <span class="query-tabs__meta">{meta}</span>
@@ -2554,7 +2555,7 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                 </Show>
                     <div class="query-bar__meta">
                         <span class=move || format!("query-outcome query-outcome--{}", outcome().tone())>
-                            <span class="query-outcome__icon" aria-hidden="true">{move || outcome().symbol()}</span>
+                            <span class="query-outcome__icon" aria-hidden="true">{move || glyphs::symbol(outcome().symbol(), 12)}</span>
                             {move || outcome().label()}
                         </span>
                         <span class="query-bar__figure">
@@ -2623,7 +2624,7 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                                 .unwrap_or_default();
                             view! {
                                 <div class="query-state" role="tabpanel">
-                                    <span class="query-state__icon">{statement_state_symbol(tab.state)}</span>
+                                    <span class="query-state__icon" aria-hidden="true">{glyphs::symbol(statement_state_symbol(tab.state), 18)}</span>
                                     <p class="query-state__title">
                                         {tf(
                                             "query.tab.state_title",

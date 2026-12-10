@@ -2,6 +2,7 @@
 
 //! Panel del asistente: conversación, contexto del esquema y círculo de uso.
 
+use crate::features::map::glyphs;
 use arka_db_contract::assistant::{
     AskAssistant, ChatMessageDto, ChatRoleDto, ContextPreviewDto, ContextTargetDto, PreviewContext,
 };
@@ -221,8 +222,8 @@ pub fn AssistantPanel() -> impl IntoView {
                     {move || t("assistant.title")}
                 </h2>
                 <span class="assistant__model">{move || shell.settings.get().ai_model}</span>
-                <button type="button" class="icon-button" title=move || t("assistant.new") aria-label=move || t("assistant.new") on:click=restart>"+"</button>
-                <button type="button" class="icon-button" aria-label=move || t("common.close") on:click=move |_| shell.assistant_open.set(false)>"✕"</button>
+                <button type="button" class="icon-button" title=move || t("assistant.new") aria-label=move || t("assistant.new") on:click=restart>{glyphs::stroke(glyphs::PLUS, 16)}</button>
+                <button type="button" class="icon-button" aria-label=move || t("common.close") on:click=move |_| shell.assistant_open.set(false)>{glyphs::stroke(glyphs::CLOSE, 16)}</button>
             </div>
 
             <div class="assistant__chat" aria-live="polite">

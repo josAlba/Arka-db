@@ -71,11 +71,12 @@
   font-size: var(--text-11);
 }
 
-/* Mini toolbar flotante arriba a la derecha del cielo. */
+/* Mini toolbar flotante abajo a la derecha del cielo: arriba queda libre la regla de
+   coordenadas y la carta empieza justo debajo de ella. */
 .sky-toolbar {
   position: absolute;
-  top: var(--space-3);
   right: var(--space-3);
+  bottom: calc(var(--space-3) + 32px);
   z-index: 3;
   display: flex;
   align-items: center;
@@ -162,8 +163,8 @@
 .sky-legend__star {
   display: grid;
   place-items: center;
-  width: 14px;
-  height: 14px;
+  width: var(--sky-mag-0);
+  height: var(--sky-mag-0);
 }
 
 .sky-legend__star::before {

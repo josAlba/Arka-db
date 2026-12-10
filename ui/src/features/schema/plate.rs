@@ -1057,7 +1057,8 @@ pub fn plate_view(
         <div class="er-plate">
             <aside class="er-index" aria-label=move || t("erd.index_aria")>
                 <div class="column-header">
-                    <h2>{move || t("tree.tables")}</h2>
+                    // Cuenta tablas y vistas: el árbol las separa en dos carpetas.
+                    <h2>{move || t("erd.kind.all")}</h2>
                     <span class="count-badge">
                         {move || {
                             let shown = order.with(Vec::len);

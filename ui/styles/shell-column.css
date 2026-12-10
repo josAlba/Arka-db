@@ -129,6 +129,7 @@
 }
 
 .column-footer .button {
+  gap: var(--space-1);
   width: auto;
   padding: 5px 9px;
   border-color: transparent;

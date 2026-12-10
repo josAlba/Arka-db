@@ -1,6 +1,6 @@
 /* Gramática común de diálogo · mundo «Atlas estelar» ----------------------
  * Una sola forma para todos los modales: backdrop noche translúcido, panel placa con hairline y
- * `--shadow-3`, cabecera con título en serif itálica y subtítulo pequeño, cuerpo con scroll interno
+ * `--shadow-3`, cabecera con título en Hanken Grotesk 600 (sin itálica) y subtítulo pequeño, cuerpo con scroll interno
  * y pie con la acción primaria a la derecha. Entrada con fundido y ligera escala (`--ease-out`,
  * sin rebote). Las áreas solo fijan el ancho de su panel y su contenido; no redefinen la placa.
  *
@@ -102,7 +102,7 @@
   animation-name: dialog-backdrop-in;
 }
 
-/* Cabecera: título serif itálica + subtítulo pequeño; acciones de cabecera a la derecha. */
+/* Cabecera: título en Hanken Grotesk 600 sin itálica + subtítulo pequeño; acciones de cabecera a la derecha. */
 .wz-header,
 .settings-header,
 .schema-dialog__header,

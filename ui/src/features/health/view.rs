@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use crate::features::map::glyphs;
 use arka_db_contract::health::{
     HealthSnapshotDto, MetricGapDto, QueryStatOrderDto, QueryStatPageDto,
 };
@@ -16,9 +17,9 @@ use wasm_bindgen_futures::spawn_local;
 
 use super::model::{
     database_size, format_bytes, format_compact, format_count, format_millis, format_percent,
-    format_uptime, gap_for, last_seen_text, metric_or_gap, metric_title, order_label, query_meta,
-    query_title, source_label, sparkline_path, status_class, status_label, status_symbol,
-    top_tables, truncate_chars, History, Window, GAP, METRIC_ACTIVITY, METRIC_CACHE,
+    format_uptime, gap_for, last_seen_text, metric_or_gap, metric_title, numeric_runs, order_label,
+    query_meta, query_title, source_label, sparkline_path, status_class, status_label,
+    status_symbol, top_tables, truncate_chars, History, Window, GAP, METRIC_ACTIVITY, METRIC_CACHE,
     METRIC_CONNECTIONS, METRIC_LOCKS, METRIC_SIZES, METRIC_UPTIME, ORDERS,
 };
 use crate::features::map::Workspace;
@@ -149,13 +150,28 @@ impl QueryList {
     }
 }
 
+/// Dato en línea: etiqueta en la sans y cifra en mono, separados por reglas finas.
 fn metric(label: &'static str, value: String, title: String) -> impl IntoView {
     view! {
-        <div class="health-metric">
-            <span class="health-metric__label">{label}</span>
-            <span class="health-metric__value arka-mono" title=title>{value}</span>
+        <div class="health-fact">
+            <dt>{label}</dt>
+            <dd title=title>{numeric(&value)}</dd>
         </div>
     }
+}
+
+/// Texto con sus cifras en mono tabular y el resto en la sans («7» + « activas»).
+fn numeric(text: &str) -> impl IntoView {
+    numeric_runs(text)
+        .into_iter()
+        .map(|(run, number)| {
+            if number {
+                view! { <span class="health-num">{run}</span> }.into_any()
+            } else {
+                run.into_any()
+            }
+        })
+        .collect_view()
 }
 
 fn spark_label(label: &str, values: &[f64], format: impl Fn(f64) -> String) -> String {
@@ -356,15 +372,15 @@ pub fn HealthDialog() -> impl IntoView {
             <div class="health-subtitle">
                 <span class=format!("health-status {}", status_class(snapshot.status))>
                     <span class="health-status__symbol" aria-hidden="true">
-                        {status_symbol(snapshot.status)}
+                        {glyphs::symbol(status_symbol(snapshot.status), 12)}
                     </span>
                     {status_label(snapshot.status)}
                 </span>
                 <span class="health-subtitle__item">{snapshot.server_version}</span>
                 <span class="health-subtitle__item" title=metric_title(&raw_uptime, uptime_gap)>
-                    {tf("health.uptime", &[("uptime", &uptime)])}
+                    {numeric(&tf("health.uptime", &[("uptime", &uptime)]))}
                 </span>
-                <span class="health-subtitle__item">{tf("health.latency", &[("latency", &latency)])}</span>
+                <span class="health-subtitle__item">{numeric(&tf("health.latency", &[("latency", &latency)]))}</span>
             </div>
         }
         .into_any()
@@ -491,91 +507,85 @@ pub fn HealthDialog() -> impl IntoView {
         );
 
         view! {
-            <div class="health-grid">
-                <section class="health-card" aria-labelledby="health-connections">
-                    <h3 class="health-card__title" id="health-connections">{move || t("sidebar.connections")}</h3>
-                    <p
-                        class="health-card__value arka-mono"
-                        title=format!("{current_title} · {maximum_title}")
-                    >
-                        {format!("{current} / {maximum}")}
+            // Lectura operativa: una fila por fuente con reglas finas; la cifra clave en línea
+            // y los datos secundarios como pares etiqueta/cifra. Nada de tarjetas-héroe.
+            <div class="health-read">
+                <section class="health-row" aria-labelledby="health-connections">
+                    <h3 class="health-row__title" id="health-connections">{move || t("sidebar.connections")}</h3>
+                    <p class="health-row__lead" title=format!("{current_title} · {maximum_title}")>
+                        {numeric(&format!("{current} / {maximum}"))}
                     </p>
-                    <p class="health-card__meta" title=maximum_title>
-                        {tf("health.maximum", &[("maximum", &maximum)])}
-                    </p>
-                    <div class="health-metrics">
+                    <dl class="health-facts">
                         {metric(t("health.metric.active"), active, active_title)}
                         {metric(t("health.metric.idle"), idle, idle_title)}
                         {metric(t("health.metric.idle_tx"), idle_tx, idle_tx_title)}
                         {metric(t("health.metric.rejected"), rejected, rejected_title)}
                         {metric(t("health.metric.aborted"), aborted, aborted_title)}
-                    </div>
+                    </dl>
                 </section>
 
-                <section class="health-card" aria-labelledby="health-activity">
-                    <h3 class="health-card__title" id="health-activity">{move || t("health.source.activity")}</h3>
-                    // Valor principal y secundario en líneas propias: nunca se parte el principal.
-                    <p class="health-card__value arka-mono" title=running_title>
-                        {tf("health.activity.running", &[("running", &running)])}
+                <section class="health-row" aria-labelledby="health-activity">
+                    <h3 class="health-row__title" id="health-activity">{move || t("health.source.activity")}</h3>
+                    <p class="health-row__lead">
+                        <span title=running_title>{numeric(&tf("health.activity.running", &[("running", &running)]))}</span>
+                        <span class="health-row__sub" title=slow_title>
+                            {numeric(&tf("health.activity.slow", &[("slow", &slow)]))}
+                        </span>
                     </p>
-                    <p class="health-card__meta health-card__meta--slow" title=slow_title>
-                        {tf("health.activity.slow", &[("slow", &slow)])}
-                    </p>
-                    <div class="health-metrics">
+                    <dl class="health-facts">
                         {metric(t("wizard.cap.transactions"), transactions, transactions_title)}
                         {metric("Commits", commits, commits_title)}
                         {metric("Rollbacks", rollbacks, rollbacks_title)}
                         {metric("Deadlocks", deadlocks, deadlocks_title)}
                         {metric(t("health.metric.rows_read"), rows_read, rows_read_title)}
                         {metric(t("health.metric.rows_written"), rows_written, rows_written_title)}
-                    </div>
+                    </dl>
                 </section>
 
-                <section class="health-card" aria-labelledby="health-size">
-                    <h3 class="health-card__title" id="health-size">{move || t("health.size")}</h3>
-                    <p class="health-card__value arka-mono" title=size_title>{size_value}</p>
-                    <p class="health-card__meta">{move || t("migration.field.database")}</p>
+                <section class="health-row" aria-labelledby="health-size">
+                    <h3 class="health-row__title" id="health-size">{move || t("health.size")}</h3>
+                    <p class="health-row__lead" title=size_title>
+                        {numeric(&size_value)}
+                        <span class="health-row__sub">{move || t("migration.field.database")}</span>
+                    </p>
                     {if let Some(gap) = sizes_gap {
-                        view! {
-                            <p class="health-card__meta">{gap.message.clone()}</p>
-                        }.into_any()
+                        view! { <p class="health-row__note">{gap.message.clone()}</p> }.into_any()
                     } else if tables.is_empty() {
-                        view! {
-                            <p class="health-gap">{move || t("health.no_tables")}</p>
-                        }.into_any()
+                        view! { <p class="health-row__note">{move || t("health.no_tables")}</p> }.into_any()
                     } else {
                         view! {
-                            <ul class="health-list">
+                            <dl class="health-facts">
                                 {tables.into_iter().map(|(name, bytes)| view! {
-                                    <li>
-                                        <span class="health-list__name">{name}</span>
-                                        <span class="health-list__value arka-mono">{bytes}</span>
-                                    </li>
+                                    <div class="health-fact">
+                                        <dt class="health-fact__name">{name}</dt>
+                                        <dd>{numeric(&bytes)}</dd>
+                                    </div>
                                 }).collect_view()}
-                            </ul>
+                            </dl>
                         }.into_any()
                     }}
                 </section>
 
-                <section class="health-card" aria-labelledby="health-locks">
-                    <h3 class="health-card__title" id="health-locks">{move || t("health.locks")}</h3>
-                    <p class=format!(
-                        "health-card__value arka-mono{}",
-                        if locks_gap.is_some() { " health-card__value--gap" } else { "" },
-                    ) title=metric_title(&lock_count.to_string(), locks_gap)>
-                        {metric_or_gap(Some(lock_count.to_string()), locks_gap)}
+                <section class="health-row" aria-labelledby="health-locks">
+                    <h3 class="health-row__title" id="health-locks">{move || t("health.locks")}</h3>
+                    <p
+                        class="health-row__lead"
+                        class:health-row__lead--gap=locks_gap.is_some()
+                        title=metric_title(&lock_count.to_string(), locks_gap)
+                    >
+                        {numeric(&metric_or_gap(Some(lock_count.to_string()), locks_gap))}
                     </p>
                     {if let Some(gap) = locks_gap {
-                        view! { <p class="health-card__meta">{gap.message.clone()}</p> }.into_any()
+                        view! { <p class="health-row__note">{gap.message.clone()}</p> }.into_any()
                     } else if locks.is_empty() {
-                        view! { <p class="health-card__meta">{move || t("health.no_locks")}</p> }.into_any()
+                        view! { <p class="health-row__note">{move || t("health.no_locks")}</p> }.into_any()
                     } else {
                         view! {
-                            <ul class="health-list health-list--locks">
+                            <ul class="health-locks">
                                 {locks.into_iter().map(|(head, detail)| view! {
                                     <li>
                                         <span class="health-lock__head arka-mono">{head}</span>
-                                        <span class="health-lock__detail arka-mono">{detail}</span>
+                                        <span class="health-lock__detail">{detail}</span>
                                     </li>
                                 }).collect_view()}
                             </ul>
@@ -583,14 +593,14 @@ pub fn HealthDialog() -> impl IntoView {
                     }}
                 </section>
 
-                <section class="health-card" aria-labelledby="health-cache">
-                    <h3 class="health-card__title" id="health-cache">"Cache hit"</h3>
-                    <p class="health-card__value arka-mono" title=cache_title>{cache_value}</p>
-                    <p class="health-card__meta">{cache_blocks}</p>
+                <section class="health-row" aria-labelledby="health-cache">
+                    <h3 class="health-row__title" id="health-cache">"Cache hit"</h3>
+                    <p class="health-row__lead" title=cache_title>{numeric(&cache_value)}</p>
+                    <p class="health-row__note">{numeric(&cache_blocks)}</p>
                 </section>
 
-                <section class="health-card health-card--wide" aria-labelledby="health-trends">
-                    <h3 class="health-card__title" id="health-trends">
+                <section class="health-row health-row--trends" aria-labelledby="health-trends">
+                    <h3 class="health-row__title" id="health-trends">
                         {tf("health.trends", &[("count", &history.len().to_string())])}
                     </h3>
                     <div class="health-sparks">

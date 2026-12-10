@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use crate::features::map::glyphs;
 use arka_db_contract::backup::{
     BackupArtifactDto, BackupJobDto, BackupJobKindDto, DumpContentDto, DumpFormatDto,
     DumpRequestDto, DumpScopeDto, JobStateDto, RestoreRequestDto,
@@ -203,7 +204,7 @@ impl BackupRuntime {
             view! {
                 <div class="backup-job backup-job--failed" role="alert" aria-live="assertive">
                     <div class="backup-job__head">
-                        <span class="backup-job__symbol" aria-hidden="true">"✕"</span>
+                        <span class="backup-job__symbol" aria-hidden="true">{glyphs::stroke(glyphs::CLOSE, 14)}</span>
                         <span class="backup-job__state">"Error"</span>
                     </div>
                     <p class="backup-job__detail">{message}</p>
@@ -250,7 +251,7 @@ impl BackupRuntime {
                     aria-live="polite"
                 >
                     <div class="backup-job__head">
-                        <span class="backup-job__symbol" aria-hidden="true">{view.state_symbol}</span>
+                        <span class="backup-job__symbol" aria-hidden="true">{glyphs::symbol(view.state_symbol, 14)}</span>
                         <span class="backup-job__kind">{kind}</span>
                         <span class="backup-job__state">{view.state_label}</span>
                         <span class="backup-job__duration arka-mono">{duration}</span>

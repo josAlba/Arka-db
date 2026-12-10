@@ -6,6 +6,7 @@
 //! ejecuta con `redis.command`. El modo solo lectura y la confirmación destructiva se
 //! comprueban otra vez en el motor; aquí solo se evita enviar lo que no procede.
 
+use crate::features::map::glyphs;
 use arka_db_contract::connection::EnvironmentDto;
 use arka_db_contract::redis::{
     RedisFieldDto, RedisKeyDto, RedisKeyValueDto, RedisScoreDto, RedisStreamEntryDto, RedisValueDto,
@@ -683,7 +684,8 @@ pub fn RedisView() -> impl IntoView {
             <header class="er-header">
                 <div class="er-header__group">
                     <button type="button" class="button" on:click=move |_| workspace.leave()>
-                        {move || t("redis.back")}
+                        {glyphs::stroke(glyphs::ARROW_LEFT, 14)}
+                        <span>{move || t("redis.back")}</span>
                     </button>
                     <strong
                         class="er-header__database"

@@ -5,6 +5,7 @@
 //! El `<textarea>` real es transparente y queda encima de un `<pre>` con los tokens. Así se
 //! conserva el cursor, la selección nativa y el teclado, mientras el color lo pone el overlay.
 
+use crate::features::map::glyphs;
 use arka_db_contract::catalog::DatabaseDto;
 use leptos::html::{Pre, Textarea};
 use leptos::prelude::*;
@@ -383,7 +384,9 @@ pub fn SqlEditor(
                                     .unwrap_or("");
                                 view! {
                                     <span class=line_class(entry) title=title>
-                                        <span class="sql-gutter__icon">{icon}</span>
+                                        <span class="sql-gutter__icon">
+                                            {(!icon.is_empty()).then(|| glyphs::symbol(icon, 11))}
+                                        </span>
                                         <span>{line}</span>
                                     </span>
                                 }

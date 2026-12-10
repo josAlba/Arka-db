@@ -27,7 +27,9 @@ use crate::features::map::Workspace;
 use crate::features::settings::Shell;
 use crate::features::starmap::chart::draw_reticle_grid;
 use crate::features::starmap::dom::{context, now, reduced_motion, theme_key};
-use crate::features::starmap::geometry::{ease_out, star_radius, Camera, Rect, MAX_SCALE};
+use crate::features::starmap::geometry::{
+    ease_out, star_radius, Camera, Rect, MAX_SCALE, MIN_SCALE,
+};
 use crate::features::starmap::palette::Palette;
 use crate::features::tree::model::{
     display_environment_label, environment_label, format_size, DbRef,
@@ -98,10 +100,21 @@ fn enter_camera(current: Camera, point: (f64, f64), width: f64, height: f64) -> 
     }
 }
 
-/// Encuadre de todo el cielo dejando libres la toolbar (arriba) y la leyenda (abajo).
+/// Alto de la regla de coordenadas superior: las placas empiezan justo debajo.
+const RULER: f64 = 26.0;
+
+/// Encuadre de todo el cielo: la carta se ancla arriba, justo bajo la regla (sin banda
+/// vacía), centrada en horizontal, y deja libre abajo la leyenda y la toolbar.
 fn fit_camera(bounds: Rect, width: f64, height: f64, legend: bool) -> Camera {
-    let (top, bottom) = (48.0, if legend { 130.0 } else { 0.0 });
-    Camera::fit(bounds, width, (height - top - bottom).max(120.0)).pan(0.0, top)
+    let (side, bottom) = (40.0, if legend { 130.0 } else { 60.0 });
+    let scale = ((width - 2.0 * side) / bounds.width().max(1.0))
+        .min((height - RULER - bottom).max(120.0) / bounds.height().max(1.0))
+        .clamp(MIN_SCALE, 1.0);
+    Camera {
+        x: width / 2.0 - bounds.center().0 * scale,
+        y: RULER - bounds.y0 * scale,
+        scale,
+    }
 }
 
 /// Tamaño de una base según el catálogo ya cargado (la suma de sus tablas), si se conoce.
@@ -642,7 +655,7 @@ pub fn Constellation() -> impl IntoView {
     let pick = move |sx: f64, sy: f64| -> Option<usize> {
         let current = camera.get_untracked();
         let (wx, wy) = current.to_world(sx, sy);
-        let radius = (star_radius(14.0, current.scale) + 9.0) / current.scale;
+        let radius = (star_radius(30.0, current.scale) + 6.0) / current.scale;
         sky.with_value(|sky| sky.hit(wx, wy, radius))
     };
     let pick_cluster = move |sx: f64, sy: f64| -> Option<usize> {
@@ -998,7 +1011,7 @@ pub fn Constellation() -> impl IntoView {
                     <ul class="sky-legend__mags">
                         {LEGEND.into_iter().enumerate().map(|(level, text)| view! {
                             <li>
-                                <span class="sky-legend__star" style=format!("--mag:var(--mag-{level})") aria-hidden="true"></span>
+                                <span class="sky-legend__star" style=format!("--mag:var(--sky-mag-{level})") aria-hidden="true"></span>
                                 <span class="arka-mono">{move || t(text)}</span>
                             </li>
                         }).collect_view()}
@@ -1038,13 +1051,21 @@ mod tests {
         assert_eq!(origin_percent((-5.0, 900.0), 1000.0, 800.0), (0.0, 100.0));
     }
 
+    /// La carta empieza justo bajo la regla (sin banda vacía) y deja libres leyenda y toolbar.
     #[test]
-    fn f_03_5_fit_leaves_room_for_toolbar_and_legend() {
-        let bounds = Rect::around(0.0, 0.0, 400.0, 300.0);
-        let camera = fit_camera(bounds, 1000.0, 800.0, true);
-        let (_, top) = camera.to_screen(0.0, -300.0);
-        let (_, bottom) = camera.to_screen(0.0, 300.0);
-        assert!(top >= 48.0 && bottom <= 800.0 - 130.0 + 1e-6);
+    fn f_03_5_fit_starts_under_the_ruler_and_leaves_room_below() {
+        for (w, h) in [(400.0, 300.0), (900.0, 200.0)] {
+            let bounds = Rect::around(0.0, 0.0, w, h);
+            let camera = fit_camera(bounds, 1000.0, 800.0, true);
+            let (left, top) = camera.to_screen(-w, -h);
+            let (right, bottom) = camera.to_screen(w, h);
+            assert!((top - RULER).abs() < 1e-6, "{top}");
+            assert!(bottom <= 800.0 - 130.0 + 1e-6);
+            assert!(
+                (left - (1000.0 - right)).abs() < 1e-6,
+                "centrada en horizontal"
+            );
+        }
     }
 
     #[test]

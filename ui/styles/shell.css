@@ -521,3 +521,21 @@ kbd {
   margin-left: auto;
 }
 
+
+/* Acción primaria del producto, arriba a la derecha y visible a 1280 y 1440 px. */
+.topbar__new {
+  flex: none;
+  min-height: 34px;
+  padding: 6px 14px 6px 10px;
+  white-space: nowrap;
+}
+
+.topbar .topbar__new svg {
+  stroke-width: 2;
+}
+
+.popover__back {
+  display: inline-flex;
+  gap: var(--space-1);
+  align-items: center;
+}

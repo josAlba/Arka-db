@@ -262,7 +262,12 @@ pub struct LabelGrid {
     /// Índices de `rects` que tocan cada celda: la colisión es exacta, la rejilla solo acota.
     cells: Vec<Vec<u32>>,
     rects: Vec<Rect>,
+    /// Aristas dibujadas (tramo en pantalla e id): los rótulos las evitan si pueden.
+    segments: Vec<Segment>,
 }
+
+/// Tramo de arista en pantalla: inicio, fin e id de la arista.
+pub type Segment = ((f64, f64), (f64, f64), usize);
 
 /// Lado del astro en el que se coloca un rótulo, por orden de preferencia.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -327,7 +332,20 @@ impl LabelGrid {
             height,
             cells: vec![Vec::new(); columns * rows],
             rects: Vec::new(),
+            segments: Vec::new(),
         }
+    }
+
+    /// Registra una arista dibujada como obstáculo blando para los rótulos.
+    pub fn add_segment(&mut self, start: (f64, f64), end: (f64, f64), id: usize) {
+        self.segments.push((start, end, id));
+    }
+
+    /// `true` si `rect` cruza alguna arista registrada distinta de `skip`.
+    pub fn crosses_segment(&self, rect: Rect, skip: Option<usize>) -> bool {
+        self.segments
+            .iter()
+            .any(|(a, b, id)| Some(*id) != skip && segment_hits_rect(*a, *b, rect))
     }
 
     fn span(&self, rect: Rect) -> Option<(usize, usize, usize, usize)> {
@@ -434,10 +452,59 @@ impl LabelGrid {
         force: bool,
     ) -> Option<Rect> {
         let candidates = Side::ALL.map(|side| label_rect(anchor, gap, w, h, side));
-        let chosen = candidates
+        // Primero un lado que tampoco cruce ninguna arista (los rótulos del foco pueden
+        // separarse un poco más de su astro para lograrlo); después, cualquiera libre.
+        let reach: &[f64] = if force { &[0.0, 8.0, 16.0] } else { &[0.0] };
+        let clear = |rect: &Rect| {
+            self.inside(*rect) && self.is_free(*rect) && !self.crosses_segment(*rect, None)
+        };
+        // Los del foco también prueban las cuatro diagonales antes de cruzar una arista.
+        let diagonals = |extra: f64| {
+            let (x, y, d) = (anchor.0, anchor.1, (gap + extra) * 0.72);
+            [
+                Rect {
+                    x0: x + d,
+                    y0: y - d - h,
+                    x1: x + d + w,
+                    y1: y - d,
+                },
+                Rect {
+                    x0: x - d - w,
+                    y0: y - d - h,
+                    x1: x - d,
+                    y1: y - d,
+                },
+                Rect {
+                    x0: x + d,
+                    y0: y + d,
+                    x1: x + d + w,
+                    y1: y + d + h,
+                },
+                Rect {
+                    x0: x - d - w,
+                    y0: y + d,
+                    x1: x - d,
+                    y1: y + d + h,
+                },
+            ]
+        };
+        let chosen = reach
             .iter()
-            .copied()
-            .find(|rect| self.inside(*rect) && self.is_free(*rect))
+            .find_map(|extra| {
+                let sides = Side::ALL.map(|side| label_rect(anchor, gap + extra, w, h, side));
+                let corners = if force {
+                    diagonals(*extra).to_vec()
+                } else {
+                    Vec::new()
+                };
+                sides.into_iter().chain(corners).find(clear)
+            })
+            .or_else(|| {
+                candidates
+                    .iter()
+                    .copied()
+                    .find(|rect| self.inside(*rect) && self.is_free(*rect))
+            })
             .or_else(|| {
                 candidates
                     .iter()
@@ -450,9 +517,11 @@ impl LabelGrid {
     }
 }
 
-/// Coloca la etiqueta de cardinalidad (`half_w`×`half_h` de semitamaño) sobre el tramo
-/// `start → end`: prueba el punto `t` y luego se desliza a lo largo de la línea; nunca sale
-/// del lienzo ni pisa otro rótulo. `None` si no cabe en ningún punto (se omite).
+/// Coloca la etiqueta de cardinalidad (`half_w`×`half_h` de semitamaño) de la arista `edge`
+/// sobre su tramo `start → end`. Las demás aristas son obstáculos: prueba el punto `t` y se
+/// desliza a lo largo de la línea; si todo el tramo choca, se aparta en perpendicular a un
+/// lado y al otro; y solo al final acepta cruzar otra arista. Nunca sale del lienzo ni pisa
+/// otro rótulo. `None` si no cabe en ningún punto (se omite).
 pub fn place_on_segment(
     grid: &mut LabelGrid,
     start: (f64, f64),
@@ -460,20 +529,73 @@ pub fn place_on_segment(
     t: f64,
     half_w: f64,
     half_h: f64,
+    edge: Option<usize>,
 ) -> Option<Rect> {
-    const SLIDES: [f64; 7] = [0.0, -0.12, 0.12, -0.24, 0.24, -0.34, 0.34];
-    SLIDES.iter().find_map(|slide| {
-        let at = (t + slide).clamp(0.15, 0.85);
-        let point = (
-            start.0 + (end.0 - start.0) * at,
-            start.1 + (end.1 - start.1) * at,
-        );
-        let rect = Rect::around(point.0, point.1, half_w, half_h);
-        (grid.inside(rect) && grid.is_free(rect.expand(2.0, 2.0))).then(|| {
-            grid.reserve(rect);
-            rect
+    const SLIDES: [f64; 13] = [
+        0.0, -0.08, 0.08, -0.16, 0.16, -0.24, 0.24, -0.3, 0.3, -0.34, 0.34, -0.38, 0.38,
+    ];
+    let length = (end.0 - start.0).hypot(end.1 - start.1).max(1e-9);
+    let normal = (-(end.1 - start.1) / length, (end.0 - start.0) / length);
+    let shift = half_h + half_w.min(half_h * 2.0) * 0.5 + 4.0;
+    let candidate = |slide: f64, offset: f64| {
+        let at = (t + slide).clamp(0.12, 0.88);
+        Rect::around(
+            start.0 + (end.0 - start.0) * at + normal.0 * offset,
+            start.1 + (end.1 - start.1) * at + normal.1 * offset,
+            half_w,
+            half_h,
+        )
+    };
+    let fits =
+        |grid: &LabelGrid, rect: Rect| grid.inside(rect) && grid.is_free(rect.expand(2.0, 2.0));
+    let clear = |grid: &LabelGrid, rect: Rect| {
+        fits(grid, rect) && !grid.crosses_segment(rect.expand(1.0, 1.0), edge)
+    };
+    let chosen = [0.0, shift, -shift, 2.0 * shift, -2.0 * shift]
+        .iter()
+        .find_map(|offset| {
+            SLIDES
+                .iter()
+                .map(|slide| candidate(*slide, *offset))
+                .find(|rect| clear(grid, *rect))
         })
-    })
+        .or_else(|| {
+            SLIDES
+                .iter()
+                .map(|slide| candidate(*slide, 0.0))
+                .find(|rect| fits(grid, *rect))
+        })?;
+    grid.reserve(chosen);
+    Some(chosen)
+}
+
+/// `true` si el segmento `a → b` toca el rectángulo (recorte de Liang–Barsky).
+pub fn segment_hits_rect(a: (f64, f64), b: (f64, f64), rect: Rect) -> bool {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for (p, q) in [
+        (-dx, a.0 - rect.x0),
+        (dx, rect.x1 - a.0),
+        (-dy, a.1 - rect.y0),
+        (dy, rect.y1 - a.1),
+    ] {
+        if p.abs() < 1e-12 {
+            if q < 0.0 {
+                return false;
+            }
+            continue;
+        }
+        let r = q / p;
+        if p < 0.0 {
+            t0 = t0.max(r);
+        } else {
+            t1 = t1.min(r);
+        }
+        if t0 > t1 {
+            return false;
+        }
+    }
+    true
 }
 
 /// Solape estricto: dos rótulos que solo se tocan no chocan.
@@ -579,23 +701,82 @@ mod tests {
         // Un nombre ocupa el centro del tramo: la etiqueta se desliza, no se pone encima.
         let name = Rect::around(200.0, 100.0, 40.0, 8.0);
         grid.reserve(name);
-        let rect = place_on_segment(&mut grid, start, end, 0.5, 17.0, 9.0).expect("se desliza");
+        let rect =
+            place_on_segment(&mut grid, start, end, 0.5, 17.0, 9.0, None).expect("se desliza");
         assert!(!rect.intersects(name), "{rect:?}");
         assert!(
             (rect.center().1 - 100.0).abs() < 1e-9,
             "sigue sobre la línea"
         );
-        // Tramo totalmente ocupado: se omite.
+        // Tramo y sus dos bandas laterales totalmente ocupados: se omite.
         grid.reserve(Rect {
             x0: 0.0,
-            y0: 80.0,
+            y0: 40.0,
             x1: 400.0,
-            y1: 120.0,
+            y1: 160.0,
         });
         assert_eq!(
-            place_on_segment(&mut grid, start, end, 0.5, 17.0, 9.0),
+            place_on_segment(&mut grid, start, end, 0.5, 17.0, 9.0, None),
             None
         );
+    }
+
+    #[test]
+    fn segments_and_rectangles_intersect_exactly() {
+        let rect = Rect::around(50.0, 50.0, 10.0, 10.0);
+        assert!(segment_hits_rect((0.0, 50.0), (100.0, 50.0), rect));
+        assert!(
+            segment_hits_rect((45.0, 45.0), (48.0, 48.0), rect),
+            "dentro"
+        );
+        assert!(!segment_hits_rect((0.0, 0.0), (100.0, 10.0), rect));
+        assert!(!segment_hits_rect((0.0, 100.0), (100.0, 100.0), rect));
+        assert!(segment_hits_rect((40.0, 0.0), (40.0, 100.0), rect), "borde");
+    }
+
+    /// Las demás aristas son obstáculos: la cardinalidad se desliza fuera de un cruce y, si
+    /// todo su tramo está cruzado, se aparta en perpendicular sin pisar la otra línea.
+    #[test]
+    fn cardinality_chips_avoid_other_edges_and_each_other() {
+        let mut grid = LabelGrid::new(400.0, 300.0);
+        let (start, end) = ((40.0, 150.0), (360.0, 150.0));
+        // Una arista vertical cruza justo el centro del tramo.
+        grid.add_segment((200.0, 0.0), (200.0, 300.0), 7);
+        grid.add_segment(start, end, 1);
+        let rect =
+            place_on_segment(&mut grid, start, end, 0.5, 17.0, 9.0, Some(1)).expect("se desliza");
+        assert!(!grid.crosses_segment(rect, Some(1)), "{rect:?}");
+        assert!(
+            (rect.center().1 - 150.0).abs() < 1e-9,
+            "sigue sobre su línea"
+        );
+
+        // Tramo cruzado a lo largo por una arista casi paralela: se aparta en perpendicular.
+        let mut grid = LabelGrid::new(400.0, 300.0);
+        grid.add_segment((40.0, 152.0), (360.0, 152.0), 8);
+        let rect =
+            place_on_segment(&mut grid, start, end, 0.5, 17.0, 9.0, Some(1)).expect("se aparta");
+        assert!(!grid.crosses_segment(rect, Some(1)), "{rect:?}");
+
+        // Dos chips del mismo punto nunca se pisan.
+        let mut grid = LabelGrid::new(400.0, 300.0);
+        let a = place_on_segment(&mut grid, start, end, 0.5, 17.0, 9.0, Some(1)).expect("a");
+        let b = place_on_segment(&mut grid, start, end, 0.5, 17.0, 9.0, Some(2)).expect("b");
+        assert!(!a.intersects(b), "{a:?} {b:?}");
+    }
+
+    /// Los nombres prefieren un lado que no cruce ninguna arista.
+    #[test]
+    fn names_prefer_a_side_free_of_edges() {
+        let mut grid = LabelGrid::new(400.0, 300.0);
+        let star = (200.0, 150.0);
+        // Arista que sale del astro hacia la derecha.
+        grid.add_segment((206.0, 150.0), (390.0, 150.0), 3);
+        let rect = grid
+            .place_label(star, 6.0, 80.0, 14.0, true)
+            .expect("hay sitio");
+        assert!(!grid.crosses_segment(rect, None), "{rect:?}");
+        assert_eq!(rect, label_rect(star, 6.0, 80.0, 14.0, Side::Left));
     }
 
     #[test]

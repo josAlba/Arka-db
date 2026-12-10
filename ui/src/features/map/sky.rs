@@ -17,7 +17,9 @@ use crate::features::starmap::geometry::{label_width, Rect, SpatialGrid};
 use crate::i18n::{t, tf};
 
 /// Separación base entre astros de un cúmulo (unidades de mundo).
-const SPACING: f64 = 44.0;
+const SPACING: f64 = 52.0;
+/// Escala de los cúmulos de la primera fila: el foco de la carta, no una rejilla uniforme.
+pub const HERO: f64 = 1.22;
 /// Margen entre el astro más exterior y el contorno del cúmulo.
 const REGION_PAD: f64 = 40.0;
 const MIN_RADIUS: f64 = 60.0;
@@ -130,15 +132,23 @@ pub struct Sky {
 
 /// Radio del contorno de un cúmulo con `count` astros.
 pub fn cluster_radius(count: usize) -> f64 {
-    let outer = SPACING * (count.saturating_sub(1) as f64).sqrt();
-    (outer + REGION_PAD).max(MIN_RADIUS)
+    scaled_radius(count, 1.0)
+}
+
+fn scaled_radius(count: usize, scale: f64) -> f64 {
+    let outer = SPACING * scale * (count.saturating_sub(1) as f64).sqrt();
+    (outer + REGION_PAD * scale).max(MIN_RADIUS * scale)
 }
 
 /// Posiciones relativas de `count` astros en espiral áurea: el primero en el centro.
 pub fn cluster_offsets(count: usize) -> Vec<(f64, f64)> {
+    scaled_offsets(count, 1.0)
+}
+
+fn scaled_offsets(count: usize, scale: f64) -> Vec<(f64, f64)> {
     (0..count)
         .map(|index| {
-            let radius = SPACING * (index as f64).sqrt();
+            let radius = SPACING * scale * (index as f64).sqrt();
             let angle = index as f64 * GOLDEN;
             (radius * angle.cos(), radius * angle.sin())
         })
@@ -154,42 +164,150 @@ pub fn label_extent(name: &str) -> f64 {
 /// proporcional al área total (un poco más anchas que altas, como la pantalla).
 /// Devuelve el centro de cada cúmulo.
 pub fn pack(cells: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    pack_rows(cells)
+        .into_iter()
+        .map(|(x, y, _)| (x, y))
+        .collect()
+}
+
+/// Como [`pack`], con la fila de cada celda.
+pub fn pack_rows(cells: &[(f64, f64)]) -> Vec<(f64, f64, usize)> {
     let area: f64 = cells.iter().map(|(w, h)| w * h).sum();
     let widest = cells.iter().map(|(w, _)| *w).fold(0.0, f64::max);
-    let target = (area.sqrt() * 1.9).max(widest);
+    let target = (area.sqrt() * 1.5).max(widest);
     let mut centers = Vec::with_capacity(cells.len());
-    let (mut x, mut y, mut row_h) = (0.0f64, 0.0f64, 0.0f64);
+    let (mut x, mut y, mut row_h, mut row) = (0.0f64, 0.0f64, 0.0f64, 0usize);
     for (w, h) in cells {
         if x > 0.0 && x + w > target {
             x = 0.0;
             y += row_h;
             row_h = 0.0;
+            row += 1;
         }
-        centers.push((x + w / 2.0, y + h / 2.0));
+        centers.push((x + w / 2.0, y + h / 2.0, row));
         x += w;
         row_h = row_h.max(*h);
     }
     centers
 }
 
+/// Orden de colocación en la carta (no cambia los códigos S-xx, que siguen el orden del
+/// mapa): primero los servidores en línea con más objetos, los caídos al final. Así la primera
+/// fila reúne lo grande y es el foco de la lectura.
+pub fn placement_order(servers: &[ServerNodeDto]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..servers.len()).collect();
+    let objects = |server: &ServerNodeDto| -> u64 {
+        server
+            .databases
+            .iter()
+            .map(|database| database.tables + database.views)
+            .sum()
+    };
+    order.sort_by(|a, b| {
+        let (left, right) = (&servers[*a], &servers[*b]);
+        let down = |server: &ServerNodeDto| server.status != ServerStatusDto::Online;
+        down(left)
+            .cmp(&down(right))
+            .then_with(|| objects(right).cmp(&objects(left)))
+            .then_with(|| a.cmp(b))
+    });
+    order
+}
+
+/* Campo estelar de fondo ---------------------------------------------------- */
+
+/// Celda del campo estelar en unidades de mundo a esta escala: potencia de dos de 24 tal que
+/// en pantalla mida entre 56 y 112 px (densidad constante con cualquier zoom).
+pub fn field_cell(scale: f64) -> f64 {
+    let mut cell = 24.0;
+    while cell * scale < 56.0 {
+        cell *= 2.0;
+    }
+    while cell * scale >= 112.0 && cell > 3.0 {
+        cell /= 2.0;
+    }
+    cell
+}
+
+fn mix(mut value: u64) -> u64 {
+    value ^= value >> 33;
+    value = value.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    value ^= value >> 33;
+    value = value.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    value ^ (value >> 33)
+}
+
+/// Puntos tenues del fondo dentro de `view` (mundo): `(x, y, brillo 0..=2)`. Deterministas
+/// (hash de la celda), sin aleatoriedad ni animación; como mucho uno por celda.
+pub fn field_points(view: Rect, scale: f64, out: &mut Vec<(f64, f64, u8)>) {
+    out.clear();
+    let cell = field_cell(scale);
+    let level = cell.log2().round() as i64;
+    let (c0, c1) = (
+        (view.x0 / cell).floor() as i64,
+        (view.x1 / cell).ceil() as i64,
+    );
+    let (r0, r1) = (
+        (view.y0 / cell).floor() as i64,
+        (view.y1 / cell).ceil() as i64,
+    );
+    for row in r0..r1 {
+        for column in c0..c1 {
+            let hash = mix((column as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                ^ (row as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f)
+                ^ (level as u64).wrapping_mul(0x1656_67b1_9e37_79f9));
+            // Cuatro de cada diez celdas tienen un punto.
+            if hash % 10 >= 4 {
+                continue;
+            }
+            let fx = ((hash >> 8) & 0xffff) as f64 / 65_535.0;
+            let fy = ((hash >> 24) & 0xffff) as f64 / 65_535.0;
+            let x = (column as f64 + fx) * cell;
+            let y = (row as f64 + fy) * cell;
+            if view.contains(x, y) {
+                out.push((x, y, ((hash >> 40) % 7).min(2) as u8));
+            }
+        }
+    }
+}
+
 impl Sky {
     pub fn build(servers: &[ServerNodeDto], look: impl Fn(&ServerNodeDto) -> Look) -> Self {
         // Celdas: ancho = máx(contorno, rótulo) + hueco; alto = rótulo + contorno + hueco.
-        let radii: Vec<f64> = servers
+        let cell = |server: &ServerNodeDto, radius: f64| {
+            (
+                (2.0 * radius).max(label_extent(&server.name)) + GAP_X,
+                2.0 * radius + LABEL_H + GAP_Y,
+            )
+        };
+        let order = placement_order(servers);
+        let base: Vec<(f64, f64)> = order
             .iter()
-            .map(|server| cluster_radius(server.databases.len()))
-            .collect();
-        let cells: Vec<(f64, f64)> = servers
-            .iter()
-            .zip(&radii)
-            .map(|(server, radius)| {
-                (
-                    (2.0 * radius).max(label_extent(&server.name)) + GAP_X,
-                    2.0 * radius + LABEL_H + GAP_Y,
-                )
+            .map(|index| {
+                let server = &servers[*index];
+                cell(server, cluster_radius(server.databases.len()))
             })
             .collect();
-        let centers = pack(&cells);
+        // La primera fila (los mayores) crece: es el foco de la carta.
+        let mut scales = vec![1.0; servers.len()];
+        for (slot, (_, _, row)) in pack_rows(&base).into_iter().enumerate() {
+            if row == 0 && servers.len() > 1 {
+                scales[order[slot]] = HERO;
+            }
+        }
+        let radii: Vec<f64> = servers
+            .iter()
+            .zip(&scales)
+            .map(|(server, scale)| scaled_radius(server.databases.len(), *scale))
+            .collect();
+        let cells: Vec<(f64, f64)> = order
+            .iter()
+            .map(|index| cell(&servers[*index], radii[*index]))
+            .collect();
+        let mut centers = vec![(0.0, 0.0); servers.len()];
+        for (slot, center) in pack(&cells).into_iter().enumerate() {
+            centers[order[slot]] = center;
+        }
 
         let mut clusters = Vec::with_capacity(servers.len());
         let mut stars = Vec::new();
@@ -206,7 +324,7 @@ impl Sky {
                     .cmp(&magnitude(right.tables + right.views))
                     .then_with(|| left.name.cmp(&right.name))
             });
-            let offsets = cluster_offsets(order.len());
+            let offsets = scaled_offsets(order.len(), scales[index]);
             let first = stars.len();
             for (slot, database_index) in order.into_iter().enumerate() {
                 let database = &server.databases[database_index];
@@ -446,16 +564,16 @@ pub fn cluster_meta(cluster: &Cluster) -> String {
         .join(" · ")
 }
 
-/// Piezas del rótulo secundario en orden de lectura, con su peso: con poco sitio cede
-/// primero la de menor peso (latencia, luego «solo lectura», que ya dice el candado, luego
-/// el estado). El entorno no cede nunca.
+/// Piezas del rótulo secundario, siempre en el mismo orden (entorno · solo lectura · estado ·
+/// latencia), con su peso: con poco sitio cede primero la latencia, luego «solo lectura» (ya
+/// lo dice el candado), luego el entorno; el estado es lo último.
 pub fn cluster_meta_parts(cluster: &Cluster) -> Vec<(String, u8)> {
-    let mut parts = vec![(cluster.environment.clone(), 3)];
+    let mut parts = vec![(cluster.environment.clone(), 2)];
     if cluster.read_only {
         parts.push((t("map.meta.read_only").to_owned(), 1));
     }
     if !cluster.online() || cluster.pending {
-        parts.push((cluster.status_label().to_owned(), 2));
+        parts.push((cluster.status_label().to_owned(), 3));
     }
     if let Some(latency) = cluster.latency_ms.filter(|_| cluster.online()) {
         parts.push((format!("{latency} ms"), 0));
@@ -623,6 +741,79 @@ mod tests {
         }
         assert!(cluster_radius(60) > cluster_radius(4));
         assert_eq!(cluster_radius(0), MIN_RADIUS);
+    }
+
+    /// La primera fila es el foco: reúne los servidores con más objetos (los caídos van al
+    /// final), sus cúmulos son mayores y los códigos S-xx no cambian con la colocación.
+    #[test]
+    fn f_03_1_first_row_holds_the_largest_servers_and_is_larger() {
+        let mut servers = vec![
+            server("small", &[("a", 2)], ServerStatusDto::Online),
+            server("big", &[("a", 300), ("b", 90)], ServerStatusDto::Online),
+            server("down", &[("a", 900)], ServerStatusDto::Offline),
+        ];
+        servers.extend(many(9, 3));
+        assert_eq!(placement_order(&servers)[0], 1);
+        assert_eq!(*placement_order(&servers).last().expect("hay"), 2);
+        let sky = sky(&servers);
+        assert_eq!(sky.clusters[0].code, "S-01");
+        assert_eq!(sky.clusters[1].code, "S-02");
+        let big = &sky.clusters[1];
+        let top = sky
+            .clusters
+            .iter()
+            .map(|cluster| cluster.cy - cluster.radius)
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            big.cy - big.radius - top < 1.0,
+            "el mayor va en la primera fila"
+        );
+        let down = &sky.clusters[2];
+        assert!(down.cy > big.cy, "los caídos, abajo");
+        assert!(big.radius > cluster_radius(2), "la primera fila crece");
+        assert!((big.radius - cluster_radius(2) * HERO).abs() < 1e-9);
+    }
+
+    /// Campo estelar: determinista, de densidad acotada en pantalla con cualquier zoom.
+    #[test]
+    fn f_03_1_background_field_is_deterministic_and_sparse() {
+        for scale in [0.05, 0.3, 0.77, 1.6] {
+            let view = Rect {
+                x0: -100.0,
+                y0: -50.0,
+                x1: -100.0 + 1440.0 / scale,
+                y1: -50.0 + 900.0 / scale,
+            };
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            field_points(view, scale, &mut a);
+            field_points(view, scale, &mut b);
+            assert_eq!(a, b, "determinista");
+            // Entre 56 y 112 px por celda y como mucho un punto por celda: < 420 puntos.
+            assert!(a.len() > 20 && a.len() < 420, "{scale}: {}", a.len());
+            assert!(a
+                .iter()
+                .all(|(x, y, level)| view.contains(*x, *y) && *level <= 2));
+        }
+        // Al desplazar la vista los puntos comunes no se mueven (anclados al mundo).
+        let scale = 0.77;
+        let one = Rect {
+            x0: 0.0,
+            y0: 0.0,
+            x1: 800.0,
+            y1: 800.0,
+        };
+        let two = Rect {
+            x0: 400.0,
+            y0: 0.0,
+            x1: 1200.0,
+            y1: 800.0,
+        };
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        field_points(one, scale, &mut a);
+        field_points(two, scale, &mut b);
+        let shared: Vec<_> = a.iter().filter(|(x, _, _)| *x >= 400.0).collect();
+        assert!(!shared.is_empty());
+        assert!(shared.iter().all(|point| b.contains(point)));
     }
 
     #[test]

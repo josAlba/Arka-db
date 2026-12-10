@@ -324,7 +324,7 @@
 }
 
 .er-row--related .er-row__star {
-  color: var(--related);
+  color: var(--related-ink);
 }
 
 .er-row--unrelated {

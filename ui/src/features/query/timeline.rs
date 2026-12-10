@@ -5,6 +5,7 @@
 //! La lógica de actualización, orden canónico y formato es pura: el panel solo pinta el
 //! resultado. Las fases llegan en vivo por `query.phase` y el resumen final las consolida.
 
+use crate::features::map::glyphs;
 use arka_db_contract::query::{
     QueryPhaseDto, QueryPhaseDtoKind, QueryPhaseStatusDto, QuerySummaryDto,
 };
@@ -499,7 +500,7 @@ pub fn QueryTimeline(
                                                 class="query-timeline__icon"
                                                 aria-hidden="true"
                                             >
-                                                {symbol}
+                                                {glyphs::symbol(symbol, 12)}
                                             </span>
                                             <span class="query-timeline__label">{label}</span>
                                             <span class="query-timeline__duration">

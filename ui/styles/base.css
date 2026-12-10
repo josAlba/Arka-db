@@ -215,3 +215,15 @@ strong {
   display: none;
 }
 
+
+/* Iconos de trazo (`map::glyphs`): sustituyen a los glifos Unicode que hacían de icono. Heredan
+   el color del texto y se alinean con la línea base. */
+.glyph {
+  display: inline-block;
+  flex: none;
+  vertical-align: -0.15em;
+}
+
+.glyph-text {
+  font-family: var(--font-mono);
+}

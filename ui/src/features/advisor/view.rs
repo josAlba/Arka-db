@@ -6,6 +6,7 @@
 //! evidencia. La UI no ejecuta el SQL propuesto ni inventa métricas; «Abrir en el editor» deja
 //! la sentencia en `Workspace.editor_sql` y «Crear migración» espera a F-09.
 
+use crate::features::map::glyphs;
 use arka_db_contract::advisor::{OptimizationFindingDto, OptimizationReportDto, SeverityDto};
 use arka_db_contract::health::MetricGapDto;
 use leptos::html::Div;
@@ -135,7 +136,7 @@ fn severity_count(severity: SeverityDto, count: usize) -> impl IntoView {
     view! {
         <span class=format!("advisor-severity {}", severity_class(severity))>
             <span class="advisor-severity__symbol" aria-hidden="true">
-                {severity_symbol(severity)}
+                {glyphs::symbol(severity_symbol(severity), 12)}
             </span>
             {move || tf(key, &[("count", &count.to_string())])}
         </span>
@@ -223,7 +224,7 @@ fn finding_card(
         >
             <header class="advisor-finding__header">
                 <span class=format!("advisor-severity {tone}")>
-                    <span class="advisor-severity__symbol" aria-hidden="true">{symbol}</span>
+                    <span class="advisor-severity__symbol" aria-hidden="true">{glyphs::symbol(symbol, 12)}</span>
                     {severity}
                 </span>
                 <h3 class="advisor-finding__title" id=header_id>{kind}</h3>

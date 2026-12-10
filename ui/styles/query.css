@@ -438,7 +438,7 @@
 }
 
 /* Tema de sintaxis derivado de la carta: palabras clave en tiza, cadenas en ámbar,
- * números en el tono 8 del grafo, comentarios en niebla itálica. */
+ * números en el tono 8 del grafo, comentarios en niebla de peso ligero (sin itálica). */
 .sql-token--keyword {
   color: var(--fg-1);
   font-weight: 700;
@@ -461,8 +461,9 @@
 }
 
 .sql-token--comment {
+  /* Comentario: tinta apagada y peso ligero (sin itálica). */
   color: var(--fg-3);
-  font-style: italic;
+  font-weight: 400;
 }
 
 .sql-token--operator {
@@ -1762,8 +1763,11 @@
 }
 
 .query-cell--null {
-  color: var(--fg-3);
-  font-style: italic;
+  /* NULL no es un valor: niebla, versalita espaciada y peso medio (sin itálica). */
+  color: var(--rest);
+  font-size: 0.92em;
+  font-weight: 500;
+  letter-spacing: 0.06em;
 }
 
 .query-cell--number {

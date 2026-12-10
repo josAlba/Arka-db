@@ -32,7 +32,18 @@
   outline-offset: -2px;
 }
 
-/* Selección: tinte naranja y borde completo (nunca barra lateral). */
+/* Un solo lenguaje de selección: el camino activo (servidor y base que contienen la
+   selección o el foco del mapa) lleva un tinte suave sin borde; la hoja seleccionada, tinte
+   naranja + borde completo (nunca barra lateral ni contorno discontinuo). */
+.tree-row--sky {
+  background: color-mix(in oklab, var(--accent) 9%, transparent);
+  color: var(--fg-1);
+}
+
+.tree-row--sky:hover {
+  background: color-mix(in oklab, var(--accent) 14%, transparent);
+}
+
 .tree-row--selected,
 .tree-row--selected:hover {
   background: var(--selection);
@@ -164,8 +175,9 @@
   overflow: hidden;
   color: var(--fg-3);
   font-size: var(--text-12);
-  /* Se desvanece en lugar de cortar con «…»: con poco sitio no deja un carácter suelto. */
-  mask-image: linear-gradient(to right, currentColor calc(100% - 16px), transparent);
+  /* El host termina en «…», nunca cortado a media letra. */
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .tree-row--down .tree-row__detail {
@@ -178,20 +190,19 @@
   font-size: var(--text-11);
 }
 
-/* Barra proporcional al tamaño frente a la mayor de su carpeta (F-03.2), en ámbar de
-   «relacionado» sobre un raíl hairline. */
+/* Tamaño frente a la mayor de su carpeta (F-03.2): la intensidad del tinte ámbar detrás de
+   la cifra es proporcional (sin barras cortas que parezcan «_» o «|»). */
 .tree-row__size {
   flex: none;
-  min-width: 44px;
-  padding-bottom: 3px;
-  background:
-    linear-gradient(var(--related), var(--related)) 0 100% / var(--size-fill, 0%) 2px no-repeat,
-    linear-gradient(var(--line), var(--line)) 0 100% / 100% 2px no-repeat;
+  min-width: 48px;
+  padding: 1px 4px;
+  border-radius: var(--radius-8);
+  background: color-mix(in oklab, var(--related) calc(var(--size-fill, 0%) * 0.32), transparent);
   color: var(--fg-2);
   font-size: var(--text-11);
   line-height: 1.1;
   text-align: right;
-  transition: background-size var(--motion-instant);
+  transition: background-color var(--motion-instant);
 }
 
 .tree-icon {
@@ -260,12 +271,4 @@
   .tree-row__chevron {
     transition: none;
   }
-}
-
-/* Espejo del cielo: la fila del astro o servidor enfocado en el mapa. Ámbar de relación,
-   no naranja de selección; el contorno discontinuo da una marca de forma además del color. */
-.tree-row--sky {
-  background: var(--related-soft);
-  outline: 1px dashed var(--related);
-  outline-offset: -1px;
 }

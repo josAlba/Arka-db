@@ -4,6 +4,7 @@ use arka_db_contract::connection::EngineKindDto;
 use leptos::prelude::*;
 
 use super::constellation::Constellation;
+use super::glyphs::{self, EXTERNAL, PLUS};
 use crate::brand;
 use crate::features::advisor::OptimizeDialog;
 use crate::features::assistant::AssistantPanel;
@@ -27,7 +28,8 @@ const HEALTH_LIMITS: PanelLimits = PanelLimits {
     min_height: 240.0,
     max_height: 760.0,
     default_width: 980.0,
-    default_height: 420.0,
+    // Alto para que la lectura de salud (seis filas) quepa entera a 900 px de ventana.
+    default_height: 560.0,
     width_fraction: 0.9,
     height_fraction: 0.7,
 };
@@ -172,8 +174,10 @@ pub fn MapScreen() -> impl IntoView {
                     </Show>
                 </div>
                 <div class="column-footer">
-                    <button type="button" class="button button--ghost" on:click=create_connection>
-                        {move || t("sidebar.new_connection")}
+                    // Secundario: la acción primaria vive en la barra superior.
+                    <button type="button" class="button button--ghost column-footer__new" on:click=create_connection>
+                        {glyphs::stroke(PLUS, 14)}
+                        <span>{move || t("sidebar.new_connection")}</span>
                     </button>
                 </div>
             </aside>
@@ -250,7 +254,7 @@ pub fn MapScreen() -> impl IntoView {
                         class="query-reopen"
                         on:click=move |_| workspace.query_visible.set(true)
                     >
-                        <span aria-hidden="true">"↗"</span>
+                        {glyphs::stroke(EXTERNAL, 14)}
                         {move || t("query.show")}
                     </button>
                 </Show>

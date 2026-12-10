@@ -6,6 +6,7 @@
 //! `data.apply`. El SQL por clave primaria, la transacción, la política de solo lectura y la
 //! confirmación tipada son responsabilidad del backend; aquí solo se presentan y se piden.
 
+use crate::features::map::glyphs;
 use arka_db_contract::catalog::TableDto;
 use arka_db_contract::data::{DataApply, DataApplyResultDto, DataPageDto, DataPageQuery};
 use arka_db_contract::query::{CellValueDto, ColumnMetaDto};
@@ -1015,7 +1016,8 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                             aria-label=move || t("data.page.previous_aria")
                             on:click=move |_| runtime.previous_page(workspace)
                         >
-                            {move || t("data.page.previous")}
+                            {glyphs::stroke(glyphs::ARROW_LEFT, 14)}
+                            <span>{move || t("data.page.previous")}</span>
                         </button>
                         <button
                             type="button"
@@ -1024,7 +1026,8 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                             aria-label=move || t("data.page.next_aria")
                             on:click=move |_| runtime.next_page(workspace)
                         >
-                            {move || t("data.page.next")}
+                            <span>{move || t("data.page.next")}</span>
+                            {glyphs::stroke(glyphs::ARROW_RIGHT, 14)}
                         </button>
                     </div>
                 </div>
@@ -1268,7 +1271,7 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                             aria-label=move || t("data.close")
                             on:click=move |_| close()
                         >
-                            "✕"
+                            {glyphs::stroke(glyphs::CLOSE, 16)}
                         </button>
                     </div>
                 </header>

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::features::map::glyphs;
 use arka_db_contract::assistant::{AiModelDto, CompleteOnboarding, ListModels, SettingsDto};
 use arka_db_contract::connection::Secret;
 use leptos::prelude::*;
@@ -608,7 +609,8 @@ pub fn Onboarding() -> impl IntoView {
                         <button type="button" class="button"
                             disabled=move || saving.get()
                             on:click=back>
-                            {move || t("common.previous")}
+                            {glyphs::stroke(glyphs::ARROW_LEFT, 14)}
+                            <span>{move || t("common.previous")}</span>
                         </button>
                     </Show>
                     {if current == Step::Connection {
@@ -627,7 +629,8 @@ pub fn Onboarding() -> impl IntoView {
                             <button type="button" class="button button--primary"
                                 disabled=move || saving.get()
                                 on:click=next>
-                                {move || t("common.next")}
+                                <span>{move || t("common.next")}</span>
+                                {glyphs::stroke(glyphs::ARROW_RIGHT, 14)}
                             </button>
                         }
                         .into_any()

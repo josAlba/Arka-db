@@ -99,6 +99,7 @@
   --accent-pressed: var(--brand-600);
   --accent-ink: #1a0d02;
   --related: var(--glow-amber);
+  --related-ink: var(--related);
   --related-soft: color-mix(in oklab, var(--glow-amber) 16%, transparent);
   --rest: var(--fog);
   --focus-ring: color-mix(in oklab, var(--brand-400) 80%, transparent);
@@ -126,6 +127,15 @@
   --graph-10: #c4dc7f;
   --graph-11: #d9b58f;
   --graph-12: #9aa3b5;
+
+  /* Magnitudes del mapa de inicio: rampa más contrastada (las bases se distinguen por tamaño
+     de un vistazo; las mayores llevan halo). */
+  --sky-mag-0: 30px;
+  --sky-mag-1: 21px;
+  --sky-mag-2: 14px;
+  --sky-mag-3: 9px;
+  --sky-mag-4: 5.5px;
+  --sky-mag-5: 3px;
 
   /* Magnitudes · diámetro del astro por volumen (F-03/F-04) */
   --mag-0: 14px;
@@ -213,8 +223,12 @@
   --accent-hover: #a83f00;
   --accent-pressed: #8f3500;
   --accent-ink: #ffffff;
-  --related: #b86a1f;
-  --related-soft: #f5c99a66;
+  /* Relacionada = ámbar dorado más claro y menos saturado que el naranja intenso de la
+     seleccionada (#c44a00): 3,2:1 sobre el papel para astros, líneas y chips; el texto usa
+     --related-ink (5:1). */
+  --related: #b07d1e;
+  --related-ink: #85620f;
+  --related-soft: color-mix(in oklab, #b07d1e 18%, transparent);
   --rest: #8b93a3;
   --focus-ring: color-mix(in oklab, #c44a00 60%, transparent);
   --selection: color-mix(in oklab, #ff7a18 22%, transparent);

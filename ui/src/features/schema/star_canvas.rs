@@ -18,7 +18,7 @@ use crate::features::schema::starfield::{
     LabelGrid, Lod, Rect, StarIndex,
 };
 use crate::features::starmap::chart::draw_reticle_grid;
-use crate::features::starmap::geometry::place_on_segment;
+use crate::features::starmap::geometry::{place_on_segment, Segment};
 pub use crate::features::starmap::palette::Palette;
 
 const TAU: f64 = std::f64::consts::TAU;
@@ -74,6 +74,8 @@ pub struct Scratch {
     /// Tramos del vecindario que piden etiqueta de cardinalidad: se colocan después de los
     /// nombres del foco, en la misma rejilla de rótulos, para no pisarse nunca.
     edge_slots: Vec<EdgeSlot>,
+    /// Tramos dibujados del vecindario (con su arista): obstáculos para chips y nombres.
+    edge_segments: Vec<Segment>,
     pub edge_hits: Vec<EdgeHit>,
 }
 
@@ -166,10 +168,15 @@ pub fn draw(
 
     scratch.edge_hits.clear();
     scratch.edge_slots.clear();
+    scratch.edge_segments.clear();
     draw_edges(ctx, frame, palette, level, view, scratch);
     // Una sola rejilla para todos los rótulos del fotograma: nombres del foco, cardinalidades
     // y el resto de nombres compiten por el mismo espacio y nunca se solapan ni se recortan.
+    // Las aristas del vecindario son obstáculos: ni chips ni nombres se sientan sobre ellas.
     let mut grid = LabelGrid::new(width, height);
+    for (start, end, edge) in &scratch.edge_segments {
+        grid.add_segment(*start, *end, *edge);
+    }
 
     if level == Lod::Cards {
         draw_cards(ctx, frame, palette, &visible);
@@ -244,7 +251,15 @@ fn reserve_reticle(grid: &mut LabelGrid, frame: &Frame, palette: &Palette) {
 /// dentro del lienzo; si no hay ninguno se omite (sigue en la columna y en el resumen).
 fn place_edge_labels(grid: &mut LabelGrid, scratch: &mut Scratch) {
     for slot in &scratch.edge_slots {
-        if let Some(rect) = place_on_segment(grid, slot.start, slot.end, slot.t, 17.0, 9.0) {
+        if let Some(rect) = place_on_segment(
+            grid,
+            slot.start,
+            slot.end,
+            slot.t,
+            17.0,
+            9.0,
+            Some(slot.edge),
+        ) {
             scratch.edge_hits.push(EdgeHit {
                 rect,
                 edge: slot.edge,
@@ -354,6 +369,7 @@ fn draw_edges(
         ctx.move_to(start.0, start.1);
         ctx.line_to(end.0, end.1);
         ctx.stroke();
+        scratch.edge_segments.push((start, end, *edge_index));
 
         // Rótulo de cardinalidad: en el centro del tramo, desplazado si hay varias claves
         // entre el mismo par; se omite si el tramo es tan corto que taparía los astros. Se
@@ -572,7 +588,7 @@ fn draw_names(
         ctx.set_global_alpha(alpha);
         ctx.set_fill_style_str(match state {
             Focus::Selected => &palette.fg1,
-            Focus::Related => &palette.related,
+            Focus::Related => &palette.related_ink,
             Focus::Unrelated => &palette.rest,
             Focus::Neutral if star.magnitude <= 1 => &palette.fg1,
             Focus::Neutral => &palette.fg2,
@@ -718,7 +734,7 @@ fn draw_cards(ctx: &CanvasRenderingContext2d, frame: &Frame, palette: &Palette, 
                 card.width() * 0.32,
             );
             if !badge.is_empty() {
-                ctx.set_fill_style_str(&palette.related);
+                ctx.set_fill_style_str(&palette.related_ink);
                 let _ = ctx.fill_text(badge, card.x1 - 10.0, y);
             }
         }

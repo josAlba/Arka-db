@@ -2,6 +2,7 @@
 
 //! Diálogo de conexión: wizard de cuatro pasos y editor de color e icono.
 
+use crate::features::map::glyphs;
 use arka_db_contract::connection::{EnvironmentDto, Secret, TlsModeDto};
 use arka_db_contract::driver::{DriverDescriptorDto, DriverStatusDto, EngineFamilyDto};
 use leptos::prelude::*;
@@ -245,7 +246,7 @@ fn driver_detail(driver: DriverDescriptorDto) -> impl IntoView {
                         view! {
                             <li class=if on { "wz-cap is-on" } else { "wz-cap is-off" }>
                                 <span class="wz-cap__dot" aria-hidden="true">
-                                    {if on { "✓" } else { "—" }}
+                                    {glyphs::stroke(if on { glyphs::CHECK } else { glyphs::DASH }, 12)}
                                 </span>
                                 <span>{move || t(label)}</span>
                                 <span class="wz-cap__state">{move || if on { t("common.yes") } else { t("common.no") }}</span>
@@ -991,7 +992,7 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
                     <button type="button" class="button" on:click=move |_| {
                         outcome.set(None);
                         step.set(Step::ALL[step.get_untracked().index() - 1]);
-                    }>{move || t("wizard.back")}</button>
+                    }>{glyphs::stroke(glyphs::ARROW_LEFT, 14)}<span>{move || t("wizard.back")}</span></button>
                 </Show>
                 {
                     let save = save.clone();
@@ -1009,7 +1010,8 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
                                 disabled=move || problem().is_some() || !loaded.get()
                                 on:click=move |_| step.set(Step::ALL[step.get_untracked().index() + 1])
                             >
-                                {move || t("data.page.next")}
+                                <span>{move || t("common.next")}</span>
+                                {glyphs::stroke(glyphs::ARROW_RIGHT, 14)}
                             </button>
                         }
                         .into_any()

@@ -440,9 +440,70 @@ pub fn sparkline_path(samples: &[f64], width: f64, height: f64) -> String {
         .join(" ")
 }
 
+/// Parte un texto en tramos numéricos y de texto para pintar solo las cifras en mono
+/// (`7 activas` → `7` en mono + ` activas` en la sans). Un tramo numérico empieza por un
+/// dígito y admite separadores de miles/decimales entre dígitos (`1.244`, `19,6`).
+pub fn numeric_runs(text: &str) -> Vec<(String, bool)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut runs: Vec<(String, bool)> = Vec::new();
+    let mut index = 0;
+    while index < chars.len() {
+        let numeric = chars[index].is_ascii_digit();
+        let mut run = String::new();
+        while index < chars.len() {
+            let c = chars[index];
+            let joins = numeric
+                && matches!(c, '.' | ',')
+                && chars.get(index + 1).is_some_and(char::is_ascii_digit)
+                && !run.is_empty();
+            if (c.is_ascii_digit() || joins) == numeric {
+                run.push(c);
+                index += 1;
+            } else {
+                break;
+            }
+        }
+        runs.push((run, numeric));
+    }
+    runs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lectura operativa: solo las cifras van en mono, el texto en la sans.
+    #[test]
+    fn f_15_1_only_numbers_are_monospaced() {
+        let runs = |text: &str| numeric_runs(text);
+        assert_eq!(
+            runs("7 activas"),
+            vec![("7".to_owned(), true), (" activas".to_owned(), false)]
+        );
+        assert_eq!(
+            runs("19,6 GB"),
+            vec![("19,6".to_owned(), true), (" GB".to_owned(), false)]
+        );
+        assert_eq!(
+            runs("39 / 200"),
+            vec![
+                ("39".to_owned(), true),
+                (" / ".to_owned(), false),
+                ("200".to_owned(), true)
+            ]
+        );
+        assert_eq!(runs("1.244"), vec![("1.244".to_owned(), true)]);
+        assert_eq!(runs("—"), vec![("—".to_owned(), false)]);
+        assert_eq!(
+            runs("v1."),
+            vec![
+                ("v".to_owned(), false),
+                ("1".to_owned(), true),
+                (".".to_owned(), false)
+            ]
+        );
+        assert!(runs("").is_empty());
+    }
     use arka_db_contract::health::{
         CacheStatsDto, ConnectionStatsDto, HealthStatusDto, QueryActivityDto,
     };

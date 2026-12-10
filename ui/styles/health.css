@@ -23,7 +23,7 @@
   left: 0;
   z-index: 6;
   display: flex;
-  height: min(var(--health-height, 420px), 70vh);
+  height: min(var(--health-height, 560px), 70vh);
   border-top: 1px solid var(--hairline);
   background: var(--bg-1);
   box-shadow: var(--shadow-2);
@@ -72,8 +72,8 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-1) var(--space-4);
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
+  color: var(--fg-2);
+  font-size: var(--text-12);
 }
 
 .health-subtitle__item + .health-subtitle__item::before {
@@ -103,33 +103,46 @@
   color: var(--danger);
 }
 
-.health-body {
-  gap: var(--space-4);
-  padding: var(--space-4) var(--space-5);
-}
-
-.health-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-  gap: var(--space-3);
-}
-
-.health-card {
+/* El cuerpo desplaza por dentro: con el dock bajo nunca se recorta una fila. */
+.health-dock .health-dialog {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  min-width: 0;
-  padding: var(--space-4);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-12);
-  background: var(--bg-0);
 }
 
-.health-card--wide {
+.health-body {
+  flex: 1;
+  min-height: 0;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-5) var(--space-4);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* Sombras de desplazamiento: si queda contenido abajo, se nota. */
+  background:
+    linear-gradient(var(--bg-1) 30%, transparent) top / 100% 24px no-repeat local,
+    linear-gradient(transparent, var(--bg-1) 70%) bottom / 100% 24px no-repeat local,
+    radial-gradient(farthest-side at 50% 0, color-mix(in oklab, var(--fg-1) 14%, transparent), transparent) top / 100% 10px no-repeat scroll,
+    radial-gradient(farthest-side at 50% 100%, color-mix(in oklab, var(--fg-1) 14%, transparent), transparent) bottom / 100% 10px no-repeat scroll;
+}
+
+/* Lectura operativa: una fila por fuente separada por reglas finas. Columna de rótulo,
+   cifra clave en línea y datos secundarios como pares etiqueta/cifra. */
+.health-read {
+  display: grid;
+  grid-template-columns: minmax(120px, max-content) minmax(140px, max-content) minmax(0, 1fr);
+  column-gap: var(--space-6);
+  border-top: 1px solid var(--hairline);
+}
+
+.health-row {
+  display: grid;
   grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: baseline;
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--hairline);
 }
 
-.health-card__title {
+.health-row__title {
   margin: 0;
   color: var(--fg-3);
   font-size: var(--text-11);
@@ -138,19 +151,73 @@
   text-transform: uppercase;
 }
 
-/* Cifra clave grande en mono tabular; la etiqueta, diminuta. */
-.health-card__value {
+.health-row__lead {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--space-3);
+  align-items: baseline;
+  margin: 0;
   color: var(--fg-1);
-  font-family: var(--font-mono);
-  font-size: var(--text-28);
-  font-variant-numeric: tabular-nums;
-  font-weight: 400;
-  letter-spacing: -0.02em;
-  line-height: 1.1;
+  font-size: var(--text-16);
+  font-weight: 600;
+  white-space: nowrap;
 }
 
-.health-card__value--gap {
+.health-row__lead--gap {
   color: var(--fg-3);
+}
+
+.health-row__sub {
+  color: var(--fg-3);
+  font-size: var(--text-12);
+  font-weight: 500;
+}
+
+.health-row__note {
+  margin: 0;
+  color: var(--fg-3);
+  font-size: var(--text-12);
+}
+
+/* Cifras en mono tabular, en línea con el texto en la sans. */
+.health-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.health-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-5);
+  min-width: 0;
+  margin: 0;
+}
+
+.health-fact {
+  display: inline-flex;
+  gap: var(--space-2);
+  align-items: baseline;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.health-fact dt {
+  color: var(--fg-3);
+  font-size: var(--text-12);
+}
+
+.health-fact__name {
+  max-width: 28ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.health-fact dd {
+  margin: 0;
+  color: var(--fg-1);
+  font-size: var(--text-13);
 }
 
 .health-card__meta {
@@ -158,98 +225,43 @@
   font-size: var(--text-12);
 }
 
-/* Las columnas nunca son más estrechas que su etiqueta: «INACTIVAS EN TX» no se parte. */
-.health-metrics {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(max-content, 1fr));
-  gap: var(--space-2) var(--space-3);
-}
-
-/* Valor secundario de la tarjeta (p. ej. «2 lentas» bajo «7 activas»). */
-.health-card__meta--slow {
-  margin-top: calc(var(--space-1) * -1);
-  color: var(--fg-2);
-  font-family: var(--font-mono);
-  font-size: var(--text-14);
-  font-variant-numeric: tabular-nums;
-}
-
-.health-metric {
+/* Bloqueos: una línea por bloqueo (pid y relación en mono, modo y espera en la sans). */
+.health-locks {
   display: flex;
   flex-direction: column;
+  gap: 2px;
   min-width: 0;
-}
-
-.health-metric__label {
-  color: var(--fg-3);
-  white-space: nowrap;
-  font-size: var(--text-11);
-  font-weight: 600;
-  letter-spacing: var(--tracking-label);
-  text-transform: uppercase;
-}
-
-.health-metric__value {
-  overflow: hidden;
-  color: var(--fg-1);
-  font-size: var(--text-20);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.health-gap {
-  color: var(--fg-3);
-  font-size: var(--text-13);
-  cursor: help;
-}
-
-.health-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.health-list li {
+.health-locks li {
   display: flex;
-  gap: var(--space-2);
-  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0 var(--space-3);
+  align-items: baseline;
   min-width: 0;
-  color: var(--fg-2);
-  font-size: var(--text-12);
-}
-
-.health-list__name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.health-list__value {
-  flex: none;
-  color: var(--fg-1);
-}
-
-/* Bloqueos: pid y relación arriba, modo y espera debajo; el texto envuelve, no se corta. */
-.health-list--locks li {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  padding: 4px 0;
-  border-bottom: 1px solid var(--line);
 }
 
 .health-lock__head {
   color: var(--fg-1);
+  font-size: var(--text-12);
   overflow-wrap: anywhere;
 }
 
 .health-lock__detail {
   color: var(--fg-3);
-  font-size: var(--text-11);
+  font-size: var(--text-12);
   overflow-wrap: anywhere;
+}
+
+.health-row--trends {
+  align-items: start;
+}
+
+.health-row--trends .health-sparks {
+  grid-column: 2 / -1;
 }
 
 .health-sparks {
@@ -440,8 +452,12 @@
 }
 
 @media (max-width: 760px) {
-  .health-grid {
+  .health-read {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .health-row--trends .health-sparks {
+    grid-column: auto;
   }
 
   .health-sparks {
@@ -586,7 +602,7 @@
 
 .advisor-chip--source {
   border-color: color-mix(in oklab, var(--related) 45%, var(--line));
-  color: var(--related);
+  color: var(--related-ink);
 }
 
 .advisor-chip--gap {
@@ -799,7 +815,7 @@
 
 .advisor-source {
   margin-left: auto;
-  color: var(--related);
+  color: var(--related-ink);
   font-size: var(--text-12);
   font-weight: 600;
 }

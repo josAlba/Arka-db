@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::features::map::glyphs;
 use arka_db_contract::history::{AuditPageDto, HistoryPageDto, SavedQueryDto};
 use leptos::html::{Button, Div, Input};
 use leptos::prelude::*;
@@ -763,7 +764,7 @@ pub fn HistoryDialog() -> impl IntoView {
                                             <td class="arka-mono">{format_count(entry.rows)}</td>
                                             <td>
                                                 <span class=format!("history-state {state_class}") title=error>
-                                                    <span aria-hidden="true">{state_symbol}</span>
+                                                    <span aria-hidden="true">{glyphs::symbol(state_symbol, 12)}</span>
                                                     {state_label}
                                                 </span>
                                             </td>
@@ -1207,13 +1208,13 @@ pub fn HistoryDialog() -> impl IntoView {
                                             </td>
                                             <td>
                                                 <span class=format!("history-risk {risk_class}")>
-                                                    <span aria-hidden="true">{risk_symbol}</span>
+                                                    <span aria-hidden="true">{glyphs::symbol(risk_symbol, 12)}</span>
                                                     {risk_label}
                                                 </span>
                                             </td>
                                             <td>
                                                 <span class=format!("history-state {outcome_class}")>
-                                                    <span aria-hidden="true">{outcome_symbol}</span>
+                                                    <span aria-hidden="true">{glyphs::symbol(outcome_symbol, 12)}</span>
                                                     {outcome_label}
                                                 </span>
                                             </td>
