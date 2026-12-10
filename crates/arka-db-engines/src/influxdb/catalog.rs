@@ -42,7 +42,7 @@ impl CatalogReader for InfluxDbCatalogReader {
             TlsMode::Disable | TlsMode::Prefer => "http",
             TlsMode::Require | TlsMode::VerifyFull => "https",
         };
-        let base = format!("{scheme}://{}:{}", target.host(), target.port());
+        let base = format!("{scheme}://{}:{}", target.url_host(), target.port());
         let http = if profile.tls() == TlsMode::Require {
             reqwest::Client::builder()
                 .danger_accept_invalid_certs(true)

@@ -112,6 +112,11 @@ pub enum ReadOnlyPolicy {
 - SSH con el OpenSSH del sistema ([ADR-0011](../adr/0011-tunel-ssh-con-openssh.md)); clave privada, contraseña o
   agente; passphrase en llavero.
 - Huella del host (TOFU): se muestra y se guarda; si cambia, se bloquea y se avisa.
+- El host del destino y el del servidor SSH se validan en el dominio (`connections.invalid-host` /
+  `connections.invalid-ssh`): nombre de máquina (letras, dígitos, `-`, `_`, `.`), IPv4 o literal IPv6. Se rechazan
+  `@`, `#`, `?`, `/`, `:` de puerto, espacios y caracteres de control, porque el host se interpola en URLs
+  (`redis://host:puerto`, InfluxDB) y en `ssh -L`; un `attacker@evil` cambiaría el destino real. Los literales IPv6
+  se escriben entre corchetes al construir URLs y reenvíos (#59).
 - TLS:
   - `disable` (solo local), `prefer`, `require`, `verify-ca`, `verify-full`.
   - Certificados de cliente y CA configurables; se guardan como archivos referenciados, no como secretos en SQLite.

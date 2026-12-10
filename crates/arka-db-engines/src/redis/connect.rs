@@ -6,8 +6,19 @@
 //! multiplexada se crea por operación: los comandos de esta app son cortos y así se evita
 //! reutilizar un handle que quedó en modo suscriptor.
 
-use arka_db_core::connections::{ConnectionProfile, ConnectionSecrets, TlsMode};
+use arka_db_core::connections::{ConnectionProfile, ConnectionSecrets, ServerTarget, TlsMode};
 use arka_db_core::shared::{AppResult, DomainError};
+
+/// URL sin credenciales. El host ya viene validado del dominio (sin `@`, `#`, `?`…) y un
+/// literal IPv6 va entre corchetes (#59).
+fn redis_url(target: &ServerTarget, tls: TlsMode) -> String {
+    let (host, port) = (target.url_host(), target.port());
+    match tls {
+        TlsMode::Disable | TlsMode::Prefer => format!("redis://{host}:{port}/"),
+        TlsMode::Require => format!("rediss://{host}:{port}/#insecure"),
+        TlsMode::VerifyFull => format!("rediss://{host}:{port}/"),
+    }
+}
 
 /// Abre una conexión multiplexada, autentica y selecciona la base del perfil.
 pub(crate) async fn connect(
@@ -20,14 +31,7 @@ pub(crate) async fn connect(
             "La conexión Redis no tiene destino de red",
         )
     })?;
-    let url = match profile.tls() {
-        TlsMode::Disable | TlsMode::Prefer => {
-            format!("redis://{}:{}/", target.host(), target.port())
-        }
-        TlsMode::Require => format!("rediss://{}:{}/#insecure", target.host(), target.port()),
-        TlsMode::VerifyFull => format!("rediss://{}:{}/", target.host(), target.port()),
-    };
-    let client = redis::Client::open(url).map_err(redis_error)?;
+    let client = redis::Client::open(redis_url(target, profile.tls())).map_err(redis_error)?;
     let mut connection = client
         .get_multiplexed_async_connection()
         .await
@@ -97,4 +101,28 @@ pub(crate) fn command_error(error: redis::RedisError) -> DomainError {
         "redis.command-failed"
     };
     DomainError::new(code, "Redis rechazó el comando").with_detail("cause", cause)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use arka_db_core::connections::ServerTarget;
+
+    /// #59 · La URL solo contiene host (validado en el dominio) y puerto; IPv6 entre corchetes.
+    #[test]
+    fn f_01_1_redis_url_brackets_ipv6_and_never_carries_credentials() {
+        let v4 = ServerTarget::new("cache.local", 6379, None, None).expect("destino");
+        let v6 = ServerTarget::new("::1", 6380, None, None).expect("destino");
+
+        assert_eq!(
+            redis_url(&v4, TlsMode::Disable),
+            "redis://cache.local:6379/"
+        );
+        assert_eq!(redis_url(&v6, TlsMode::VerifyFull), "rediss://[::1]:6380/");
+        assert_eq!(
+            redis_url(&v4, TlsMode::Require),
+            "rediss://cache.local:6379/#insecure"
+        );
+    }
 }

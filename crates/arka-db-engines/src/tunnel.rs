@@ -25,6 +25,16 @@ pub struct TunnelSettings {
     pub known_hosts: Option<PathBuf>,
 }
 
+/// Argumento de `ssh -L`. El host llega validado del dominio; un literal IPv6 va entre corchetes
+/// para no confundir sus `:` con los separadores del reenvío (#59).
+fn forward_spec(local_port: u16, host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("127.0.0.1:{local_port}:[{host}]:{port}")
+    } else {
+        format!("127.0.0.1:{local_port}:{host}:{port}")
+    }
+}
+
 /// Túnel abierto; al soltarlo se cierra `ssh`.
 pub struct Tunnel {
     pub local_port: u16,
@@ -56,7 +66,7 @@ impl Tunnel {
             .args(["-o", "ConnectTimeout=10"])
             .args(["-o", "ServerAliveInterval=15"])
             .arg("-L")
-            .arg(format!("127.0.0.1:{local_port}:{host}:{port}"))
+            .arg(forward_spec(local_port, host, port))
             .arg("-p")
             .arg(ssh.port().to_string())
             .arg("-l")
@@ -132,5 +142,23 @@ impl Tunnel {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         Err(failed("tiempo de espera agotado"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #59 · El reenvío `-L` lleva el host del destino; un literal IPv6 va entre corchetes.
+    #[test]
+    fn f_01_6_forward_spec_brackets_ipv6_hosts() {
+        assert_eq!(
+            forward_spec(40000, "db.local", 5432),
+            "127.0.0.1:40000:db.local:5432"
+        );
+        assert_eq!(
+            forward_spec(40000, "::1", 5432),
+            "127.0.0.1:40000:[::1]:5432"
+        );
     }
 }
