@@ -245,7 +245,7 @@ pub fn SqlEditor(
     };
 
     let sync_selection = move || {
-        let Some(textarea) = textarea_ref.get_untracked() else {
+        let Some(textarea) = textarea_ref.try_get_untracked().flatten() else {
             return;
         };
         let start = textarea
@@ -332,7 +332,7 @@ pub fn SqlEditor(
     };
 
     let insert_suggestion = move |suggestion: Suggestion| {
-        let Some(textarea) = textarea_ref.get_untracked() else {
+        let Some(textarea) = textarea_ref.try_get_untracked().flatten() else {
             close_popup();
             return;
         };
@@ -344,7 +344,7 @@ pub fn SqlEditor(
     };
 
     let insert_text = move |inserted: &str| {
-        let Some(textarea) = textarea_ref.get_untracked() else {
+        let Some(textarea) = textarea_ref.try_get_untracked().flatten() else {
             return;
         };
         let sql = state.text.get_untracked();
@@ -371,16 +371,16 @@ pub fn SqlEditor(
     };
 
     let on_scroll = move |_| {
-        let Some(textarea) = textarea_ref.get_untracked() else {
+        let Some(textarea) = textarea_ref.try_get_untracked().flatten() else {
             return;
         };
         let top = textarea.scroll_top();
         let left = textarea.scroll_left();
-        if let Some(highlight) = highlight_ref.get_untracked() {
+        if let Some(highlight) = highlight_ref.try_get_untracked().flatten() {
             highlight.set_scroll_top(top);
             highlight.set_scroll_left(left);
         }
-        if let Some(gutter) = gutter_ref.get_untracked() {
+        if let Some(gutter) = gutter_ref.try_get_untracked().flatten() {
             gutter.set_scroll_top(top);
         }
     };

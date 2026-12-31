@@ -332,7 +332,7 @@ impl QueryState {
         let state = self;
         spawn_local(async move {
             match ipc::preview_query(connection, database, sql).await {
-                Ok(preview) if state.preview_seq.get_untracked() == sequence => {
+                Ok(preview) if state.preview_seq.try_get_untracked() == Some(sequence) => {
                     if preview.requires_confirmation {
                         state.preview.set(Some(preview));
                         state.typed_confirmation.set(String::new());
@@ -343,7 +343,7 @@ impl QueryState {
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    if state.preview_seq.get_untracked() == sequence {
+                    if state.preview_seq.try_get_untracked() == Some(sequence) {
                         state.pending_sql.set(None);
                         state.error.set(Some(error.message().to_owned()));
                     }
@@ -366,7 +366,7 @@ impl QueryState {
 
         spawn_local(async move {
             match ipc::preview_query(connection, database, sql).await {
-                Ok(preview) if self.preview_seq.get_untracked() == sequence => {
+                Ok(preview) if self.preview_seq.try_get_untracked() == Some(sequence) => {
                     if preview.requires_confirmation {
                         self.preview.set(Some(preview));
                         self.confirm_pending.set(true);
@@ -374,7 +374,7 @@ impl QueryState {
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    if self.preview_seq.get_untracked() == sequence {
+                    if self.preview_seq.try_get_untracked() == Some(sequence) {
                         self.error.set(Some(error.message().to_owned()));
                     }
                 }
@@ -597,7 +597,7 @@ impl QueryState {
                 Ok(true) => {}
                 Ok(false) => {
                     // Ya había terminado; si el evento final aún no llegó, lo esperará.
-                    if !state.running.get_untracked() {
+                    if state.running.try_get_untracked() == Some(false) {
                         state.cancelling.set(false);
                     }
                 }
@@ -677,7 +677,7 @@ impl QueryState {
             )
             .await;
             // Una petición descartada no pisa el estado actual.
-            if self.ai_seq.get_untracked() != sequence {
+            if self.ai_seq.try_get_untracked() != Some(sequence) {
                 return;
             }
             self.ai_busy.set(false);
@@ -1154,7 +1154,7 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
     let scroll_top = RwSignal::new(0.0_f64);
     let viewport = RwSignal::new(400.0_f64);
     let measure_grid = move || {
-        let Some(grid) = grid_ref.get_untracked() else {
+        let Some(grid) = grid_ref.try_get_untracked().flatten() else {
             return;
         };
         // Se lee el DOM en el propio evento de scroll: un solo signal por frame, sin bucles.
@@ -1302,7 +1302,7 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
     Effect::new(move |_| {
         let _ = state.columns.with(Vec::len);
         request_animation_frame(move || {
-            if let Some(grid) = grid_ref.get_untracked() {
+            if let Some(grid) = grid_ref.try_get_untracked().flatten() {
                 grid.set_scroll_top(0);
             }
             scroll_top.set(0.0);
@@ -1495,7 +1495,8 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
         let next = move_cell(active_cell.get_untracked(), &key, rows, columns);
         active_cell.set(next);
         copied.set(None);
-        let (Some((row, column)), Some(grid)) = (next, grid_ref.get_untracked()) else {
+        let (Some((row, column)), Some(grid)) = (next, grid_ref.try_get_untracked().flatten())
+        else {
             return;
         };
         let top = row as f64 * ROW_HEIGHT;

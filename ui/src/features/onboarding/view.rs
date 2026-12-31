@@ -169,7 +169,7 @@ pub fn Onboarding() -> impl IntoView {
     // Foco inicial y en cada cambio de paso, dentro del diálogo modal.
     Effect::new(move |_| {
         step.track();
-        let dialog = dialog_ref.get_untracked();
+        let dialog = dialog_ref.try_get_untracked().flatten();
         request_animation_frame(move || {
             if let Some(dialog) = dialog {
                 let _ = dialog.focus();
@@ -267,7 +267,7 @@ pub fn Onboarding() -> impl IntoView {
             }
         }
         "Tab" => {
-            if let Some(root) = dialog_ref.get_untracked() {
+            if let Some(root) = dialog_ref.try_get_untracked().flatten() {
                 trap_tab(root.as_ref(), &event);
             }
         }

@@ -475,7 +475,7 @@ pub fn HistoryDialog() -> impl IntoView {
     // Foco inicial en el diálogo; `Esc` cierra el formulario de guardado o el diálogo.
     Effect::new(move |_| {
         request_animation_frame(move || {
-            if let Some(dialog) = dialog_ref.get_untracked() {
+            if let Some(dialog) = dialog_ref.try_get_untracked().flatten() {
                 let _ = dialog.focus();
             }
         });
@@ -499,7 +499,7 @@ pub fn HistoryDialog() -> impl IntoView {
     Effect::new(move |_| {
         if runtime.save_open.get() {
             request_animation_frame(move || {
-                if let Some(input) = save_name_ref.get_untracked() {
+                if let Some(input) = save_name_ref.try_get_untracked().flatten() {
                     let _ = input.focus();
                 }
             });

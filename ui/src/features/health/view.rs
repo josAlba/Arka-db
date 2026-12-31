@@ -269,7 +269,7 @@ pub fn HealthDialog() -> impl IntoView {
     // Foco inicial en el diálogo; `Esc` lo cierra desde cualquier punto.
     Effect::new(move |_| {
         request_animation_frame(move || {
-            if let Some(dialog) = dialog_ref.get_untracked() {
+            if let Some(dialog) = dialog_ref.try_get_untracked().flatten() {
                 let _ = dialog.focus();
             }
         });
@@ -384,9 +384,9 @@ pub fn HealthDialog() -> impl IntoView {
         tab.set(next);
         request_animation_frame(move || {
             let target = if next == HealthTab::Summary {
-                summary_tab_ref.get_untracked()
+                summary_tab_ref.try_get_untracked().flatten()
             } else {
-                queries_tab_ref.get_untracked()
+                queries_tab_ref.try_get_untracked().flatten()
             };
             if let Some(button) = target {
                 let _ = button.focus();

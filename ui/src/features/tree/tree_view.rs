@@ -23,6 +23,9 @@ use crate::features::virtual_rows;
 use crate::i18n::{t, tf};
 use crate::ipc;
 
+/// Relleno vertical de la columna (`.column-scroll.tree`, arriba y abajo).
+const SCROLL_PADDING: f64 = 8.0;
+
 /// Pausa al escribir antes de filtrar el árbol.
 const FILTER_DELAY: Duration = Duration::from_millis(120);
 
@@ -394,6 +397,7 @@ fn row_view(workspace: Workspace, roving: Roving, row: Row) -> impl IntoView {
             .with(|places| key.with_value(|key| places.get(key).copied()))
     };
 
+    let level = (row.depth + 1).to_string();
     let node = NodeRef::<leptos::html::Div>::new();
     // Si la fila activa se recrea (p. ej. cambia su tamaño o su favorito) y el foco se había
     // quedado en el árbol, vuelve a ella en lugar de caer en `body`.
@@ -401,6 +405,8 @@ fn row_view(workspace: Workspace, roving: Roving, row: Row) -> impl IntoView {
         let Some(element) = node.get() else {
             return;
         };
+        // Leptos no conoce `aria-level`: en `view!` salía como atributo literal `attr:aria-level`.
+        let _ = element.set_attribute("aria-level", &level);
         if tabbable.get_untracked() && roving.inside.get_value() && focus_is_lost() {
             let _ = element.focus();
         }
@@ -436,7 +442,6 @@ fn row_view(workspace: Workspace, roving: Roving, row: Row) -> impl IntoView {
             role="treeitem"
             node_ref=node
             tabindex=move || if tabbable.get() { "0" } else { "-1" }
-            attr:aria-level=row.depth + 1
             aria-label=aria_label
             aria-selected=move || is_selected().to_string()
             aria-expanded=move || expandable.then(|| expanded().to_string())
@@ -653,7 +658,7 @@ pub fn TreeView() -> impl IntoView {
         if let Some(element) = scroller.try_get_untracked().flatten() {
             let next = (
                 f64::from(element.scroll_top()),
-                f64::from(element.client_height()).max(24.0),
+                (f64::from(element.client_height()) - SCROLL_PADDING).max(24.0),
             );
             if viewport.get_untracked() != next {
                 viewport.set(next);
@@ -799,6 +804,8 @@ pub fn TreeView() -> impl IntoView {
 
     // La tabla seleccionada en el grafo se lleva a la vista en la columna.
     Effect::new(move |_| {
+        // También al quitar el filtro: la selección vuelve a tener su sitio en la lista entera.
+        filter.track();
         let Some(selected) = workspace.selected.get() else {
             return;
         };

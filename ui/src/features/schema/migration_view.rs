@@ -312,7 +312,7 @@ pub fn DiffDialog(on_close: Callback<()>, on_plan: Callback<MigrationPlanDto>) -
 
     Effect::new(move |_| {
         request_animation_frame(move || {
-            if let Some(dialog) = dialog_ref.get_untracked() {
+            if let Some(dialog) = dialog_ref.try_get_untracked().flatten() {
                 let _ = dialog.focus();
             }
         });
@@ -351,7 +351,12 @@ pub fn DiffDialog(on_close: Callback<()>, on_plan: Callback<MigrationPlanDto>) -
             plan_busy.set(true);
             plan_error.set(None);
             spawn_local(async move {
-                match ipc::plan_migration(result).await {
+                let planned = ipc::plan_migration(result).await;
+                // Con el diálogo ya cerrado, el plan no debe aparecer solo.
+                if plan_busy.try_get_untracked().is_none() {
+                    return;
+                }
+                match planned {
                     Ok(plan) => on_plan.run(plan),
                     Err(failure) => plan_error.set(Some(failure.message().to_owned())),
                 }
@@ -642,7 +647,7 @@ pub fn PlanDialog(plan: MigrationPlanDto, on_close: Callback<()>) -> impl IntoVi
 
     Effect::new(move |_| {
         request_animation_frame(move || {
-            if let Some(dialog) = dialog_ref.get_untracked() {
+            if let Some(dialog) = dialog_ref.try_get_untracked().flatten() {
                 let _ = dialog.focus();
             }
         });
