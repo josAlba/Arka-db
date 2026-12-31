@@ -7,7 +7,6 @@
 //! ejecutarla) y nunca del contenido: una columna `text` con `"t"` sigue siendo texto (#57). La cancelación real se pide
 //! con el `CancelToken` del cliente, reutilizando la misma verificación TLS del catálogo.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,25 +16,30 @@ use arka_db_core::query::{
 };
 use arka_db_core::shared::{AppResult, Ctx, DomainError};
 use futures_util::TryStreamExt;
+use postgres_native_tls::MakeTlsConnector;
 use tokio_postgres::{Client, SimpleQueryMessage};
 
 use super::catalog::{connect, pg_error, tls_connector};
 use super::data::cell_from_pg_type;
+use crate::connect_guard::{bounded_connect, CONNECT_TIMEOUT};
 use crate::session_cache::{connect_detail, session_key, SessionCache};
-use arka_db_core::query::StatementKind;
+use arka_db_core::query::{StatementKind, TransactionControl};
 
 const BATCH_SIZE: usize = 256;
-const CANCEL_POLL: Duration = Duration::from_millis(50);
+const LIMIT_SAVEPOINT: &str = "arka_db_limite";
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Sesión PostgreSQL cacheada.
+/// Sesión PostgreSQL de una base abierta (ADR-0019).
 ///
 /// `Client` admite varias consultas concurrentes, pero `CancelToken` cancela la consulta en
-/// curso de la conexión: compartir el cliente sin un gate podría cancelar la consulta equivocada.
-/// El gate serializa el uso de la sesión; los clientes de perfiles distintos siguen en paralelo.
+/// curso de la conexión: compartir el cliente sin un turno podría cancelar la equivocada. El
+/// turno serializa la sesión; las de otras bases siguen en paralelo.
 struct PostgresSession {
     client: Client,
-    gate: tokio::sync::Mutex<()>,
+    /// Se construye una vez: lee los certificados del sistema y costaba ~14 ms por consulta.
+    connector: MakeTlsConnector,
+    /// Turno de la sesión y si hay una transacción abierta con `BEGIN`.
+    in_transaction: tokio::sync::Mutex<bool>,
 }
 
 pub struct PostgresQueryExecutor {
@@ -49,6 +53,36 @@ impl PostgresQueryExecutor {
         Self {
             sessions: SessionCache::new(),
         }
+    }
+}
+
+impl PostgresQueryExecutor {
+    /// Cierra las sesiones de una conexión; `true` si alguna tenía una transacción abierta.
+    pub(crate) fn close_sessions(&self, connection: &str) -> bool {
+        self.sessions
+            .take_connection(connection)
+            .iter()
+            .any(|session| session.in_transaction.try_lock().is_ok_and(|open| *open))
+    }
+
+    /// Sesión reutilizable. Si el servidor la cerró se descarta, y si tenía una transacción
+    /// abierta se avisa en vez de seguir en otra como si nada.
+    async fn live_session(
+        &self,
+        key: Option<&str>,
+        ctx: &Ctx,
+    ) -> AppResult<Option<Arc<PostgresSession>>> {
+        let Some((key, session)) = key.and_then(|key| Some((key, self.sessions.get(key)?))) else {
+            return Ok(None);
+        };
+        if !session.client.is_closed() {
+            return Ok(Some(session));
+        }
+        self.sessions.remove(key);
+        if *crate::lock_session(&session.in_transaction, ctx).await? {
+            return Err(crate::transaction_lost());
+        }
+        Ok(None)
     }
 }
 
@@ -77,42 +111,49 @@ impl QueryExecutor for PostgresQueryExecutor {
         crate::ensure_writable(profile, statement)?;
         let mut timeline = crate::PhaseTimeline::new(ctx);
 
-        let key = session_key(profile);
+        let key = session_key(profile, options.session());
         timeline.start(QueryPhase::Connect)?;
         let connect_started = Instant::now();
-        let (session, reused) = match key.as_deref().and_then(|key| self.sessions.get(key)) {
+        let (session, reused) = match self.live_session(key.as_deref(), ctx).await? {
             Some(session) => (session, true),
-            None => match connect(profile, secrets).await {
-                Ok(client) => {
-                    let session = Arc::new(PostgresSession {
-                        client,
-                        gate: tokio::sync::Mutex::new(()),
-                    });
-                    if let Some(key) = &key {
-                        self.sessions.insert(key.clone(), Arc::clone(&session));
+            None => {
+                let opening = async {
+                    let connector = tls_connector(profile)?;
+                    Ok((connect(profile, secrets).await?, connector))
+                };
+                match bounded_connect("pg", opening, ctx, CONNECT_TIMEOUT).await {
+                    Ok((client, connector)) => {
+                        let session = Arc::new(PostgresSession {
+                            client,
+                            connector,
+                            in_transaction: tokio::sync::Mutex::new(false),
+                        });
+                        if let Some(key) = &key {
+                            self.sessions.insert(key.clone(), Arc::clone(&session));
+                        }
+                        (session, false)
                     }
-                    (session, false)
+                    Err(error) => {
+                        let _ = timeline.failed(
+                            QueryPhase::Connect,
+                            connect_started,
+                            Some(error.message().to_owned()),
+                        );
+                        let _ = timeline.skip_remaining(
+                            &[
+                                QueryPhase::Prepare,
+                                QueryPhase::Send,
+                                QueryPhase::Execute,
+                                QueryPhase::FirstRow,
+                                QueryPhase::Stream,
+                                QueryPhase::Finish,
+                            ],
+                            "la conexión falló",
+                        );
+                        return Err(error);
+                    }
                 }
-                Err(error) => {
-                    let _ = timeline.failed(
-                        QueryPhase::Connect,
-                        connect_started,
-                        Some(error.message().to_owned()),
-                    );
-                    let _ = timeline.skip_remaining(
-                        &[
-                            QueryPhase::Prepare,
-                            QueryPhase::Send,
-                            QueryPhase::Execute,
-                            QueryPhase::FirstRow,
-                            QueryPhase::Stream,
-                            QueryPhase::Finish,
-                        ],
-                        "la conexión falló",
-                    );
-                    return Err(error);
-                }
-            },
+            }
         };
         timeline.done(
             QueryPhase::Connect,
@@ -122,50 +163,66 @@ impl QueryExecutor for PostgresQueryExecutor {
 
         // Serializa el uso del cliente: el `CancelToken` pertenece a la conexión, no a una
         // consulta concreta. El guard se libera al terminar `execute`.
-        let _gate = session.gate.lock().await;
+        let mut in_transaction = crate::lock_session(&session.in_transaction, ctx).await?;
 
         let cancel_token = session.client.cancel_token();
-        let connector = match tls_connector(profile) {
-            Ok(connector) => connector,
-            Err(error) => {
-                let _ = timeline.skip_remaining(
-                    &[
-                        QueryPhase::Prepare,
-                        QueryPhase::Send,
-                        QueryPhase::Execute,
-                        QueryPhase::FirstRow,
-                        QueryPhase::Stream,
-                        QueryPhase::Finish,
-                    ],
-                    "no se pudo configurar TLS",
-                );
-                return Err(error);
-            }
-        };
-        let stop = Arc::new(AtomicBool::new(false));
-        let cancel_now = Arc::new(AtomicBool::new(false));
+        let connector = session.connector.clone();
+        if profile.read_only().is_locked() && !*in_transaction {
+            // Reafirma la garantía del motor: una función pudo cambiar el modo de la sesión.
+            session
+                .client
+                .batch_execute("SET default_transaction_read_only = on")
+                .await
+                .map_err(pg_query_error)?;
+        }
+        // Cortar una lectura en el límite de filas aborta la transacción en curso; el SAVEPOINT
+        // permite volver justo antes. Una escritura nunca se corta.
+        let savepoint = *in_transaction
+            && statement.kind() == StatementKind::Select
+            && !statement.is_write()
+            && session
+                .client
+                .batch_execute(&format!("SAVEPOINT {LIMIT_SAVEPOINT}"))
+                .await
+                .is_ok();
+
         let deadline = Arc::new(crate::StatementDeadline::start(&options));
-        let cancel_task = spawn_cancel_watcher(
-            cancel_token,
-            connector,
-            ctx.clone(),
-            Arc::clone(&stop),
-            Arc::clone(&cancel_now),
-            Arc::clone(&deadline),
-        );
+        let watcher = {
+            let token = cancel_token.clone();
+            let connector = connector.clone();
+            crate::CancelWatcher::spawn(ctx.clone(), Arc::clone(&deadline), async move {
+                let _ = tokio::time::timeout(CANCEL_TIMEOUT, token.cancel_query(connector)).await;
+            })
+        };
 
-        let outcome = run_query(
-            &session.client,
-            statement,
-            options,
-            ctx,
-            &cancel_now,
-            &mut timeline,
-        )
-        .await;
+        let outcome = run_query(&session.client, statement, options, ctx, &mut timeline).await;
 
-        stop.store(true, Ordering::SeqCst);
-        let _ = cancel_task.await;
+        watcher.finish().await;
+        if outcome.as_ref().is_ok_and(QueryOutcome::truncated) && !statement.is_write() {
+            let _ =
+                tokio::time::timeout(CANCEL_TIMEOUT, cancel_token.cancel_query(connector)).await;
+            if savepoint {
+                session
+                    .client
+                    .batch_execute(&format!("ROLLBACK TO SAVEPOINT {LIMIT_SAVEPOINT}"))
+                    .await
+                    .map_err(pg_query_error)?;
+            }
+        }
+        if savepoint {
+            // Tras un error de la sentencia la transacción queda abortada y esto falla: es lo
+            // que PostgreSQL haría sin el SAVEPOINT.
+            let _ = session
+                .client
+                .batch_execute(&format!("RELEASE SAVEPOINT {LIMIT_SAVEPOINT}"))
+                .await;
+        }
+        match statement.transaction_control() {
+            Some(TransactionControl::Opens) if outcome.is_ok() => *in_transaction = true,
+            // Un COMMIT fallido también termina la transacción en PostgreSQL.
+            Some(TransactionControl::Closes) => *in_transaction = false,
+            _ => {}
+        }
         // Si el vigilante llegó a disparar, la sentencia superó el tiempo máximo aunque el driver
         // devuelva algo (MySQL responde `SLEEP` interrumpido con una fila): es un timeout.
         let outcome = if deadline.fired() {
@@ -200,34 +257,11 @@ fn is_connection_failure(error: &DomainError) -> bool {
     matches!(error.code(), "pg.connection_failed" | "pg.auth_failed")
 }
 
-fn spawn_cancel_watcher(
-    token: tokio_postgres::CancelToken,
-    connector: postgres_native_tls::MakeTlsConnector,
-    ctx: Ctx,
-    stop: Arc<AtomicBool>,
-    cancel_now: Arc<AtomicBool>,
-    deadline: Arc<crate::StatementDeadline>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        loop {
-            if cancel_now.load(Ordering::SeqCst) || ctx.is_cancelled() || deadline.expired() {
-                let _ = tokio::time::timeout(CANCEL_TIMEOUT, token.cancel_query(connector)).await;
-                break;
-            }
-            if stop.load(Ordering::SeqCst) {
-                break;
-            }
-            tokio::time::sleep(CANCEL_POLL).await;
-        }
-    })
-}
-
 async fn run_query(
     client: &Client,
     statement: &SqlStatement,
     options: QueryOptions,
     ctx: &Ctx,
-    cancel_now: &AtomicBool,
     timeline: &mut crate::PhaseTimeline<'_>,
 ) -> AppResult<QueryOutcome> {
     let types = describe_column_types(client, statement, timeline).await?;
@@ -262,6 +296,7 @@ async fn run_query(
     let mut batches: u32 = 0;
     let mut buffer: Vec<Vec<CellValue>> = Vec::with_capacity(BATCH_SIZE);
     let mut cancelled = false;
+    let mut truncated = false;
     let mut failure: Option<DomainError> = None;
     let max_rows = u64::from(options.max_rows);
 
@@ -326,6 +361,14 @@ async fn run_query(
                     current_started = Instant::now();
                     timeline.start(QueryPhase::Stream)?;
                 }
+                if rows_count >= max_rows {
+                    truncated = true;
+                    if statement.is_write() {
+                        // Cortar aquí desharía la escritura: se descartan las filas sobrantes.
+                        continue;
+                    }
+                    break;
+                }
                 let values = (0..row.len())
                     .map(|index| row.get(index).map(str::to_owned))
                     .collect();
@@ -335,11 +378,6 @@ async fn run_query(
                 if buffer.len() >= BATCH_SIZE {
                     crate::emit_row_batch(ctx, batches, &mut buffer)?;
                     batches = batches.saturating_add(1);
-                }
-                if rows_count >= max_rows {
-                    // Deja de consumir y pide al servidor que cancele lo restante.
-                    cancel_now.store(true, Ordering::SeqCst);
-                    break;
                 }
             }
             SimpleQueryMessage::CommandComplete(rows) => {
@@ -414,7 +452,8 @@ async fn run_query(
             0,
             cancelled,
             statement.kind(),
-        )),
+        )
+        .with_truncated(truncated)),
     }
 }
 
@@ -445,6 +484,30 @@ async fn describe_column_types(
                 Some(format!("{} columnas tipadas", types.len())),
             )?;
             Ok(types)
+        }
+        // Un error de sintaxis ya es definitivo. Incluye «cannot insert multiple commands»: el
+        // protocolo simple sí ejecutaría varias sentencias que el clasificador no vio.
+        Err(error)
+            if error
+                .code()
+                .is_some_and(|code| *code == tokio_postgres::error::SqlState::SYNTAX_ERROR) =>
+        {
+            let error = pg_query_error(error);
+            let _ = timeline.failed(
+                QueryPhase::Prepare,
+                started,
+                Some(error.message().to_owned()),
+            );
+            let _ = timeline.skip_remaining(
+                &[
+                    QueryPhase::Send,
+                    QueryPhase::Execute,
+                    QueryPhase::FirstRow,
+                    QueryPhase::Stream,
+                ],
+                "la preparación falló",
+            );
+            Err(error)
         }
         Err(error) => {
             // El error real (si lo hay) lo dará la ejecución; aquí solo se pierden los tipos.

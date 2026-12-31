@@ -367,7 +367,44 @@ pub(crate) fn pg_error(error: tokio_postgres::Error) -> DomainError {
     } else {
         "No se pudo consultar PostgreSQL"
     };
-    DomainError::new(code, message).with_detail("cause", error.to_string())
+    let mut mapped = DomainError::new(code, message).with_detail("cause", pg_cause(&error));
+    if let Some(db) = error.as_db_error() {
+        mapped = mapped.with_detail("sqlstate", db.code().code());
+        if let Some(detail) = db.detail() {
+            mapped = mapped.with_detail("detail", detail);
+        }
+        if let Some(hint) = db.hint() {
+            mapped = mapped.with_detail("hint", hint);
+        }
+        if let Some(tokio_postgres::error::ErrorPosition::Original(position)) = db.position() {
+            mapped = mapped.with_detail("position", position.to_string());
+        }
+    }
+    mapped
+}
+
+/// Texto del servidor. `Display` de `tokio_postgres` se queda en «db error», que no dice nada
+/// (F-07.3); en fallos de red se añade la causa original.
+fn pg_cause(error: &tokio_postgres::Error) -> String {
+    if let Some(db) = error.as_db_error() {
+        return format!(
+            "{}: {} (SQLSTATE {})",
+            db.severity(),
+            db.message(),
+            db.code().code()
+        );
+    }
+    let mut text = error.to_string();
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        let cause_text = cause.to_string();
+        if !text.contains(&cause_text) {
+            text.push_str(": ");
+            text.push_str(&cause_text);
+        }
+        source = cause.source();
+    }
+    text
 }
 
 #[cfg(test)]

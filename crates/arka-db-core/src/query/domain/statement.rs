@@ -40,6 +40,13 @@ impl StatementKind {
     }
 }
 
+/// Efecto de una sentencia sobre la transacción de la sesión (ADR-0019).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TransactionControl {
+    Opens,
+    Closes,
+}
+
 /// Sentencia SQL ya validada y clasificada.
 ///
 /// `range` son offsets de **bytes UTF-8** sobre el texto original del script. La UI debe usar el
@@ -50,6 +57,8 @@ pub struct SqlStatement {
     kind: StatementKind,
     write: bool,
     destructive: bool,
+    transaction: Option<TransactionControl>,
+    switches_database: bool,
     range: Range<usize>,
 }
 
@@ -84,12 +93,16 @@ impl SqlStatement {
         let kind = classify(&keyword);
         let write = kind.is_write() || has_write_keyword(&tokens);
         let destructive = is_destructive(&tokens);
+        let transaction = transaction_control(&tokens);
+        let switches_database = keyword == "USE";
 
         Ok(Self {
             text,
             kind,
             write,
             destructive,
+            transaction,
+            switches_database,
             range,
         })
     }
@@ -115,6 +128,16 @@ impl SqlStatement {
     /// dentro de un `EXPLAIN`, `ANALYZE` es una opción del plan y no la sentencia `ANALYZE`.
     pub fn is_write(&self) -> bool {
         self.write
+    }
+
+    /// `BEGIN`/`START TRANSACTION` abren; `COMMIT`/`ROLLBACK`/`END`/`ABORT` cierran.
+    pub fn transaction_control(&self) -> Option<TransactionControl> {
+        self.transaction
+    }
+
+    /// `USE otra_base` (MySQL/MariaDB).
+    pub fn switches_database(&self) -> bool {
+        self.switches_database
     }
 
     /// Detección conservadora: ante duda, se pide confirmación.
@@ -268,6 +291,21 @@ fn changes_server_or_mode(tokens: &[Token]) -> bool {
                     | "TX_READ_ONLY"
             )
         })
+}
+
+fn transaction_control(tokens: &[Token]) -> Option<TransactionControl> {
+    let second = tokens.get(1).map(|token| token.word.as_str());
+    match tokens.first()?.word.as_str() {
+        // `BEGIN NOT ATOMIC` es un bloque de MariaDB, no una transacción.
+        "BEGIN" if second != Some("NOT") => Some(TransactionControl::Opens),
+        "START" if second == Some("TRANSACTION") => Some(TransactionControl::Opens),
+        "COMMIT" | "ROLLBACK" | "END" | "ABORT"
+            if !has_word(tokens, "TO") && !has_pair(tokens, "AND", "CHAIN") =>
+        {
+            Some(TransactionControl::Closes)
+        }
+        _ => None,
+    }
 }
 
 fn is_destructive(tokens: &[Token]) -> bool {
@@ -633,6 +671,27 @@ mod tests {
                 "debería ser escritura: {sql}"
             );
         }
+    }
+
+    #[test]
+    fn f_06_4_transaction_control_is_recognised() {
+        let cases = [
+            ("BEGIN", Some(TransactionControl::Opens)),
+            ("-- x\nstart transaction", Some(TransactionControl::Opens)),
+            ("BEGIN NOT ATOMIC SELECT 1; END", None),
+            ("COMMIT", Some(TransactionControl::Closes)),
+            ("ROLLBACK", Some(TransactionControl::Closes)),
+            ("ROLLBACK TO SAVEPOINT a", None),
+            ("COMMIT AND CHAIN", None),
+            ("SELECT 1", None),
+        ];
+        for (sql, expected) in cases {
+            let statement = SqlStatement::new(sql).expect("sentencia");
+            assert_eq!(statement.transaction_control(), expected, "{sql}");
+        }
+        assert!(SqlStatement::new("USE ventas")
+            .expect("sql")
+            .switches_database());
     }
 
     #[test]

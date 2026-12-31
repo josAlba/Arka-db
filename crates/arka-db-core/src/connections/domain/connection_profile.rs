@@ -291,6 +291,15 @@ impl ConnectionProfile {
             || self.ssh != updated.ssh
     }
 
+    /// Mismo perfil visto desde el extremo local de su túnel ya abierto: se llega sin SSH.
+    ///
+    /// No es [`Self::redirected`]: cambiar de base en el mismo servidor sigue necesitando el túnel.
+    pub fn through_open_tunnel(self, local: super::ServerTarget) -> Self {
+        let mut profile = self.redirected(local);
+        profile.ssh = None;
+        profile
+    }
+
     /// Mismo perfil apuntando a otro destino de red (el extremo local de un túnel).
     pub fn redirected(mut self, target: super::ServerTarget) -> Self {
         self.location = match self.location {
@@ -615,5 +624,22 @@ mod tests {
         assert!(base.requires_unlock_reset(&sqlite_named("Tienda renombrada", Environment::Dev)));
         assert!(postgres_profile("db.local", Environment::Dev)
             .requires_unlock_reset(&postgres_profile("db2.local", Environment::Dev)));
+    }
+
+    /// ADR-0019 · Solo el extremo local del túnel prescinde de SSH; otra base del servidor, no.
+    #[test]
+    fn f_01_6_only_the_open_tunnel_endpoint_drops_ssh() {
+        let tunnel = SshTunnel::new("bastion", 22, "ana", SshAuth::Agent).expect("túnel");
+        let profile = postgres_profile("db.local", Environment::Dev).with_ssh(Some(tunnel));
+        let local = ServerTarget::new("127.0.0.1", 40000, None, None).expect("destino");
+
+        assert!(profile.clone().redirected(local.clone()).ssh().is_some());
+        assert!(profile
+            .clone()
+            .with_database("otra")
+            .expect("base")
+            .ssh()
+            .is_some());
+        assert!(profile.through_open_tunnel(local).ssh().is_none());
     }
 }

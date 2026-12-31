@@ -12,5 +12,5 @@ pub use result::{
     RowBatch, SessionScope,
 };
 pub use script::SqlScript;
-pub use statement::{SqlStatement, StatementKind};
+pub use statement::{SqlStatement, StatementKind, TransactionControl};
 pub use syntax::SqlSyntax;

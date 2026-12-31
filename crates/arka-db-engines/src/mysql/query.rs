@@ -2,32 +2,49 @@
 
 //! Ejecución y streaming para MySQL/MariaDB (F-07.1, F-07.2).
 //!
+//! Cada base abierta tiene **una** conexión dedicada (ADR-0019): devolverla al pool entre
+//! sentencias la reiniciaría, y con ella `BEGIN`, `USE`, las variables y la solo lectura.
+//!
 //! Consume `query_iter` por lotes y comprueba la cancelación entre llamadas a `next`. La
-//! cancelación real se intenta con `KILL QUERY <id>` en una conexión auxiliar del mismo pool; si
-//! el servidor no la admite, la consulta se abandona al cerrar el pool.
+//! cancelación real se pide con `KILL QUERY <id>` en una conexión auxiliar del mismo pool.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use arka_db_core::connections::{ConnectionProfile, ConnectionSecrets};
+use arka_db_core::query::TransactionControl;
 use arka_db_core::query::{
     CellValue, ColumnMeta, QueryExecutor, QueryOptions, QueryOutcome, QueryPhase, SqlStatement,
 };
 use arka_db_core::shared::{AppResult, Ctx, DomainError};
-use mysql_async::{prelude::Queryable, Pool, Value};
+use mysql_async::consts::ColumnType;
+use mysql_async::{prelude::Queryable, Conn, Pool, Value};
 
 use super::catalog::{connect_cancellable, mysql_error};
-use crate::connect_guard::{bounded_connect, CONNECT_TIMEOUT};
 use crate::session_cache::{connect_detail, session_key, SessionCache};
 
 const BATCH_SIZE: usize = 256;
-const CANCEL_POLL: Duration = Duration::from_millis(50);
+/// Tras este tiempo sin usar la sesión se comprueba que el servidor no la haya cerrado.
+const IDLE_CHECK: Duration = Duration::from_secs(30);
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Conexión dedicada de una base abierta y lo que hay que recordar de ella.
+struct MySqlLink {
+    connection: Conn,
+    in_transaction: bool,
+    /// Una sentencia `USE` cambió la base por defecto.
+    switched_database: bool,
+    last_used: Instant,
+}
+
+struct MySqlSession {
+    /// Solo abre las conexiones auxiliares de `KILL QUERY`.
+    pool: Pool,
+    link: tokio::sync::Mutex<MySqlLink>,
+}
+
 pub struct MySqlQueryExecutor {
-    // El pool cacheado se reutiliza entre consultas; solo se desconecta si no hay clave (SSH).
-    sessions: SessionCache<Pool>,
+    sessions: SessionCache<Arc<MySqlSession>>,
 }
 
 impl MySqlQueryExecutor {
@@ -35,6 +52,49 @@ impl MySqlQueryExecutor {
         Self {
             sessions: SessionCache::new(),
         }
+    }
+}
+
+impl MySqlQueryExecutor {
+    /// Cierra las sesiones de una conexión; `true` si alguna tenía una transacción abierta.
+    pub(crate) fn close_sessions(&self, connection: &str) -> bool {
+        self.sessions
+            .take_connection(connection)
+            .iter()
+            .any(|session| {
+                session
+                    .link
+                    .try_lock()
+                    .is_ok_and(|link| link.in_transaction)
+            })
+    }
+
+    /// Sesión reutilizable. Tras un rato inactiva se comprueba; si el servidor la cerró con una
+    /// transacción abierta se avisa en vez de seguir en otra como si nada.
+    async fn live_session(
+        &self,
+        key: Option<&str>,
+        ctx: &Ctx,
+    ) -> AppResult<Option<Arc<MySqlSession>>> {
+        let Some((key, session)) = key.and_then(|key| Some((key, self.sessions.get(key)?))) else {
+            return Ok(None);
+        };
+        let mut link = crate::lock_session(&session.link, ctx).await?;
+        let alive = link.last_used.elapsed() < IDLE_CHECK
+            || matches!(
+                tokio::time::timeout(CANCEL_TIMEOUT, link.connection.ping()).await,
+                Ok(Ok(()))
+            );
+        let in_transaction = link.in_transaction;
+        drop(link);
+        if alive {
+            return Ok(Some(session));
+        }
+        self.sessions.remove(key);
+        if in_transaction {
+            return Err(crate::transaction_lost());
+        }
+        Ok(None)
     }
 }
 
@@ -91,77 +151,54 @@ impl QueryExecutor for MySqlQueryExecutor {
                 return Err(error);
             }
         };
-        let key = session_key(profile);
-        let (pool, mut connection, reused) =
-            match key.as_deref().and_then(|key| self.sessions.get(key)) {
-                Some(pool) => match bounded_connect(
-                    "mysql",
-                    async { pool.get_conn().await.map_err(mysql_error) },
-                    ctx,
-                    CONNECT_TIMEOUT,
-                )
-                .await
-                {
-                    Ok(connection) => (pool, connection, true),
-                    Err(error) => {
-                        if let Some(key) = &key {
-                            self.sessions.remove(key);
-                        }
-                        let _ = timeline.failed(
-                            QueryPhase::Connect,
-                            connect_started,
-                            Some(error.message().to_owned()),
-                        );
-                        let _ = timeline.skip_remaining(
-                            &[
-                                QueryPhase::Prepare,
-                                QueryPhase::Send,
-                                QueryPhase::Execute,
-                                QueryPhase::FirstRow,
-                                QueryPhase::Stream,
-                                QueryPhase::Finish,
-                            ],
-                            "la conexión falló",
-                        );
-                        return Err(error);
+        let key = session_key(profile, options.session());
+        let (session, reused) = match self.live_session(key.as_deref(), ctx).await? {
+            Some(session) => (session, true),
+            None => match connect_cancellable(
+                target,
+                profile.tls(),
+                secrets,
+                profile.read_only().is_locked(),
+                ctx,
+            )
+            .await
+            {
+                Ok((pool, connection)) => {
+                    let session = Arc::new(MySqlSession {
+                        pool,
+                        link: tokio::sync::Mutex::new(MySqlLink {
+                            connection,
+                            in_transaction: false,
+                            switched_database: false,
+                            last_used: Instant::now(),
+                        }),
+                    });
+                    if let Some(key) = &key {
+                        self.sessions.insert(key.clone(), Arc::clone(&session));
                     }
-                },
-                None => match connect_cancellable(
-                    target,
-                    profile.tls(),
-                    secrets,
-                    profile.read_only().is_locked(),
-                    ctx,
-                )
-                .await
-                {
-                    Ok((pool, connection)) => {
-                        if let Some(key) = &key {
-                            self.sessions.insert(key.clone(), pool.clone());
-                        }
-                        (pool, connection, false)
-                    }
-                    Err(error) => {
-                        let _ = timeline.failed(
-                            QueryPhase::Connect,
-                            connect_started,
-                            Some(error.message().to_owned()),
-                        );
-                        let _ = timeline.skip_remaining(
-                            &[
-                                QueryPhase::Prepare,
-                                QueryPhase::Send,
-                                QueryPhase::Execute,
-                                QueryPhase::FirstRow,
-                                QueryPhase::Stream,
-                                QueryPhase::Finish,
-                            ],
-                            "la conexión falló",
-                        );
-                        return Err(error);
-                    }
-                },
-            };
+                    (session, false)
+                }
+                Err(error) => {
+                    let _ = timeline.failed(
+                        QueryPhase::Connect,
+                        connect_started,
+                        Some(error.message().to_owned()),
+                    );
+                    let _ = timeline.skip_remaining(
+                        &[
+                            QueryPhase::Prepare,
+                            QueryPhase::Send,
+                            QueryPhase::Execute,
+                            QueryPhase::FirstRow,
+                            QueryPhase::Stream,
+                            QueryPhase::Finish,
+                        ],
+                        "la conexión falló",
+                    );
+                    return Err(error);
+                }
+            },
+        };
         timeline.done(
             QueryPhase::Connect,
             connect_started,
@@ -169,21 +206,42 @@ impl QueryExecutor for MySqlQueryExecutor {
         )?;
         timeline.skipped(QueryPhase::Prepare, "sin preparación (text protocol)")?;
 
-        let connection_id = connection.id();
-        let stop = Arc::new(AtomicBool::new(false));
+        let mut link = crate::lock_session(&session.link, ctx).await?;
+        if let Err(error) = prepare_session(&mut link, profile, options).await {
+            if let (Some(key), true) = (&key, is_connection_failure(&error)) {
+                self.sessions.remove(key);
+            }
+            return Err(error);
+        }
+        let connection_id = link.connection.id();
         let deadline = Arc::new(crate::StatementDeadline::start(&options));
-        let cancel_task = spawn_cancel_watcher(
-            pool.clone(),
-            connection_id,
-            ctx.clone(),
-            Arc::clone(&stop),
-            Arc::clone(&deadline),
-        );
+        let watcher = {
+            let pool = session.pool.clone();
+            crate::CancelWatcher::spawn(ctx.clone(), Arc::clone(&deadline), async move {
+                kill_query(&pool, connection_id).await;
+            })
+        };
 
-        let outcome = run_query(&mut connection, statement, options, ctx, &mut timeline).await;
+        let outcome = run_query(
+            &mut link.connection,
+            &session.pool,
+            statement,
+            options,
+            ctx,
+            &mut timeline,
+        )
+        .await;
 
-        stop.store(true, Ordering::SeqCst);
-        let _ = cancel_task.await;
+        watcher.finish().await;
+        link.last_used = Instant::now();
+        match statement.transaction_control() {
+            Some(TransactionControl::Opens) if outcome.is_ok() => link.in_transaction = true,
+            Some(TransactionControl::Closes) if outcome.is_ok() => link.in_transaction = false,
+            _ => {}
+        }
+        if statement.switches_database() && outcome.is_ok() {
+            link.switched_database = true;
+        }
         // Si el vigilante llegó a disparar, la sentencia superó el tiempo máximo aunque el driver
         // devuelva algo (MySQL responde `SLEEP` interrumpido con una fila): es un timeout.
         let outcome = if deadline.fired() {
@@ -200,11 +258,7 @@ impl QueryExecutor for MySqlQueryExecutor {
 
         timeline.start(QueryPhase::Finish)?;
         let finish_started = Instant::now();
-        drop(connection);
-        if key.is_none() {
-            // Sin caché (túnel SSH) el pool es efímero: se cierra al terminar.
-            let _ = pool.disconnect().await;
-        }
+        drop(link);
         match outcome {
             Ok(outcome) => {
                 timeline.done(QueryPhase::Finish, finish_started, None)?;
@@ -218,52 +272,65 @@ impl QueryExecutor for MySqlQueryExecutor {
     }
 }
 
-/// `mysql_query_error` pliega los fallos de driver/conexión en `mysql.query-failed`; cualquiera
-/// de esos códigos invalida el pool para que la siguiente consulta reconecte.
+/// Solo un fallo de red o de protocolo invalida la sesión. Un error de SQL no: descartarla
+/// desharía la transacción que el usuario tiene abierta.
 fn is_connection_failure(error: &DomainError) -> bool {
     matches!(
         error.code(),
-        "mysql.connection-failed" | "mysql.auth-failed" | "mysql.query-failed"
+        "mysql.connection-failed" | "mysql.auth-failed"
     )
 }
 
-fn spawn_cancel_watcher(
-    pool: Pool,
-    connection_id: u32,
-    ctx: Ctx,
-    stop: Arc<AtomicBool>,
-    deadline: Arc<crate::StatementDeadline>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        loop {
-            if stop.load(Ordering::SeqCst) {
-                break;
-            }
-            if ctx.is_cancelled() || deadline.expired() {
-                if let Ok(Ok(mut killer)) =
-                    tokio::time::timeout(CANCEL_TIMEOUT, pool.get_conn()).await
-                {
-                    // `KILL QUERY` no admite marcadores; el id es un entero del propio driver.
-                    let _ = tokio::time::timeout(
-                        CANCEL_TIMEOUT,
-                        killer.query_drop(format!("KILL QUERY {connection_id}")),
-                    )
-                    .await;
-                }
-                break;
-            }
-            tokio::time::sleep(CANCEL_POLL).await;
+/// Deja la sesión como la espera el script: solo lectura si el perfil está bloqueado y la base
+/// del espacio de trabajo si una ejecución anterior la cambió con `USE`.
+async fn prepare_session(
+    link: &mut MySqlLink,
+    profile: &ConnectionProfile,
+    options: QueryOptions,
+) -> AppResult<()> {
+    if profile.read_only().is_locked() {
+        link.connection
+            .query_drop("SET SESSION TRANSACTION READ ONLY")
+            .await
+            .map_err(mysql_query_error)?;
+    }
+    if options.starts_script() && link.switched_database {
+        let database = profile
+            .location()
+            .server_target()
+            .and_then(|target| target.database());
+        if let Some(database) = database {
+            link.connection
+                .query_drop(format!("USE `{}`", database.replace('`', "``")))
+                .await
+                .map_err(mysql_query_error)?;
         }
-    })
+        link.switched_database = false;
+    }
+    Ok(())
+}
+
+/// `KILL QUERY` no admite marcadores; el id es un entero del propio driver. En MySQL corta la
+/// sentencia sin abortar la transacción.
+async fn kill_query(pool: &Pool, connection_id: u32) {
+    if let Ok(Ok(mut killer)) = tokio::time::timeout(CANCEL_TIMEOUT, pool.get_conn()).await {
+        let _ = tokio::time::timeout(
+            CANCEL_TIMEOUT,
+            killer.query_drop(format!("KILL QUERY {connection_id}")),
+        )
+        .await;
+    }
 }
 
 async fn run_query(
-    connection: &mut mysql_async::Conn,
+    connection: &mut Conn,
+    pool: &Pool,
     statement: &SqlStatement,
     options: QueryOptions,
     ctx: &Ctx,
     timeline: &mut crate::PhaseTimeline<'_>,
 ) -> AppResult<QueryOutcome> {
+    let connection_id = connection.id();
     timeline.start(QueryPhase::Send)?;
     let send_started = Instant::now();
     let mut result = match connection.query_iter(statement.text()).await {
@@ -311,6 +378,7 @@ async fn run_query(
     let mut batches: u32 = 0;
     let mut buffer: Vec<Vec<CellValue>> = Vec::with_capacity(BATCH_SIZE);
     let mut cancelled = false;
+    let mut truncated = false;
     let mut failure: Option<DomainError> = None;
     let mut no_rows = false;
 
@@ -362,13 +430,27 @@ async fn run_query(
         }
     }
 
-    while !cancelled && failure.is_none() && !no_rows && rows_count < max_rows {
+    while !cancelled && failure.is_none() && !no_rows {
         if ctx.is_cancelled() {
             cancelled = true;
             break;
         }
 
         match result.next().await {
+            Ok(Some(_)) if rows_count >= max_rows => {
+                truncated = true;
+                // Sin cortarla, el servidor seguiría enviando el resultado entero. Una escritura
+                // con RETURNING se deja terminar: solo se descartan las filas sobrantes.
+                if !statement.is_write() {
+                    kill_query(pool, connection_id).await;
+                }
+                while let Ok(Some(_)) = result.next().await {
+                    if ctx.is_cancelled() {
+                        break;
+                    }
+                }
+                break;
+            }
             Ok(Some(row)) => {
                 push_cells(&mut buffer, &row);
                 rows_count = rows_count.saturating_add(1);
@@ -450,19 +532,51 @@ async fn run_query(
             0,
             cancelled,
             statement.kind(),
-        )),
+        )
+        .with_truncated(truncated)),
     }
 }
 
 fn push_cells(buffer: &mut Vec<Vec<CellValue>>, row: &mysql_async::Row) {
     let mut values = Vec::with_capacity(row.len());
     for index in 0..row.len() {
-        values.push(cell(row.as_ref(index)));
+        let kind = row.columns_ref()[index].column_type();
+        values.push(cell(row.as_ref(index), kind));
     }
     buffer.push(values);
 }
 
-fn cell(value: Option<&Value>) -> CellValue {
+/// Tipa un valor del protocolo de texto por el tipo de su columna, nunca por su contenido.
+fn text_cell(text: String, kind: ColumnType) -> CellValue {
+    match kind {
+        ColumnType::MYSQL_TYPE_TINY
+        | ColumnType::MYSQL_TYPE_SHORT
+        | ColumnType::MYSQL_TYPE_INT24
+        | ColumnType::MYSQL_TYPE_LONG
+        | ColumnType::MYSQL_TYPE_LONGLONG
+        | ColumnType::MYSQL_TYPE_YEAR => match text.parse() {
+            Ok(number) => CellValue::Int(number),
+            // `BIGINT UNSIGNED` por encima de i64.
+            Err(_) => CellValue::Decimal(text),
+        },
+        ColumnType::MYSQL_TYPE_DECIMAL | ColumnType::MYSQL_TYPE_NEWDECIMAL => {
+            CellValue::Decimal(text)
+        }
+        ColumnType::MYSQL_TYPE_FLOAT | ColumnType::MYSQL_TYPE_DOUBLE => match text.parse() {
+            Ok(number) => CellValue::Float(number),
+            Err(_) => CellValue::Text(text),
+        },
+        ColumnType::MYSQL_TYPE_JSON => CellValue::Json(text),
+        ColumnType::MYSQL_TYPE_DATE | ColumnType::MYSQL_TYPE_NEWDATE => CellValue::Date(text),
+        ColumnType::MYSQL_TYPE_TIME => CellValue::Time(text),
+        ColumnType::MYSQL_TYPE_DATETIME | ColumnType::MYSQL_TYPE_TIMESTAMP => {
+            CellValue::Timestamp(text)
+        }
+        _ => CellValue::Text(text),
+    }
+}
+
+fn cell(value: Option<&Value>, kind: ColumnType) -> CellValue {
     match value {
         None | Some(Value::NULL) => CellValue::Null,
         Some(Value::Int(number)) => CellValue::Int(*number),
@@ -472,8 +586,15 @@ fn cell(value: Option<&Value>) -> CellValue {
         },
         Some(Value::Float(number)) => CellValue::Float(f64::from(*number)),
         Some(Value::Double(number)) => CellValue::Float(*number),
+        Some(Value::Bytes(bytes)) if kind == ColumnType::MYSQL_TYPE_BIT && bytes.len() <= 8 => {
+            let number = bytes
+                .iter()
+                .fold(0u64, |total, byte| (total << 8) | u64::from(*byte));
+            i64::try_from(number)
+                .map_or_else(|_| CellValue::Decimal(number.to_string()), CellValue::Int)
+        }
         Some(Value::Bytes(bytes)) => match String::from_utf8(bytes.clone()) {
-            Ok(text) => CellValue::Text(text),
+            Ok(text) => text_cell(text, kind),
             Err(_) => CellValue::Bytes(to_hex(bytes)),
         },
         Some(Value::Date(year, month, day, hour, minute, second, micros)) => {
@@ -524,8 +645,9 @@ fn mysql_query_error(error: mysql_async::Error) -> DomainError {
         }
     }
 
+    let from_server = matches!(error, mysql_async::Error::Server(_));
     let mapped = mysql_error(error);
-    if mapped.code() != "mysql.connection-failed" {
+    if !from_server || mapped.code() != "mysql.connection-failed" {
         return mapped;
     }
     let mut result = DomainError::new("mysql.query-failed", mapped.message());
