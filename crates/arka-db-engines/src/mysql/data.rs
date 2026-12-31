@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use arka_db_core::connections::{ConnectionProfile, ConnectionSecrets, ServerTarget};
 use arka_db_core::data::{
-    CellEdit, DataApplyRequest, DataApplyResult, DataPage, DataReader, DataWriter, PageRequest,
-    RowPatch,
+    split_offset, CellEdit, DataApplyRequest, DataApplyResult, DataPage, DataReader, DataWriter,
+    PageRequest, RowPatch,
 };
 use arka_db_core::query::{CellValue, ColumnMeta};
 use arka_db_core::shared::{AppResult, Ctx, DomainError};
@@ -22,11 +22,16 @@ use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Pool, Row, TxOpts, Value};
 
 use super::catalog::{connect_cancellable, connect_for_data_writes, mysql_error};
-use crate::data_sql::{ensure_row_matched, guard_write, preview, qualified_name, DataDialect};
+use crate::data_sql::{
+    ensure_row_matched, fetch_limit, guard_write, order_clause, preview, qualified_name,
+    take_next_offset, DataDialect,
+};
 
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 const COUNT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Margen local por si el servidor no llega a responder.
+const COUNT_GRACE: Duration = Duration::from_secs(2);
 
 /// Adaptador de datos MySQL/MariaDB.
 pub struct MySqlData;
@@ -180,10 +185,7 @@ async fn page_connected(
     let select = select_sql(schema, request, &shape)?;
 
     let rows: Vec<Row> = connection
-        .exec(
-            &select,
-            (i64::from(request.limit()), i64::from(request.offset())),
-        )
+        .exec(&select, (fetch_limit(request), i64::from(request.offset())))
         .await
         .map_err(|error| mysql_data_error(error, ctx))?;
 
@@ -196,11 +198,15 @@ async fn page_connected(
         data.push(values);
     }
 
-    let total = count_rows(connection, schema, request.table(), ctx).await;
+    let next_offset = take_next_offset(&mut data, request);
+    let total = match (request.offset(), next_offset) {
+        (0, None) => u64::try_from(data.len()).ok(),
+        (0, Some(_)) => count_rows(connection, schema, request.table(), ctx).await,
+        _ => None,
+    };
     if ctx.is_cancelled() {
         return Err(cancelled());
     }
-    let next_offset = next_offset(request.offset(), request.limit(), data.len(), total);
 
     let columns = shape
         .columns
@@ -256,7 +262,7 @@ async fn apply_connected(
             let _ = transaction.rollback().await;
             return Err(cancelled());
         }
-        let (sql, params) = patch_sql(schema, request.table(), patch)?;
+        let (sql, params) = patch_sql(schema, request.table(), patch, &shape)?;
         if let Err(error) = transaction.exec_drop(&sql, params).await {
             let _ = transaction.rollback().await;
             return Err(mysql_data_error(error, ctx));
@@ -282,7 +288,7 @@ async fn apply_connected(
 async fn read_shape(connection: &mut Conn, schema: &str, table: &str) -> AppResult<TableShape> {
     let rows: Vec<ColumnRow> = connection
         .exec(
-            "SELECT COLUMN_NAME, DATA_TYPE, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY \
+            "SELECT COLUMN_NAME, DATA_TYPE, COLUMN_TYPE, IS_NULLABLE \
              FROM INFORMATION_SCHEMA.COLUMNS \
              WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? \
              ORDER BY ORDINAL_POSITION",
@@ -301,11 +307,16 @@ async fn read_shape(connection: &mut Conn, schema: &str, table: &str) -> AppResu
     }
 
     let mut columns = Vec::with_capacity(rows.len());
-    let mut primary_key = Vec::new();
-    for (name, data_type, column_type, nullable, key) in rows {
-        if key == "PRI" {
-            primary_key.push(name.clone());
-        }
+    let primary_key: Vec<String> = connection
+        .exec(
+            "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE \
+             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND CONSTRAINT_NAME = 'PRIMARY' \
+             ORDER BY ORDINAL_POSITION",
+            (schema.to_owned(), table.to_owned()),
+        )
+        .await
+        .map_err(|error| mysql_data_error(error, &Ctx::new()))?;
+    for (name, data_type, column_type, nullable) in rows {
         columns.push(ColumnShape {
             name,
             data_type,
@@ -320,7 +331,7 @@ async fn read_shape(connection: &mut Conn, schema: &str, table: &str) -> AppResu
     })
 }
 
-type ColumnRow = (String, String, String, String, String);
+type ColumnRow = (String, String, String, String);
 
 #[derive(Debug)]
 struct ColumnShape {
@@ -340,6 +351,32 @@ impl TableShape {
     fn has_column(&self, name: &str) -> bool {
         self.columns.iter().any(|column| column.name == name)
     }
+
+    fn column(&self, name: &str) -> AppResult<&ColumnShape> {
+        self.columns
+            .iter()
+            .find(|column| column.name == name)
+            .ok_or_else(|| unknown_column(name))
+    }
+}
+
+impl ColumnShape {
+    fn is_type(&self, names: &[&str]) -> bool {
+        names
+            .iter()
+            .any(|name| self.data_type.eq_ignore_ascii_case(name))
+    }
+
+    fn is_binary(&self) -> bool {
+        self.is_type(&[
+            "binary",
+            "varbinary",
+            "tinyblob",
+            "blob",
+            "mediumblob",
+            "longblob",
+        ])
+    }
 }
 
 fn select_sql(schema: &str, request: &PageRequest, shape: &TableShape) -> AppResult<String> {
@@ -352,32 +389,41 @@ fn select_sql(schema: &str, request: &PageRequest, shape: &TableShape) -> AppRes
         .collect::<AppResult<Vec<_>>>()?
         .join(", ");
 
-    let order = match request.order_by() {
-        Some(column) => {
-            if !shape.has_column(column) {
-                return Err(unknown_column(column));
-            }
-            format!(
-                " ORDER BY {} {}",
-                dialect.quote(column)?,
-                if request.descending() { "DESC" } else { "ASC" }
-            )
+    if let Some(column) = request.order_by() {
+        if !shape.has_column(column) {
+            return Err(unknown_column(column));
         }
-        None => String::new(),
-    };
+    }
+    let order = order_clause(request, &shape.primary_key, |column| dialect.quote(column))?;
 
     Ok(format!(
         "SELECT {columns} FROM {target}{order} LIMIT ? OFFSET ?"
     ))
 }
 
+/// Total de la tabla dentro del presupuesto. El límite lo aplica el servidor: soltar la espera
+/// local dejaría el recuento corriendo allí. MariaDB no entiende el hint de MySQL.
 async fn count_rows(connection: &mut Conn, schema: &str, table: &str, ctx: &Ctx) -> Option<u64> {
     if ctx.is_cancelled() {
         return None;
     }
     let target = qualified_name(DataDialect::MySql, schema, table).ok()?;
-    let count = format!("SELECT COUNT(*) FROM {target}");
-    match tokio::time::timeout(COUNT_TIMEOUT, connection.query_first::<u64, _>(count)).await {
+    let counted = async {
+        let version: Option<String> = connection.query_first("SELECT VERSION()").await?;
+        let count = if version.is_some_and(|version| version.contains("MariaDB")) {
+            format!(
+                "SET STATEMENT max_statement_time = {} FOR SELECT COUNT(*) FROM {target}",
+                COUNT_TIMEOUT.as_secs()
+            )
+        } else {
+            format!(
+                "SELECT /*+ MAX_EXECUTION_TIME({}) */ COUNT(*) FROM {target}",
+                COUNT_TIMEOUT.as_millis()
+            )
+        };
+        connection.query_first::<u64, _>(count).await
+    };
+    match tokio::time::timeout(COUNT_TIMEOUT + COUNT_GRACE, counted).await {
         Ok(Ok(value)) => value,
         _ => None,
     }
@@ -406,7 +452,12 @@ fn validate_patch(patch: &RowPatch, shape: &TableShape, table: &str) -> AppResul
     Ok(())
 }
 
-fn patch_sql(schema: &str, table: &str, patch: &RowPatch) -> AppResult<(String, Vec<Value>)> {
+fn patch_sql(
+    schema: &str,
+    table: &str,
+    patch: &RowPatch,
+    shape: &TableShape,
+) -> AppResult<(String, Vec<Value>)> {
     let dialect = DataDialect::MySql;
     let target = qualified_name(dialect, schema, table)?;
     let mut values = Vec::with_capacity(patch.primary_key().len() + patch.changes().len());
@@ -414,10 +465,13 @@ fn patch_sql(schema: &str, table: &str, patch: &RowPatch) -> AppResult<(String, 
     if patch.is_delete() {
         let mut conditions = Vec::with_capacity(patch.primary_key().len());
         for edit in patch.primary_key() {
-            conditions.push(format!("{} = ?", dialect.quote(edit.column())?));
-            values.push(mysql_value(edit.value())?);
+            conditions.push(format!(
+                "{} = {}",
+                dialect.quote(edit.column())?,
+                bind(shape, edit, &mut values)?
+            ));
         }
-        push_expected(patch, &mut conditions, &mut values)?;
+        push_expected(patch, shape, &mut conditions, &mut values)?;
         return Ok((
             format!("DELETE FROM {target} WHERE {}", conditions.join(" AND ")),
             values,
@@ -426,15 +480,21 @@ fn patch_sql(schema: &str, table: &str, patch: &RowPatch) -> AppResult<(String, 
 
     let mut assignments = Vec::with_capacity(patch.changes().len());
     for edit in patch.changes() {
-        assignments.push(format!("{} = ?", dialect.quote(edit.column())?));
-        values.push(mysql_value(edit.value())?);
+        assignments.push(format!(
+            "{} = {}",
+            dialect.quote(edit.column())?,
+            bind(shape, edit, &mut values)?
+        ));
     }
     let mut conditions = Vec::with_capacity(patch.primary_key().len());
     for edit in patch.primary_key() {
-        conditions.push(format!("{} = ?", dialect.quote(edit.column())?));
-        values.push(mysql_value(edit.value())?);
+        conditions.push(format!(
+            "{} = {}",
+            dialect.quote(edit.column())?,
+            bind(shape, edit, &mut values)?
+        ));
     }
-    push_expected(patch, &mut conditions, &mut values)?;
+    push_expected(patch, shape, &mut conditions, &mut values)?;
 
     Ok((
         format!(
@@ -450,6 +510,7 @@ fn patch_sql(schema: &str, table: &str, patch: &RowPatch) -> AppResult<(String, 
 /// NULL-safe; un JSON se compara por su texto normalizado, que es el que se leyó.
 fn push_expected(
     patch: &RowPatch,
+    shape: &TableShape,
     conditions: &mut Vec<String>,
     values: &mut Vec<Value>,
 ) -> AppResult<()> {
@@ -461,10 +522,81 @@ fn push_expected(
         } else {
             column
         };
-        conditions.push(dialect.null_safe_equals(&column, "?"));
-        values.push(mysql_value(edit.value())?);
+        let value = bind(shape, edit, values)?;
+        conditions.push(dialect.null_safe_equals(&column, &value));
     }
     Ok(())
+}
+
+/// Añade el valor de una celda a los parámetros y devuelve la expresión que lo recibe.
+fn bind(shape: &TableShape, edit: &CellEdit, values: &mut Vec<Value>) -> AppResult<String> {
+    let column = shape.column(edit.column())?;
+    if column.is_type(&["bit"]) {
+        values.push(bit_value(edit)?);
+        return Ok("?".to_owned());
+    }
+    if let CellValue::Timestamp(text) | CellValue::Time(text) = edit.value() {
+        if let Some((clock, Some(offset))) = split_offset(text) {
+            if !column.is_type(&["timestamp", "datetime"]) {
+                return Err(invalid_value(
+                    edit.column(),
+                    "Esta columna no guarda zona horaria: quita el desfase",
+                ));
+            }
+            // MariaDB no admite el desfase en el literal; así se convierte igual en ambos.
+            values.push(mysql_value(&CellValue::Timestamp(clock.to_owned()))?);
+            values.push(Value::Bytes(offset.into_bytes()));
+            return Ok("CONVERT_TZ(?, ?, @@session.time_zone)".to_owned());
+        }
+    }
+    values.push(mysql_value(edit.value())?);
+    Ok("?".to_owned())
+}
+
+/// `BIT` es un número: enviado como texto, MySQL guardaría el código de sus caracteres.
+fn bit_value(edit: &CellEdit) -> AppResult<Value> {
+    let number = match edit.value() {
+        CellValue::Null => return Ok(Value::NULL),
+        CellValue::Bool(value) => Some(u64::from(*value)),
+        CellValue::Int(value) => u64::try_from(*value).ok(),
+        CellValue::Decimal(text) | CellValue::Text(text) => {
+            let text = text.trim();
+            match text
+                .strip_prefix("b'")
+                .and_then(|bits| bits.strip_suffix('\''))
+            {
+                Some(bits) => u64::from_str_radix(bits, 2).ok(),
+                None => text.parse().ok(),
+            }
+        }
+        CellValue::Bytes(hex) => {
+            let bytes = decode_hex(hex)?;
+            (bytes.len() <= 8).then(|| bits_to_number(&bytes))
+        }
+        _ => None,
+    };
+    number.map(Value::UInt).ok_or_else(|| {
+        invalid_value(
+            edit.column(),
+            "Una columna BIT se escribe como un número entero sin signo",
+        )
+    })
+}
+
+fn bits_to_number(bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .fold(0, |number, byte| (number << 8) | u64::from(*byte))
+}
+
+fn unsigned_cell(number: u64) -> CellValue {
+    i64::try_from(number)
+        .map(CellValue::Int)
+        .unwrap_or_else(|_| CellValue::Decimal(number.to_string()))
+}
+
+fn invalid_value(column: &str, message: &'static str) -> DomainError {
+    DomainError::new("data.invalid-value", message).with_detail("column", column)
 }
 
 fn mysql_value(value: &CellValue) -> AppResult<Value> {
@@ -533,7 +665,10 @@ fn parse_time(text: &str) -> Option<(bool, u32, u8, u8, u8, u32)> {
         Some(hours) => (true, hours),
         None => (false, hours),
     };
-    Some((negative, 0, hours.parse().ok()?, minutes, seconds, micros))
+    // `TIME` llega a 838 horas: el protocolo las separa en días y horas.
+    let hours: u32 = hours.parse().ok()?;
+    let clock_hours = u8::try_from(hours % 24).ok()?;
+    Some((negative, hours / 24, clock_hours, minutes, seconds, micros))
 }
 
 fn cell_from_mysql(value: Option<&Value>, column: &ColumnShape) -> CellValue {
@@ -542,24 +677,26 @@ fn cell_from_mysql(value: Option<&Value>, column: &ColumnShape) -> CellValue {
     match value {
         None | Some(Value::NULL) => CellValue::Null,
         Some(Value::Int(number)) => {
-            if column_type.starts_with("tinyint(1)") || upper == "BOOLEAN" {
-                CellValue::Bool(*number != 0)
-            } else {
-                CellValue::Int(*number)
+            // `tinyint(1)` también guarda 5 o -3: solo 0 y 1 son un booleano.
+            match (column_type.starts_with("tinyint(1)"), *number) {
+                (true, 0 | 1) => CellValue::Bool(*number == 1),
+                _ => CellValue::Int(*number),
             }
         }
-        Some(Value::UInt(number)) => match i64::try_from(*number) {
-            Ok(number) => CellValue::Int(number),
-            Err(_) => CellValue::Decimal(number.to_string()),
-        },
+        Some(Value::UInt(number)) => unsigned_cell(*number),
         Some(Value::Float(number)) => CellValue::Float(f64::from(*number)),
         Some(Value::Double(number)) => CellValue::Float(*number),
+        Some(Value::Bytes(bytes)) if column.is_type(&["bit"]) => {
+            unsigned_cell(bits_to_number(bytes))
+        }
+        // Un binario es hexadecimal aunque sus bytes formen texto: el editor espera lo mismo.
+        Some(Value::Bytes(bytes)) if column.is_binary() => CellValue::Bytes(to_hex(bytes)),
         Some(Value::Bytes(bytes)) => match String::from_utf8(bytes.clone()) {
             Ok(text) => classify_text(text, &upper, &column_type),
             Err(_) => CellValue::Bytes(to_hex(bytes)),
         },
         Some(Value::Date(year, month, day, hour, minute, second, micros)) => {
-            if *hour == 0 && *minute == 0 && *second == 0 && *micros == 0 {
+            if column.is_type(&["date"]) {
                 CellValue::Date(format!("{year:04}-{month:02}-{day:02}"))
             } else {
                 CellValue::Timestamp(format!(
@@ -632,17 +769,6 @@ fn to_hex(bytes: &[u8]) -> String {
     output
 }
 
-fn next_offset(offset: u32, limit: u32, rows: usize, total: Option<u64>) -> Option<u32> {
-    if rows < limit as usize {
-        return None;
-    }
-    let next = offset.saturating_add(limit);
-    match total {
-        Some(total) if u64::from(next) >= total => None,
-        _ => Some(next),
-    }
-}
-
 fn unknown_column(column: &str) -> DomainError {
     DomainError::new("data.invalid-column", "La columna no existe en la tabla")
         .with_detail("column", column)
@@ -674,18 +800,14 @@ fn mysql_data_error(error: mysql_async::Error, ctx: &Ctx) -> DomainError {
         }
     }
 
-    let mapped = mysql_error(error);
-    if matches!(
-        mapped.code(),
-        "mysql.auth-failed" | "mysql.connection-failed"
-    ) {
-        return mapped;
+    if matches!(error, mysql_async::Error::Server(_)) {
+        return DomainError::new(
+            "data.execution-failed",
+            "No se pudo ejecutar la operación de datos MySQL",
+        )
+        .with_detail("cause", error.to_string());
     }
-    DomainError::new(
-        "data.execution-failed",
-        "No se pudo ejecutar la operación de datos MySQL",
-    )
-    .with_detail("cause", mapped.message().to_owned())
+    mysql_error(error)
 }
 
 #[cfg(test)]
@@ -708,7 +830,21 @@ mod tests {
         ])
         .expect("originales");
 
-        let (sql, values) = patch_sql("shop", "customers", &patch).expect("sql");
+        let column = |name: &str, data_type: &str| ColumnShape {
+            name: name.to_owned(),
+            data_type: data_type.to_owned(),
+            column_type: data_type.to_owned(),
+            nullable: true,
+        };
+        let shape = TableShape {
+            columns: vec![
+                column("id", "int"),
+                column("name", "varchar"),
+                column("meta", "json"),
+            ],
+            primary_key: vec!["id".to_owned()],
+        };
+        let (sql, values) = patch_sql("shop", "customers", &patch, &shape).expect("sql");
 
         assert_eq!(
             sql,

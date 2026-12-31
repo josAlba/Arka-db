@@ -201,7 +201,7 @@ async fn assert_round_trip(profile: &ConnectionProfile, schema: &str, table: &st
             .iter()
             .position(|column| column.name() == key)
             .expect("PK");
-        for index in 0..page.columns().len() {
+        for index in (0..page.columns().len()).filter(|index| *index != key_index) {
             let patch = RowPatch::new(vec![edit(key_index)], vec![edit(index)])
                 .expect("fila")
                 .with_expected(vec![edit(index)])
@@ -540,6 +540,45 @@ fn f_08_1_the_total_is_counted_only_on_the_first_page() {
 
 #[test]
 #[ignore = "necesita servidores reales"]
+fn f_08_1_a_count_over_budget_stops_on_the_server() {
+    const TABLE: &str = "CREATE TABLE big (id INT PRIMARY KEY)";
+    const FILL: &str = "INSERT INTO big WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100) SELECT i FROM n";
+    const VIEW: &str =
+        "CREATE VIEW big_view AS SELECT a.id FROM big a, big b, big c, big d, big e, big f WHERE a.id + b.id + c.id + d.id + e.id + f.id > 0";
+    runtime().block_on(async {
+        for (label, profile, _) in mysql_like() {
+            let clean = ["DROP VIEW IF EXISTS big_view", "DROP TABLE IF EXISTS big"];
+            mysql_run(&profile, &clean).await;
+            mysql_run(&profile, &[TABLE, FILL, VIEW]).await;
+            let read = page(&profile, "shop", "big_view", 5, 0, None).await;
+            assert_eq!(
+                (read.total(), read.next_offset()),
+                (None, Some(5)),
+                "{label}"
+            );
+            // Si el recuento siguiera vivo, borrar la tabla esperaría su bloqueo de metadatos.
+            let dropped = tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                mysql_run(&profile, &clean),
+            );
+            dropped
+                .await
+                .unwrap_or_else(|_| panic!("{label}: el recuento sigue en marcha"));
+        }
+        if let Some(profile) = postgres() {
+            let clean = "DROP VIEW IF EXISTS big_view; DROP TABLE IF EXISTS big";
+            pg_run(&profile, &format!("{clean}; {TABLE}; {FILL}; {VIEW}")).await;
+            let read = page(&profile, "public", "big_view", 5, 0, None).await;
+            assert_eq!((read.total(), read.next_offset()), (None, Some(5)));
+            tokio::time::timeout(std::time::Duration::from_secs(3), pg_run(&profile, clean))
+                .await
+                .expect("el recuento sigue en marcha");
+        }
+    });
+}
+
+#[test]
+#[ignore = "necesita servidores reales"]
 fn f_15_1_mysql_health_tolerates_views() {
     runtime().block_on(async {
         for (label, profile, _) in mysql_like() {
@@ -548,10 +587,14 @@ fn f_15_1_mysql_health_tolerates_views() {
                 &[
                     "CREATE OR REPLACE VIEW hv AS SELECT 1 AS uno",
                     "DROP TABLE IF EXISTS hv_t",
-                    "CREATE TABLE hv_t (id INT PRIMARY KEY)",
+                    "CREATE TABLE hv_t (id INT PRIMARY KEY, name VARCHAR(10))",
                 ],
             )
             .await;
+            if label == "MySQL" {
+                // Índice funcional: su columna es NULL en `information_schema.STATISTICS`.
+                mysql_run(&profile, &["CREATE INDEX hv_i ON hv_t ((UPPER(name)))"]).await;
+            }
             let without_database = ServerTarget::new(
                 "127.0.0.1",
                 profile.location().server_target().expect("destino").port(),
@@ -637,5 +680,26 @@ fn f_10_1_redis_reports_milliseconds_binary_keys_and_prefers_tls() {
             .query_async(&mut connection)
             .await
             .expect("del");
+    });
+}
+
+/// `ARKA_LIVE_REDIS_TLS=puerto`: un Redis que solo habla TLS.
+#[test]
+#[ignore = "necesita servidores reales"]
+fn f_01_6_redis_prefer_uses_tls_when_the_server_offers_it() {
+    runtime().block_on(async {
+        let Some(tls) = port("ARKA_LIVE_REDIS_TLS") else {
+            return;
+        };
+        let profile = profile(ConnectionProfile::redis, tls, None).with_tls(TlsMode::Prefer);
+        KeyValueRouter::new()
+            .scan(
+                &profile,
+                &secrets(),
+                &KeyScan::new(0, None, 10),
+                &Ctx::new(),
+            )
+            .await
+            .expect("TLS");
     });
 }

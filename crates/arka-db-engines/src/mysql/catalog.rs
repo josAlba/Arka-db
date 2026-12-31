@@ -96,7 +96,7 @@ impl CatalogReader for MysqlCatalogReader {
             // el N+1 agotaba el timeout del mapa (F-02/#64).
             let column_rows: Vec<ColumnRow> = connection
                 .exec(
-                    "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, ORDINAL_POSITION, EXTRA, COLLATION_NAME, COLUMN_COMMENT
+                    "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, ORDINAL_POSITION, COALESCE(EXTRA, ''), COLLATION_NAME, COALESCE(COLUMN_COMMENT, '')
                      FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME, ORDINAL_POSITION",
                     (database.clone(),),
                 )
