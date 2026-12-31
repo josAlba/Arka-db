@@ -55,6 +55,9 @@ impl CatalogReader for MysqlCatalogReader {
                     "El servidor no devolvió versión",
                 )
             })?;
+        // MariaDB devuelve el valor por defecto ya como SQL desde 10.2.7; MySQL, el valor suelto.
+        let literal_defaults =
+            version.contains("MariaDB") && connection.server_version() >= (10, 2, 7);
         let databases: Vec<String> = connection
             .query("SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA ORDER BY SCHEMA_NAME")
             .await
@@ -69,60 +72,80 @@ impl CatalogReader for MysqlCatalogReader {
         let mut result = Vec::with_capacity(databases.len());
         for database in databases {
             ensure_catalog_active(ctx)?;
-            let tables: Vec<(String, String, Option<u64>)> = connection.exec(
-                "SELECT TABLE_NAME, TABLE_TYPE, CAST(DATA_LENGTH + INDEX_LENGTH AS UNSIGNED) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME",
+            let tables: Vec<(String, String, Option<u64>, Option<String>)> = connection.exec(
+                "SELECT TABLE_NAME, TABLE_TYPE, CAST(DATA_LENGTH + INDEX_LENGTH AS UNSIGNED), TABLE_COLLATION FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME",
                 (database.clone(),),
             ).await.map_err(mysql_error)?;
             let key_rows: Vec<KeyRow> = connection.exec(
-                "SELECT TABLE_NAME, CONSTRAINT_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME
+                "SELECT TABLE_NAME, CONSTRAINT_NAME, COLUMN_NAME, REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME
                  FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
-                 WHERE TABLE_SCHEMA = ? AND REFERENCED_TABLE_SCHEMA = TABLE_SCHEMA
+                 WHERE TABLE_SCHEMA = ? AND (REFERENCED_TABLE_NAME IS NOT NULL OR CONSTRAINT_NAME = 'PRIMARY')
                  ORDER BY TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION",
                 (database.clone(),),
             ).await.map_err(mysql_error)?;
-            let mut foreign_keys = group_foreign_keys(key_rows)?;
+            let rule_rows: Vec<RuleRow> = connection
+                .exec(
+                    "SELECT TABLE_NAME, CONSTRAINT_NAME, DELETE_RULE, UPDATE_RULE
+                     FROM INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = ?",
+                    (database.clone(),),
+                )
+                .await
+                .map_err(mysql_error)?;
+            let (mut primary_keys, mut foreign_keys) = group_keys(&database, key_rows, rule_rows)?;
             // Una sola consulta por base en vez de una por tabla: con 200 tablas por SSH
             // el N+1 agotaba el timeout del mapa (F-02/#64).
-            let column_rows: Vec<TableColumnRow> = connection
+            let column_rows: Vec<ColumnRow> = connection
                 .exec(
-                    "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_DEFAULT, ORDINAL_POSITION
+                    "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, ORDINAL_POSITION, EXTRA, COLLATION_NAME, COLUMN_COMMENT
                      FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME, ORDINAL_POSITION",
                     (database.clone(),),
                 )
                 .await
                 .map_err(mysql_error)?;
+            let mut generated =
+                generated_expressions(&mut connection, &database, &column_rows).await?;
             let mut columns_by_table: BTreeMap<String, Vec<ColumnRow>> = BTreeMap::new();
-            for (table_name, column_name, data_type, nullable, key, default_value, ordinal) in
-                column_rows
-            {
-                columns_by_table.entry(table_name).or_default().push((
-                    column_name,
-                    data_type,
-                    nullable,
-                    key,
-                    default_value,
-                    ordinal,
-                ));
+            for row in column_rows {
+                columns_by_table.entry(row.0.clone()).or_default().push(row);
             }
             let mut objects = Vec::with_capacity(tables.len());
-            for (name, table_type, size_bytes) in tables {
+            for (name, table_type, size_bytes, table_collation) in tables {
                 ensure_catalog_active(ctx)?;
                 let columns = columns_by_table.remove(&name).unwrap_or_default();
                 let mut domain_columns = Vec::with_capacity(columns.len());
-                let mut primary_key = Vec::new();
-                for (column_name, data_type, nullable, key, default_value, ordinal) in columns {
-                    let is_pk = key == "PRI";
-                    if is_pk {
-                        primary_key.push(column_name.clone());
-                    }
-                    domain_columns.push(Column::new(
+                let primary_key: Vec<String> = primary_keys.remove(&name).unwrap_or_default();
+                for row in columns {
+                    let (
+                        _,
                         column_name,
-                        ordinal,
                         data_type,
-                        nullable == "YES",
-                        is_pk,
-                        default_value,
-                    )?);
+                        nullable,
+                        default,
+                        ordinal,
+                        extra,
+                        collation,
+                        comment,
+                    ) = row;
+                    let default_value = sql_default(default, &data_type, &extra, literal_defaults);
+                    let expression = generated.remove(&(name.clone(), column_name.clone()));
+                    let attributes = column_attributes(
+                        &extra,
+                        expression.as_deref(),
+                        collation.filter(|value| Some(value) != table_collation.as_ref()),
+                        &comment,
+                    );
+                    let is_pk = primary_key.contains(&column_name);
+                    domain_columns.push(
+                        Column::new(
+                            column_name,
+                            ordinal,
+                            data_type,
+                            nullable == "YES",
+                            is_pk,
+                            default_value,
+                        )?
+                        .with_attributes(attributes),
+                    );
                 }
                 if !domain_columns.is_empty() {
                     let keys = foreign_keys.remove(&name).unwrap_or_default();
@@ -164,40 +187,200 @@ impl CatalogReader for MysqlCatalogReader {
     }
 }
 
-/// `(columna, tipo, admite nulos, clave, valor por defecto, ordinal)`.
-type ColumnRow = (String, String, String, String, Option<String>, u32);
+/// `(tabla, columna, tipo, admite nulos, valor por defecto, ordinal, extra, collation,
+/// comentario)`.
+type ColumnRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    u32,
+    String,
+    Option<String>,
+    String,
+);
 
-/// Igual que [`ColumnRow`] pero con el nombre de la tabla delante, para agrupar por lote.
-type TableColumnRow = (String, String, String, String, String, Option<String>, u32);
+/// `(tabla, restricción, columna, base, tabla y columna referenciadas)`, ya ordenadas. Las tres
+/// últimas son nulas en la clave primaria.
+type KeyRow = (
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 
-/// `(tabla, restricción, columna, tabla referenciada, columna referenciada)`, ya ordenadas.
-type KeyRow = (String, String, String, String, String);
+/// `(tabla, restricción, ON DELETE, ON UPDATE)`.
+type RuleRow = (String, String, String, String);
 
-/// `(tabla referenciada, columnas, columnas referenciadas)`.
-type KeyColumns = (String, Vec<String>, Vec<String>);
+/// `(base y tabla referenciadas, columnas, columnas referenciadas)`.
+type KeyColumns = (Option<String>, String, Vec<String>, Vec<String>);
 
-fn group_foreign_keys(rows: Vec<KeyRow>) -> AppResult<BTreeMap<String, Vec<ForeignKey>>> {
+/// Columnas de la clave primaria en el orden de la clave, por tabla.
+type PrimaryKeys = BTreeMap<String, Vec<String>>;
+
+fn group_keys(
+    database: &str,
+    rows: Vec<KeyRow>,
+    rules: Vec<RuleRow>,
+) -> AppResult<(PrimaryKeys, BTreeMap<String, Vec<ForeignKey>>)> {
+    let mut rules: BTreeMap<(String, String), (String, String)> = rules
+        .into_iter()
+        .map(|(table, constraint, delete, update)| ((table, constraint), (delete, update)))
+        .collect();
+    let mut primary = PrimaryKeys::new();
     let mut grouped: BTreeMap<(String, String), KeyColumns> = BTreeMap::new();
-    for (table, constraint, column, referenced_table, referenced_column) in rows {
-        let entry = grouped
-            .entry((table, constraint))
-            .or_insert_with(|| (referenced_table, Vec::new(), Vec::new()));
-        entry.1.push(column);
-        entry.2.push(referenced_column);
+    for (table, constraint, column, schema, referenced_table, referenced_column) in rows {
+        let (Some(referenced_table), Some(referenced_column)) =
+            (referenced_table, referenced_column)
+        else {
+            primary.entry(table).or_default().push(column);
+            continue;
+        };
+        let entry = grouped.entry((table, constraint)).or_insert_with(|| {
+            let schema = schema.filter(|schema| schema != database);
+            (schema, referenced_table, Vec::new(), Vec::new())
+        });
+        entry.2.push(column);
+        entry.3.push(referenced_column);
     }
 
     let mut result: BTreeMap<String, Vec<ForeignKey>> = BTreeMap::new();
-    for ((table, constraint), (referenced, columns, referenced_columns)) in grouped {
-        result.entry(table).or_default().push(ForeignKey::new(
-            Some(constraint),
-            columns,
-            referenced,
-            referenced_columns,
-            None,
-            None,
-        )?);
+    for (key, (schema, referenced, columns, referenced_columns)) in grouped {
+        let (on_delete, on_update) = rules.remove(&key).unzip();
+        let (table, constraint) = key;
+        result.entry(table).or_default().push(
+            ForeignKey::new(
+                Some(constraint),
+                columns,
+                referenced,
+                referenced_columns,
+                on_delete,
+                on_update,
+            )?
+            .with_referenced_schema(schema),
+        );
     }
-    Ok(result)
+    Ok((primary, result))
+}
+
+fn is_generated(extra: &str) -> bool {
+    let extra = extra.to_ascii_uppercase();
+    extra.contains("VIRTUAL GENERATED") || extra.contains("STORED GENERATED")
+}
+
+/// Expresiones de las columnas generadas. Solo se consulta si hay alguna: los servidores
+/// antiguos no tienen `GENERATION_EXPRESSION`.
+async fn generated_expressions(
+    connection: &mut Conn,
+    database: &str,
+    columns: &[ColumnRow],
+) -> AppResult<BTreeMap<(String, String), String>> {
+    if !columns.iter().any(|row| is_generated(&row.6)) {
+        return Ok(BTreeMap::new());
+    }
+    let rows: Vec<(String, String, Option<String>)> = connection
+        .exec(
+            "SELECT TABLE_NAME, COLUMN_NAME, GENERATION_EXPRESSION
+             FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ?",
+            (database.to_owned(),),
+        )
+        .await
+        .map_err(mysql_error)?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(table, column, expression)| Some(((table, column), expression?)))
+        .collect())
+}
+
+/// Valor por defecto como fragmento SQL listo para `DEFAULT`.
+///
+/// `literal` indica que el servidor ya devuelve SQL (MariaDB). MySQL devuelve el contenido sin
+/// comillas y marca las expresiones con `DEFAULT_GENERATED`.
+fn sql_default(
+    value: Option<String>,
+    data_type: &str,
+    extra: &str,
+    literal: bool,
+) -> Option<String> {
+    let value = value?;
+    if literal {
+        return (value != "NULL").then_some(value);
+    }
+    let current_timestamp = value.to_ascii_uppercase().starts_with("CURRENT_TIMESTAMP");
+    if extra.to_ascii_uppercase().contains("DEFAULT_GENERATED") {
+        return Some(if current_timestamp {
+            value
+        } else {
+            format!("({})", unescape_expression(&value))
+        });
+    }
+    let data_type = data_type.to_ascii_lowercase();
+    let base = data_type
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .next()
+        .unwrap_or_default();
+    let verbatim = match base {
+        "timestamp" | "datetime" => current_timestamp,
+        "bit" => value.starts_with("b'"),
+        "binary" | "varbinary" => value.starts_with("0x"),
+        "tinyint" | "smallint" | "mediumint" | "int" | "bigint" | "decimal" | "float"
+        | "double" | "year" => value.parse::<f64>().is_ok(),
+        _ => false,
+    };
+    Some(if verbatim { value } else { quoted(&value) })
+}
+
+/// MySQL guarda las expresiones con las comillas escapadas (`_utf8mb4\'x\'`).
+fn unescape_expression(value: &str) -> String {
+    value.replace("\\'", "'")
+}
+
+fn quoted(value: &str) -> String {
+    format!("'{}'", value.replace('\\', "\\\\").replace('\'', "''"))
+}
+
+/// Lo que `MODIFY COLUMN` perdería si no se repite: columna generada, collation propia,
+/// `ON UPDATE`, `AUTO_INCREMENT`, invisibilidad y comentario.
+fn column_attributes(
+    extra: &str,
+    expression: Option<&str>,
+    collation: Option<String>,
+    comment: &str,
+) -> Option<String> {
+    let lower = extra.to_ascii_lowercase();
+    let mut parts = Vec::new();
+    match expression.filter(|_| is_generated(extra)) {
+        Some(expression) => parts.push(format!(
+            "GENERATED ALWAYS AS ({}) {}",
+            unescape_expression(expression),
+            if lower.contains("stored") {
+                "STORED"
+            } else {
+                "VIRTUAL"
+            }
+        )),
+        None => parts.extend(collation.map(|collation| format!("COLLATE {collation}"))),
+    }
+    if let Some(start) = lower.find("on update ") {
+        let clause = lower[start + "on update ".len()..]
+            .split_whitespace()
+            .next()
+            .unwrap_or_default();
+        parts.push(format!("ON UPDATE {}", clause.to_ascii_uppercase()));
+    }
+    if lower.contains("auto_increment") {
+        parts.push("AUTO_INCREMENT".to_owned());
+    }
+    if lower.contains("invisible") {
+        parts.push("INVISIBLE".to_owned());
+    }
+    if !comment.is_empty() {
+        parts.push(format!("COMMENT {}", quoted(comment)));
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
 }
 
 const SYSTEM_SCHEMAS: [&str; 4] = ["information_schema", "mysql", "performance_schema", "sys"];
@@ -381,13 +564,72 @@ mod tests {
                 "lines".to_owned(),
                 "fk_order".to_owned(),
                 column.to_owned(),
-                "orders".to_owned(),
-                column.to_owned(),
+                Some("shop".to_owned()),
+                Some("orders".to_owned()),
+                Some(column.to_owned()),
             )
         };
-        let keys = group_foreign_keys(vec![row("tenant_id"), row("order_id")]).expect("claves");
+        let primary = |column: &str| {
+            let text = |value: &str| value.to_owned();
+            (
+                text("lines"),
+                text("PRIMARY"),
+                text(column),
+                None,
+                None,
+                None,
+            )
+        };
+        let rules = vec![(
+            "lines".to_owned(),
+            "fk_order".to_owned(),
+            "CASCADE".to_owned(),
+            "RESTRICT".to_owned(),
+        )];
+        let rows = vec![
+            primary("b"),
+            primary("a"),
+            row("tenant_id"),
+            row("order_id"),
+        ];
+        let (primary, keys) = group_keys("shop", rows, rules).expect("claves");
 
+        assert_eq!(primary["lines"], ["b", "a"], "orden de la clave");
         assert_eq!(keys["lines"].len(), 1);
-        assert_eq!(keys["lines"][0].columns(), ["tenant_id", "order_id"]);
+        let key = &keys["lines"][0];
+        assert_eq!(key.columns(), ["tenant_id", "order_id"]);
+        assert_eq!(key.referenced_schema(), None);
+        assert_eq!(
+            (key.on_delete(), key.on_update()),
+            (Some("CASCADE"), Some("RESTRICT"))
+        );
+    }
+
+    #[test]
+    fn f_02_3_mysql_defaults_become_executable_sql() {
+        let default = |value: &str, data_type: &str, extra: &str| {
+            sql_default(Some(value.to_owned()), data_type, extra, false)
+        };
+        for (value, data_type, extra, expected) in [
+            ("it's \\", "varchar(9)", "", "'it''s \\\\'"),
+            ("", "char(1)", "", "''"),
+            ("7", "varchar(9)", "", "'7'"),
+            ("7", "int unsigned", "", "7"),
+            ("1.50", "decimal(10,2)", "", "1.50"),
+            ("b'101'", "bit(8)", "", "b'101'"),
+            ("CURRENT_TIMESTAMP", "datetime", "", "CURRENT_TIMESTAMP"),
+            ("2026-01-01", "date", "", "'2026-01-01'"),
+            (
+                "upper(_utf8mb4\\'x\\')",
+                "varchar(9)",
+                "DEFAULT_GENERATED",
+                "(upper(_utf8mb4'x'))",
+            ),
+        ] {
+            assert_eq!(default(value, data_type, extra).as_deref(), Some(expected));
+        }
+        let literal = |value: &str| sql_default(Some(value.to_owned()), "text", "", true);
+        assert_eq!(literal("NULL"), None);
+        assert_eq!(literal("'NULL'").as_deref(), Some("'NULL'"));
     }
 }
