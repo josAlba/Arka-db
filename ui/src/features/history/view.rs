@@ -121,6 +121,13 @@ impl HistoryRuntime {
         }
     }
 
+    /// Cambia de pestaña desde el principio: ni la página ni el filtro de la anterior valen.
+    fn select_tab(self, tab: HistoryTab) {
+        self.text.set(String::new());
+        self.page.set(0);
+        self.tab.set(tab);
+    }
+
     fn load_history(self) {
         if !ipc::is_tauri() {
             self.history_error
@@ -135,7 +142,7 @@ impl HistoryRuntime {
         let page_index = self.page.get_untracked();
         spawn_local(async move {
             let result = ipc::list_history(connection, PAGE_SIZE, page_offset(page_index)).await;
-            if self.history_seq.get_untracked() != sequence {
+            if self.history_seq.try_get_untracked() != Some(sequence) {
                 return;
             }
             match result {
@@ -171,7 +178,7 @@ impl HistoryRuntime {
         let connection = self.connection.get_untracked();
         spawn_local(async move {
             let result = ipc::list_saved_queries(connection).await;
-            if self.saved_seq.get_untracked() != sequence {
+            if self.saved_seq.try_get_untracked() != Some(sequence) {
                 return;
             }
             match result {
@@ -202,7 +209,7 @@ impl HistoryRuntime {
         let page_index = self.page.get_untracked();
         spawn_local(async move {
             let result = ipc::list_audit(connection, PAGE_SIZE, page_offset(page_index)).await;
-            if self.audit_seq.get_untracked() != sequence {
+            if self.audit_seq.try_get_untracked() != Some(sequence) {
                 return;
             }
             match result {
@@ -248,10 +255,11 @@ impl HistoryRuntime {
                         }
                         None => t("history.cleared_all").to_owned(),
                     }));
-                    if self.page.get_untracked() == 0 {
-                        self.load_history();
-                    } else {
-                        self.page.set(0);
+                    match self.page.try_get_untracked() {
+                        Some(0) => self.load_history(),
+                        Some(_) => self.page.set(0),
+                        // El diálogo se cerró mientras se borraba.
+                        None => {}
                     }
                 }
                 Err(error) => {
@@ -276,7 +284,9 @@ impl HistoryRuntime {
                 Ok(()) => {
                     self.confirm_delete.set(None);
                     self.notice.set(Some(t("history.deleted").to_owned()));
-                    self.load_saved();
+                    if self.saved_seq.try_get_untracked().is_some() {
+                        self.load_saved();
+                    }
                 }
                 Err(error) => {
                     self.notice.set(Some(tf(
@@ -325,7 +335,9 @@ impl HistoryRuntime {
                     self.save_open.set(false);
                     self.save_error.set(None);
                     self.notice.set(Some(t("history.saved_notice").to_owned()));
-                    self.load_saved();
+                    if self.saved_seq.try_get_untracked().is_some() {
+                        self.load_saved();
+                    }
                 }
                 Err(error) => {
                     self.save_busy.set(false);
@@ -354,18 +366,26 @@ fn copy_text(runtime: HistoryRuntime, text: &str) {
     });
 }
 
-fn open_in_editor(workspace: Workspace, runtime: HistoryRuntime, sql: String) {
+fn open_in_editor(
+    workspace: Workspace,
+    runtime: HistoryRuntime,
+    connection: Option<String>,
+    sql: String,
+) {
     if sql.trim().is_empty() {
         return;
     }
-    workspace.editor_sql.set(Some(sql));
-    if workspace.open.get_untracked().is_some() {
+    if workspace.open_in_editor(connection.clone(), None, sql) {
         workspace.history_open.set(false);
-    } else {
-        runtime
-            .notice
-            .set(Some(t("history.sql_pending").to_owned()));
+        return;
     }
+    runtime.notice.set(Some(match connection {
+        Some(connection) => tf(
+            "history.sql_pending_connection",
+            &[("connection", &connection_name(workspace, &connection))],
+        ),
+        None => t("history.sql_pending").to_owned(),
+    }));
 }
 
 fn open_save_form(runtime: HistoryRuntime, sql: String, connection: Option<String>) {
@@ -528,7 +548,7 @@ pub fn HistoryDialog() -> impl IntoView {
             _ => return,
         };
         event.prevent_default();
-        runtime.tab.set(next);
+        runtime.select_tab(next);
         request_animation_frame(move || {
             let Some(document) = web_sys::window().and_then(|window| window.document()) else {
                 return;
@@ -733,6 +753,7 @@ pub fn HistoryDialog() -> impl IntoView {
                                     let connection = connection_name(workspace, &entry.connection);
                                     let error = entry.error.clone().unwrap_or_default();
                                     let open_sql = entry.sql_redacted.clone();
+                                    let open_connection = Some(entry.connection.clone());
                                     let save_sql = entry.sql_redacted.clone();
                                     let save_connection = Some(entry.connection.clone());
                                     let open_label = tf(
@@ -774,7 +795,7 @@ pub fn HistoryDialog() -> impl IntoView {
                                                     type="button"
                                                     class="button button--ghost"
                                                     aria-label=open_label
-                                                    on:click=move |_| open_in_editor(workspace, runtime, open_sql.clone())
+                                                    on:click=move |_| open_in_editor(workspace, runtime, open_connection.clone(), open_sql.clone())
                                                 >
                                                     {move || t("health.open")}
                                                 </button>
@@ -972,6 +993,7 @@ pub fn HistoryDialog() -> impl IntoView {
                                 .into_iter()
                                 .map(|entry| {
                                     let open_sql = entry.sql.clone();
+                                    let open_connection = entry.connection.clone();
                                     let copy_sql = entry.sql.clone();
                                     let delete_id = entry.id.clone();
                                     let confirm_id = entry.id.clone();
@@ -1043,7 +1065,7 @@ pub fn HistoryDialog() -> impl IntoView {
                                                             type="button"
                                                             class="button button--ghost"
                                                             aria-label=open_label
-                                                            on:click=move |_| open_in_editor(workspace, runtime, open_sql.clone())
+                                                            on:click=move |_| open_in_editor(workspace, runtime, open_connection.clone(), open_sql.clone())
                                                         >
                                                             {move || t("health.open")}
                                                         </button>
@@ -1394,11 +1416,7 @@ pub fn HistoryDialog() -> impl IntoView {
                                     node_ref=node_ref
                                     aria-selected=move || (runtime.tab.get() == tab).to_string()
                                     tabindex=move || if runtime.tab.get() == tab { "0" } else { "-1" }
-                                    on:click=move |_| {
-                                        runtime.text.set(String::new());
-                                        runtime.page.set(0);
-                                        runtime.tab.set(tab);
-                                    }
+                                    on:click=move |_| runtime.select_tab(tab)
                                 >
                                     {move || t(tab.label_key())}
                                 </button>
