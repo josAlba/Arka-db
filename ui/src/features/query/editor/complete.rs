@@ -11,6 +11,7 @@ use arka_db_contract::catalog::{DatabaseDto, TableDto, TableKindDto};
 
 use super::dialect::SqlDialect;
 use crate::features::query::model::{utf16_len, utf16_to_byte};
+use crate::features::query::sql_text::{identifier, identifier_quote, quote_identifier};
 use crate::i18n::{t, tf};
 
 /// Número máximo de sugerencias que se pintan a la vez.
@@ -62,7 +63,7 @@ pub struct Suggestion {
 
 struct Candidate {
     suggestion: Suggestion,
-    search: String,
+    matched: u8,
     rank: u8,
     order: u32,
 }
@@ -130,46 +131,53 @@ pub fn suggest(
 ) -> Vec<Suggestion> {
     let cursor = utf16_to_byte(sql, cursor_utf16).min(sql.len());
     let start = prefix_start(sql, cursor);
-    let prefix = &sql[start..cursor];
-    let qualifier = qualifier_before(sql, start);
-    let context = context_before(sql, start);
-
-    let mut candidates = Vec::new();
+    // Con la comilla ya abierta (`"Ord`) solo caben identificadores.
+    let quoted = sql[..start].ends_with(identifier_quote(dialect));
+    let name_start = start - usize::from(quoted);
+    let mut out = Candidates {
+        prefix: sql[start..cursor].to_lowercase(),
+        dialect,
+        quoted,
+        items: Vec::new(),
+    };
+    let qualifier = qualifier_before(sql, name_start);
+    let context = context_before(sql, name_start);
 
     if let Some(qualifier) = qualifier {
         if let Some(database) = database {
             if let Some(schema) = find_schema(database, &qualifier) {
-                push_tables(database, Some(schema), 0, &mut candidates);
+                out.push_tables(database, Some(schema), 0);
             } else if let Some(table) = resolve_table(database, &qualifier, sql) {
-                push_columns_of(table, 0, &mut candidates);
+                out.push_columns_of(table, 0);
             }
         }
     } else {
         if let Some(database) = database {
-            push_tables(database, None, context.table_rank(), &mut candidates);
-            push_columns(database, context.column_rank(), &mut candidates);
+            out.push_tables(database, None, context.table_rank());
+            out.push_columns(database, context.column_rank());
         }
-        push_words(
-            dialect.keywords(),
-            SuggestionKind::Keyword,
-            context.keyword_rank(),
-            &mut candidates,
-        );
-        push_words(
-            dialect.functions(),
-            SuggestionKind::Function,
-            context.function_rank(),
-            &mut candidates,
-        );
-        push_words(
-            dialect.types(),
-            SuggestionKind::Type,
-            context.type_rank(),
-            &mut candidates,
-        );
+        if !quoted {
+            out.push_words(
+                dialect.keywords(),
+                SuggestionKind::Keyword,
+                context.keyword_rank(),
+            );
+            out.push_words(
+                dialect.functions(),
+                SuggestionKind::Function,
+                context.function_rank(),
+            );
+            out.push_words(dialect.types(), SuggestionKind::Type, context.type_rank());
+        }
     }
 
-    rank(candidates, prefix)
+    rank(out.items)
+}
+
+/// `true` si aceptar la sugerencia no cambiaría nada: la palabra ya está escrita entera. En ese
+/// caso `Enter` es un salto de línea, no una aceptación.
+pub fn already_written(sql: &str, cursor_utf16: usize, suggestion: &Suggestion) -> bool {
+    completion_prefix(sql, cursor_utf16).eq_ignore_ascii_case(&suggestion.insert)
 }
 
 /// Aplica una sugerencia en el rango del prefijo y devuelve el texto y el caret (UTF-16).
@@ -179,7 +187,18 @@ pub fn apply_suggestion(
     suggestion: &Suggestion,
 ) -> (String, usize) {
     let cursor = utf16_to_byte(sql, cursor_utf16).min(sql.len());
-    let start = prefix_start(sql, cursor);
+    let mut start = prefix_start(sql, cursor);
+    // La comilla que ya había abierto la persona forma parte de lo que se sustituye.
+    if let Some(quote) = suggestion
+        .insert
+        .chars()
+        .next()
+        .filter(|c| "\"`".contains(*c))
+    {
+        if sql[..start].ends_with(quote) {
+            start -= quote.len_utf8();
+        }
+    }
     let prefix = utf16_len(&sql[..start]);
 
     let mut next = String::with_capacity(sql.len() + suggestion.insert.len());
@@ -209,6 +228,11 @@ fn is_word(character: char) -> bool {
 
 fn qualifier_before(sql: &str, prefix_start: usize) -> Option<String> {
     let before = sql[..prefix_start].strip_suffix('.')?;
+    if let Some(quote) = before.chars().next_back().filter(|c| "\"`".contains(*c)) {
+        let inner = &before[..before.len() - 1];
+        let open = inner.rfind(quote)?;
+        return Some(inner[open + 1..].to_owned());
+    }
     let start = before
         .char_indices()
         .rev()
@@ -260,148 +284,164 @@ fn resolve_table<'a>(
         .find(|table| table.name.eq_ignore_ascii_case(name))
 }
 
-fn push_tables(
-    database: &DatabaseDto,
-    only_schema: Option<&str>,
-    rank: u8,
-    candidates: &mut Vec<Candidate>,
-) {
-    let multiple_schemas = database.schemas.len() > 1;
-    for schema in &database.schemas {
-        if only_schema.is_some_and(|name| schema.name != name) {
-            continue;
-        }
-        for table in &schema.tables {
-            let label = if multiple_schemas {
-                format!("{}.{}", schema.name, table.name)
-            } else {
-                table.name.clone()
-            };
-            let (kind, kind_label) = match table.kind {
-                TableKindDto::Table => (SuggestionKind::Table, t("editor.kind.table")),
-                TableKindDto::View => (SuggestionKind::View, t("editor.kind.view")),
-            };
-            candidates.push(Candidate {
-                suggestion: Suggestion {
-                    label: label.clone(),
-                    kind,
-                    insert: label,
-                    detail: tf(
-                        "editor.table_detail",
-                        &[
-                            ("kind", kind_label),
-                            ("columns", &table.columns.len().to_string()),
-                        ],
-                    ),
-                },
-                search: table.name.clone(),
-                rank,
-                order: 0,
-            });
-        }
-    }
+/// Sugerencias que casan con el prefijo. Filtrar al añadir evita formatear y ordenar miles de
+/// columnas que se descartarían después.
+struct Candidates {
+    /// Prefijo en minúsculas.
+    prefix: String,
+    dialect: SqlDialect,
+    /// La persona ya abrió la comilla: el identificador se inserta citado.
+    quoted: bool,
+    items: Vec<Candidate>,
 }
 
-fn push_columns(database: &DatabaseDto, rank: u8, candidates: &mut Vec<Candidate>) {
-    let multiple_schemas = database.schemas.len() > 1;
-    for schema in &database.schemas {
-        for table in &schema.tables {
-            for column in &table.columns {
-                let owner = if multiple_schemas {
-                    format!("{}.{}", schema.name, table.name)
-                } else {
-                    table.name.clone()
+impl Candidates {
+    fn identifier(&self, name: &str) -> String {
+        if self.quoted {
+            quote_identifier(name, self.dialect)
+        } else {
+            identifier(name, self.dialect)
+        }
+    }
+
+    fn push_tables(&mut self, database: &DatabaseDto, only_schema: Option<&str>, rank: u8) {
+        // Tras `public.` el esquema ya está escrito: repetirlo daría `public.public.x`.
+        let with_schema = only_schema.is_none() && !self.quoted && database.schemas.len() > 1;
+        for schema in &database.schemas {
+            if only_schema.is_some_and(|name| schema.name != name) {
+                continue;
+            }
+            for table in &schema.tables {
+                let Some(matched) = match_rank(&self.prefix, &table.name) else {
+                    continue;
                 };
-                candidates.push(Candidate {
+                let name = self.identifier(&table.name);
+                let (label, insert) = if with_schema {
+                    (
+                        format!("{}.{}", schema.name, table.name),
+                        format!("{}.{name}", self.identifier(&schema.name)),
+                    )
+                } else {
+                    (table.name.clone(), name)
+                };
+                let (kind, kind_label) = match table.kind {
+                    TableKindDto::Table => (SuggestionKind::Table, t("editor.kind.table")),
+                    TableKindDto::View => (SuggestionKind::View, t("editor.kind.view")),
+                };
+                self.items.push(Candidate {
                     suggestion: Suggestion {
-                        label: column.name.clone(),
-                        kind: SuggestionKind::Column,
-                        insert: column.name.clone(),
-                        detail: format!("{owner}.{} · {}", column.name, column.data_type),
+                        label,
+                        kind,
+                        insert,
+                        detail: tf(
+                            "editor.table_detail",
+                            &[
+                                ("kind", kind_label),
+                                ("columns", &table.columns.len().to_string()),
+                            ],
+                        ),
                     },
-                    search: column.name.clone(),
+                    matched,
                     rank,
                     order: 0,
                 });
             }
         }
     }
-}
 
-fn push_columns_of(table: &TableDto, rank: u8, candidates: &mut Vec<Candidate>) {
-    for column in &table.columns {
-        let detail = if column.is_primary_key {
-            format!("{} · PK", column.data_type)
-        } else {
-            column.data_type.clone()
-        };
-        candidates.push(Candidate {
-            suggestion: Suggestion {
-                label: column.name.clone(),
-                kind: SuggestionKind::Column,
-                insert: column.name.clone(),
-                detail,
-            },
-            search: column.name.clone(),
-            rank,
-            order: 0,
-        });
+    fn push_columns(&mut self, database: &DatabaseDto, rank: u8) {
+        let multiple_schemas = database.schemas.len() > 1;
+        for schema in &database.schemas {
+            for table in &schema.tables {
+                for column in &table.columns {
+                    let Some(matched) = match_rank(&self.prefix, &column.name) else {
+                        continue;
+                    };
+                    let owner = if multiple_schemas {
+                        format!("{}.{}", schema.name, table.name)
+                    } else {
+                        table.name.clone()
+                    };
+                    self.items.push(Candidate {
+                        suggestion: Suggestion {
+                            label: column.name.clone(),
+                            kind: SuggestionKind::Column,
+                            insert: self.identifier(&column.name),
+                            detail: format!("{owner}.{} · {}", column.name, column.data_type),
+                        },
+                        matched,
+                        rank,
+                        order: 0,
+                    });
+                }
+            }
+        }
+    }
+
+    fn push_columns_of(&mut self, table: &TableDto, rank: u8) {
+        for column in &table.columns {
+            let Some(matched) = match_rank(&self.prefix, &column.name) else {
+                continue;
+            };
+            let detail = if column.is_primary_key {
+                format!("{} · PK", column.data_type)
+            } else {
+                column.data_type.clone()
+            };
+            self.items.push(Candidate {
+                suggestion: Suggestion {
+                    label: column.name.clone(),
+                    kind: SuggestionKind::Column,
+                    insert: self.identifier(&column.name),
+                    detail,
+                },
+                matched,
+                rank,
+                order: 0,
+            });
+        }
+    }
+
+    fn push_words(&mut self, words: &'static [&'static str], kind: SuggestionKind, rank: u8) {
+        for (order, word) in words.iter().enumerate() {
+            let Some(matched) = match_rank(&self.prefix, word) else {
+                continue;
+            };
+            let label = if kind == SuggestionKind::Keyword {
+                word.to_uppercase()
+            } else {
+                (*word).to_owned()
+            };
+            self.items.push(Candidate {
+                suggestion: Suggestion {
+                    label: label.clone(),
+                    kind,
+                    insert: label,
+                    detail: kind.label().to_owned(),
+                },
+                matched,
+                rank,
+                order: order as u32,
+            });
+        }
     }
 }
 
-fn push_words(
-    words: &'static [&'static str],
-    kind: SuggestionKind,
-    rank: u8,
-    candidates: &mut Vec<Candidate>,
-) {
-    for (order, word) in words.iter().enumerate() {
-        let label = if kind == SuggestionKind::Keyword {
-            word.to_uppercase()
-        } else {
-            (*word).to_owned()
-        };
-        candidates.push(Candidate {
-            suggestion: Suggestion {
-                label: label.clone(),
-                kind,
-                insert: label.clone(),
-                detail: kind.label().to_owned(),
-            },
-            search: label,
-            rank,
-            order: order as u32,
-        });
-    }
-}
-
-fn rank(candidates: Vec<Candidate>, prefix: &str) -> Vec<Suggestion> {
-    let mut ranked: Vec<(u8, Candidate)> = candidates
-        .into_iter()
-        .filter_map(|candidate| {
-            let match_rank = match_rank(prefix, &candidate.search)?;
-            Some((match_rank, candidate))
-        })
-        .collect();
-
-    ranked.sort_by(|(left_match, left), (right_match, right)| {
-        left_match
-            .cmp(right_match)
-            .then_with(|| left.rank.cmp(&right.rank))
-            .then_with(|| left.order.cmp(&right.order))
-            .then_with(|| {
-                left.suggestion
-                    .label
-                    .to_lowercase()
-                    .cmp(&right.suggestion.label.to_lowercase())
-            })
-            .then_with(|| left.suggestion.detail.cmp(&right.suggestion.detail))
+fn rank(mut candidates: Vec<Candidate>) -> Vec<Suggestion> {
+    candidates.sort_by_cached_key(|candidate| {
+        (
+            candidate.matched,
+            candidate.rank,
+            candidate.order,
+            candidate.suggestion.label.to_lowercase(),
+            candidate.suggestion.detail.clone(),
+        )
     });
 
     let mut seen = HashSet::new();
-    ranked
+    candidates
         .into_iter()
-        .filter_map(|(_, candidate)| {
+        .filter_map(|candidate| {
             let key = candidate.suggestion.label.to_lowercase();
             seen.insert(key).then_some(candidate.suggestion)
         })
@@ -409,17 +449,17 @@ fn rank(candidates: Vec<Candidate>, prefix: &str) -> Vec<Suggestion> {
         .collect()
 }
 
+/// Calidad de la coincidencia con un prefijo ya en minúsculas: exacta, prefijo o contenida.
 fn match_rank(prefix: &str, text: &str) -> Option<u8> {
     if prefix.is_empty() {
         return Some(0);
     }
-    let prefix = prefix.to_lowercase();
     let text = text.to_lowercase();
     if text == prefix {
         Some(0)
-    } else if text.starts_with(&prefix) {
+    } else if text.starts_with(prefix) {
         Some(1)
-    } else if text.contains(&prefix) {
+    } else if text.contains(prefix) {
         Some(2)
     } else {
         None
@@ -454,7 +494,12 @@ fn scan_tokens(sql: &str) -> Vec<SqlToken> {
                 .find("*/")
                 .map_or(sql.len(), |offset| index + 2 + offset + 2);
         } else if matches!(character, '\'' | '"' | '`') {
-            index = skip_quoted(sql, index, character);
+            let end = skip_quoted(sql, index, character);
+            // `"Pedidos"` nombra una tabla igual que `pedidos`; `'texto'` no.
+            if character != '\'' && end > index + 2 {
+                tokens.push(SqlToken::Word(sql[index + 1..end - 1].to_owned()));
+            }
+            index = end;
         } else if is_word(character) {
             let start = index;
             index += character.len_utf8();
@@ -658,6 +703,60 @@ mod tests {
         assert_eq!(next, "SELECT * FROM orders");
         assert_eq!(caret, next.len());
         assert_eq!(completion_prefix(sql, cursor), "ord");
+    }
+
+    /// Dos esquemas y nombres que PostgreSQL obliga a citar.
+    fn mixed() -> DatabaseDto {
+        let mut database = shop();
+        let mut other = database.schemas[0].clone();
+        database.schemas[0].name = "public".to_owned();
+        other.name = "Ventas".to_owned();
+        other.tables.truncate(1);
+        other.tables[0].name = "Order".to_owned();
+        database.schemas.push(other);
+        database
+    }
+
+    fn inserts(sql: &str, dialect: SqlDialect) -> Vec<String> {
+        let database = mixed();
+        suggest(sql, utf16_len(sql), Some(&database), dialect)
+            .into_iter()
+            .map(|suggestion| suggestion.insert)
+            .collect()
+    }
+
+    #[test]
+    fn f_06_2_a_written_schema_is_not_repeated() {
+        assert!(inserts("SELECT * FROM public.ord", SqlDialect::Postgres)
+            .contains(&"orders".to_owned()));
+        assert!(inserts("SELECT * FROM ord", SqlDialect::Postgres)
+            .contains(&"public.orders".to_owned()));
+        assert!(inserts("SELECT * FROM \"Ventas\".", SqlDialect::Postgres)
+            .contains(&"\"Order\"".to_owned()));
+    }
+
+    #[test]
+    fn f_06_2_identifiers_are_quoted_per_dialect() {
+        assert!(inserts("SELECT * FROM Ord", SqlDialect::Postgres)
+            .contains(&"\"Ventas\".\"Order\"".to_owned()));
+        assert!(
+            inserts("SELECT * FROM Ord", SqlDialect::MySql).contains(&"Ventas.`Order`".to_owned())
+        );
+
+        // La comilla ya abierta no se duplica.
+        let sql = "SELECT * FROM Ventas.\"Ord";
+        let suggestion = suggest(sql, sql.len(), Some(&mixed()), SqlDialect::Postgres).remove(0);
+        let (next, _) = apply_suggestion(sql, sql.len(), &suggestion);
+        assert_eq!(next, "SELECT * FROM Ventas.\"Order\"");
+    }
+
+    #[test]
+    fn f_06_2_a_word_already_written_does_not_capture_enter() {
+        let database = database();
+        let sql = "SELECT * FROM orders";
+        let list = suggest(sql, sql.len(), Some(&database), SqlDialect::Postgres);
+        assert!(already_written(sql, sql.len(), &list[0]));
+        assert!(!already_written("SELECT * FROM ord", 17, &list[0]));
     }
 
     #[test]

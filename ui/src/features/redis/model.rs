@@ -4,6 +4,8 @@
 //! y acumulación de páginas de `SCAN`. Sin señales ni E/S para poder probarla con tests puros
 //! de Rust (`cargo test --lib`).
 
+use std::collections::HashSet;
+
 use arka_db_contract::redis::{RedisKeyDto, RedisKeyPageDto};
 
 use crate::i18n::t;
@@ -112,6 +114,12 @@ pub fn format_score(score: f64) -> String {
     }
 }
 
+/// Patrón que se envía con una búsqueda; vacío equivale a no filtrar.
+pub fn submitted_pattern(typed: &str) -> Option<String> {
+    let typed = typed.trim();
+    (!typed.is_empty()).then(|| typed.to_owned())
+}
+
 /// Acumula páginas de `SCAN` sin duplicar claves (el servidor puede repetirlas entre páginas).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KeyList {
@@ -147,11 +155,12 @@ impl KeyList {
 
     /// Incorpora una página. El cursor 0 marca el final del recorrido.
     pub fn apply(&mut self, page: RedisKeyPageDto) {
+        let mut known: HashSet<String> = self.keys.iter().map(|key| key.key.clone()).collect();
         for key in page.keys {
-            if self.keys.iter().any(|known| known.key == key.key) {
-                self.duplicates = self.duplicates.saturating_add(1);
-            } else {
+            if known.insert(key.key.clone()) {
                 self.keys.push(key);
+            } else {
+                self.duplicates = self.duplicates.saturating_add(1);
             }
         }
         self.cursor = page.cursor;
@@ -396,6 +405,12 @@ mod tests {
             keys: keys.iter().map(|key| self::key(key)).collect(),
             scanned,
         }
+    }
+
+    #[test]
+    fn f_10_1_the_submitted_pattern_is_trimmed_and_blank_means_everything() {
+        assert_eq!(submitted_pattern(" user:* "), Some("user:*".to_owned()));
+        assert_eq!(submitted_pattern("  "), None);
     }
 
     #[test]

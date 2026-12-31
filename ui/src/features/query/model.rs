@@ -10,6 +10,7 @@ use arka_db_contract::query::{
 use arka_db_contract::ErrorDto;
 
 use crate::i18n::{t, tf};
+use crate::ipc::error_text;
 
 /// Alto fijo de una fila del grid, en píxeles. Debe coincidir con `.query-grid tbody td` en
 /// `styles/query.css`: la virtualización calcula el rango visible con este valor.
@@ -500,7 +501,7 @@ pub fn statement_status(statements: &[QueryStatementDto]) -> Option<String> {
         let detail = failed
             .error
             .as_ref()
-            .map(|error| error.message.clone())
+            .map(error_text)
             .unwrap_or_else(|| t("query.statement.failed_detail").to_owned());
         return Some(tf(
             "query.statement.failed",
@@ -594,6 +595,26 @@ pub fn execution_sql<'a>(sql: &'a str, selection: &'a str, all: bool) -> (&'a st
     }
 }
 
+/// Lo que `Esc` cierra en el panel de consulta antes de que nadie pueda abandonar la base.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueryEscape {
+    CancelConfirmation,
+    CancelRun,
+}
+
+/// `taken`: otro control ya atendió la tecla o hay un diálogo modal encima.
+pub fn query_escape(taken: bool, confirming: bool, running: bool) -> Option<QueryEscape> {
+    if taken {
+        None
+    } else if confirming {
+        Some(QueryEscape::CancelConfirmation)
+    } else if running {
+        Some(QueryEscape::CancelRun)
+    } else {
+        None
+    }
+}
+
 /// Valida la confirmación del desbloqueo de escritura: debe ser el nombre exacto de la conexión.
 ///
 /// Se ignoran los espacios de los extremos, pero no mayúsculas ni el interior del nombre.
@@ -612,6 +633,20 @@ pub fn unlock_confirmation(connection_name: &str, input: &str) -> Result<(), &'s
 mod tests {
     use super::*;
     use arka_db_contract::query::StatementPreviewDto;
+
+    #[test]
+    fn f_07_8_escape_cancels_the_confirmation_before_leaving_the_database() {
+        assert_eq!(
+            query_escape(false, true, false),
+            Some(QueryEscape::CancelConfirmation)
+        );
+        assert_eq!(
+            query_escape(false, false, true),
+            Some(QueryEscape::CancelRun)
+        );
+        assert_eq!(query_escape(false, false, false), None);
+        assert_eq!(query_escape(true, true, true), None);
+    }
 
     #[test]
     fn f_06_4_detects_destructive_sql_conservatively() {

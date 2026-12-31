@@ -186,7 +186,8 @@ pub fn Constellation() -> impl IntoView {
     let focus_cluster = RwSignal::new(None::<usize>);
     let tip = RwSignal::new(None::<(f64, f64, String, String, bool)>);
     let live = RwSignal::new(String::new());
-    let legend_open = RwSignal::new(true);
+    // Plegada de inicio: abierta tapa la última fila de servidores en ventanas pequeñas.
+    let legend_open = RwSignal::new(false);
 
     let stage = NodeRef::<leptos::html::Div>::new();
     let canvas = NodeRef::<leptos::html::Canvas>::new();
@@ -343,9 +344,16 @@ pub fn Constellation() -> impl IntoView {
 
     // Pinta un fotograma; devuelve `true` si hay una animación en curso.
     let render = move || -> bool {
-        let Some(element) = canvas.get_untracked() else {
+        let Some(element) = canvas.try_get_untracked().flatten() else {
             return false;
         };
+        // Detrás de una base abierta no se ve: solo se termina el tránsito de entrada.
+        let covered = workspace.open.with_untracked(Option::is_some);
+        let in_transit = motion.with_value(|motion| motion.camera.is_some())
+            || entering.with_value(Option::is_some);
+        if covered && !in_transit {
+            return false;
+        }
         let (width, height, ratio) = size.get_value();
         if width <= 0.0 || height <= 0.0 {
             return false;
@@ -471,6 +479,8 @@ pub fn Constellation() -> impl IntoView {
         sky_version.track();
         tick.track();
         workspace.refreshing.track();
+        // Al volver al mapa se pinta lo que cambió mientras estaba tapado.
+        workspace.open.track();
         // Los rótulos del lienzo se traducen al pintar: cambiar de idioma repinta.
         let _ = crate::i18n::language();
         if pending.get_value() {
@@ -525,7 +535,7 @@ pub fn Constellation() -> impl IntoView {
     );
     Effect::new(move |_| {
         request_animation_frame(move || {
-            let Some(element) = stage.get_untracked() else {
+            let Some(element) = stage.try_get_untracked().flatten() else {
                 return;
             };
             if resize_observer.with_value(Option::is_some) {
@@ -994,7 +1004,13 @@ pub fn Constellation() -> impl IntoView {
                     class="button button--ghost sky-tool"
                     aria-expanded=move || legend_open.get().to_string()
                     aria-controls="sky-legend"
-                    on:click=move |_| legend_open.update(|open| *open = !*open)
+                    on:click=move |_| {
+                        legend_open.update(|open| *open = !*open);
+                        // Deja libre (o recupera) el hueco de la leyenda.
+                        if !user_moved.get_value() {
+                            fit_all(true);
+                        }
+                    }
                 >
                     <svg class="sky-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
                         <circle cx="4" cy="4.5" r="2.5" />

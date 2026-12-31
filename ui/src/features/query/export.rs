@@ -7,7 +7,9 @@
 
 use arka_db_contract::query::{CellValueDto, ColumnMetaDto};
 
+use super::editor::SqlDialect;
 use super::model::cell_text;
+use super::sql_text::quote_identifier;
 use crate::features::download::build_filename;
 
 pub use crate::features::download::download;
@@ -57,19 +59,21 @@ impl ExportFormat {
 
 /// Serializa las filas en el formato pedido.
 ///
-/// `table` solo se usa en SQL; si viene vacío se cae a `query_result`. Las filas con menos
+/// `table` son los segmentos del nombre (`["esquema", "tabla"]`) y solo se usa en SQL, citado
+/// según `dialect`; si viene vacío se cae a `query_result`. Las filas con menos
 /// celdas que columnas se completan con `NULL` para que nunca se desalineen los campos.
 pub fn export_rows(
     columns: &[ColumnMetaDto],
     rows: &[Vec<CellValueDto>],
-    table: &str,
+    table: &[String],
+    dialect: SqlDialect,
     format: ExportFormat,
 ) -> String {
     match format {
         ExportFormat::Csv => to_csv(columns, rows),
         ExportFormat::Json => to_json(columns, rows),
         ExportFormat::Ndjson => to_ndjson(columns, rows),
-        ExportFormat::SqlInsert => to_sql_insert(columns, rows, table),
+        ExportFormat::SqlInsert => to_sql_insert(columns, rows, table, dialect),
     }
 }
 
@@ -199,27 +203,34 @@ fn json_value(value: &CellValueDto) -> String {
 
 /* SQL ------------------------------------------------------------------- */
 
-fn to_sql_insert(columns: &[ColumnMetaDto], rows: &[Vec<CellValueDto>], table: &str) -> String {
+fn to_sql_insert(
+    columns: &[ColumnMetaDto],
+    rows: &[Vec<CellValueDto>],
+    table: &[String],
+    dialect: SqlDialect,
+) -> String {
     if columns.is_empty() || rows.is_empty() {
         return String::new();
     }
-    let table = table.trim();
     let table = if table.is_empty() {
-        "query_result"
+        quote_identifier("query_result", dialect)
     } else {
         table
+            .iter()
+            .map(|part| quote_identifier(part, dialect))
+            .collect::<Vec<_>>()
+            .join(".")
     };
-    let table = quote_qualified(table);
     let names = columns
         .iter()
-        .map(|column| quote_identifier(&column.name))
+        .map(|column| quote_identifier(&column.name, dialect))
         .collect::<Vec<_>>()
         .join(", ");
 
     let mut out = String::new();
     for row in rows {
         let values = (0..columns.len())
-            .map(|index| sql_literal(cell(row, index)))
+            .map(|index| sql_literal(cell(row, index), dialect))
             .collect::<Vec<_>>()
             .join(", ");
         out.push_str(&format!(
@@ -229,20 +240,7 @@ fn to_sql_insert(columns: &[ColumnMetaDto], rows: &[Vec<CellValueDto>], table: &
     out
 }
 
-/// Cita un identificador SQL con comillas dobles, duplicando las internas.
-pub fn quote_identifier(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
-}
-
-/// Cita cada segmento de un nombre cualificado (`schema.table`).
-fn quote_qualified(name: &str) -> String {
-    name.split('.')
-        .map(quote_identifier)
-        .collect::<Vec<_>>()
-        .join(".")
-}
-
-fn sql_literal(value: &CellValueDto) -> String {
+fn sql_literal(value: &CellValueDto, dialect: SqlDialect) -> String {
     match value {
         CellValueDto::Null => "NULL".to_owned(),
         CellValueDto::Bool(true) => "TRUE".to_owned(),
@@ -252,32 +250,51 @@ fn sql_literal(value: &CellValueDto) -> String {
         CellValueDto::Float(_) => "NULL".to_owned(),
         CellValueDto::Decimal(value) if is_number_literal(value) => value.clone(),
         CellValueDto::Decimal(value) | CellValueDto::Text(value) | CellValueDto::Json(value) => {
-            sql_string(value)
+            sql_string(value, dialect)
         }
-        CellValueDto::Bytes(value) => sql_bytes(value),
+        CellValueDto::Bytes(value) => sql_bytes(value, dialect),
         CellValueDto::Date(value) | CellValueDto::Time(value) | CellValueDto::Timestamp(value) => {
-            sql_string(value)
+            sql_string(value, dialect)
         }
     }
 }
 
-fn sql_string(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
+fn is_mysql(dialect: SqlDialect) -> bool {
+    matches!(dialect, SqlDialect::MySql | SqlDialect::MariaDb)
 }
 
-/// Bytes como `X'...'`; si el motor ya entregó hexadecimal se respeta, si no se codifica UTF-8.
-fn sql_bytes(value: &str) -> String {
-    if !value.is_empty()
-        && value.len().is_multiple_of(2)
-        && value.chars().all(|character| character.is_ascii_hexdigit())
-    {
-        return format!("X'{}'", value.to_ascii_lowercase());
+/// Cadena SQL. En MySQL y MariaDB la barra invertida escapa: sin duplicarla se perdería.
+fn sql_string(value: &str, dialect: SqlDialect) -> String {
+    let value = value.replace('\'', "''");
+    if is_mysql(dialect) {
+        format!("'{}'", value.replace('\\', "\\\\"))
+    } else {
+        format!("'{value}'")
     }
-    let hex = value
-        .bytes()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    format!("X'{hex}'")
+}
+
+/// Bytes como literal del motor (`X'…'`, o `'\x…'::bytea` en PostgreSQL, donde `X'…'` son bits).
+///
+/// Si el motor ya entregó hexadecimal (`0x…`, `\x…` o sin prefijo) se respeta; si no, se codifica.
+fn sql_bytes(value: &str, dialect: SqlDialect) -> String {
+    let digits = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("\\x"))
+        .unwrap_or(value);
+    let hex = if digits.len().is_multiple_of(2)
+        && digits
+            .chars()
+            .all(|character| character.is_ascii_hexdigit())
+    {
+        digits.to_ascii_lowercase()
+    } else {
+        value.bytes().map(|byte| format!("{byte:02x}")).collect()
+    };
+    if dialect == SqlDialect::Postgres {
+        format!("'\\x{hex}'::bytea")
+    } else {
+        format!("X'{hex}'")
+    }
 }
 
 /// Número decimal seguro para incrustar sin comillas (`-12.3400`, `+3`, `.5`).
@@ -328,7 +345,13 @@ mod tests {
         ];
 
         assert_eq!(
-            export_rows(&columns, &rows, "orders", ExportFormat::Csv),
+            export_rows(
+                &columns,
+                &rows,
+                &["orders".to_owned()],
+                SqlDialect::Generic,
+                ExportFormat::Csv
+            ),
             "id,name,note\n1,\"a,b\",\n2,\"say \"\"hi\"\"\",\"line1\nline2\"\n",
         );
     }
@@ -352,12 +375,24 @@ mod tests {
         ];
 
         assert_eq!(
-            export_rows(&columns, &rows, "orders", ExportFormat::Json),
+            export_rows(
+                &columns,
+                &rows,
+                &["orders".to_owned()],
+                SqlDialect::Generic,
+                ExportFormat::Json
+            ),
             "[{\"id\":1,\"ok\":true,\"price\":\"12.50\",\"name\":\"a \\\"b\\\"\\n\"},\
              {\"id\":null,\"ok\":false,\"price\":1.5,\"name\":null}]",
         );
 
-        let ndjson = export_rows(&columns, &rows, "orders", ExportFormat::Ndjson);
+        let ndjson = export_rows(
+            &columns,
+            &rows,
+            &["orders".to_owned()],
+            SqlDialect::Generic,
+            ExportFormat::Ndjson,
+        );
         let lines: Vec<&str> = ndjson.lines().collect();
         assert_eq!(lines.len(), 2);
         assert!(lines[0].starts_with("{\"id\":1,"));
@@ -389,7 +424,13 @@ mod tests {
             ],
         ];
 
-        let sql = export_rows(&columns, &rows, "public.orders", ExportFormat::SqlInsert);
+        let sql = export_rows(
+            &columns,
+            &rows,
+            &["public".to_owned(), "orders".to_owned()],
+            SqlDialect::Sqlite,
+            ExportFormat::SqlInsert,
+        );
         assert_eq!(
             sql.matches("INSERT INTO").count(),
             2,
@@ -412,19 +453,43 @@ mod tests {
     fn f_16_empty_results_still_emit_headers_but_no_sql() {
         let columns = columns(&["id"]);
         assert_eq!(
-            export_rows(&columns, &[], "orders", ExportFormat::Csv),
+            export_rows(
+                &columns,
+                &[],
+                &["orders".to_owned()],
+                SqlDialect::Generic,
+                ExportFormat::Csv
+            ),
             "id\n"
         );
         assert_eq!(
-            export_rows(&columns, &[], "orders", ExportFormat::Json),
+            export_rows(
+                &columns,
+                &[],
+                &["orders".to_owned()],
+                SqlDialect::Generic,
+                ExportFormat::Json
+            ),
             "[]"
         );
         assert_eq!(
-            export_rows(&columns, &[], "orders", ExportFormat::Ndjson),
+            export_rows(
+                &columns,
+                &[],
+                &["orders".to_owned()],
+                SqlDialect::Generic,
+                ExportFormat::Ndjson
+            ),
             ""
         );
         assert_eq!(
-            export_rows(&columns, &[], "orders", ExportFormat::SqlInsert),
+            export_rows(
+                &columns,
+                &[],
+                &["orders".to_owned()],
+                SqlDialect::Generic,
+                ExportFormat::SqlInsert
+            ),
             ""
         );
     }
@@ -460,17 +525,51 @@ mod tests {
 
     #[test]
     fn f_16_sql_literals_edge_cases() {
-        assert_eq!(sql_literal(&CellValueDto::Float(f64::NAN)), "NULL");
         assert_eq!(
-            sql_literal(&CellValueDto::Decimal("-3.5".to_owned())),
+            sql_literal(&CellValueDto::Float(f64::NAN), SqlDialect::Generic),
+            "NULL"
+        );
+        assert_eq!(
+            sql_literal(
+                &CellValueDto::Decimal("-3.5".to_owned()),
+                SqlDialect::Generic
+            ),
             "-3.5"
         );
         assert_eq!(
-            sql_literal(&CellValueDto::Decimal("no-num".to_owned())),
+            sql_literal(
+                &CellValueDto::Decimal("no-num".to_owned()),
+                SqlDialect::Generic
+            ),
             "'no-num'"
         );
-        assert_eq!(sql_literal(&CellValueDto::Bytes("".to_owned())), "X''");
-        assert_eq!(sql_literal(&CellValueDto::Bytes("é".to_owned())), "X'c3a9'");
-        assert_eq!(quote_identifier("a\"b"), "\"a\"\"b\"");
+        assert_eq!(
+            sql_literal(&CellValueDto::Bytes("".to_owned()), SqlDialect::Generic),
+            "X''"
+        );
+        assert_eq!(
+            sql_literal(&CellValueDto::Bytes("é".to_owned()), SqlDialect::Generic),
+            "X'c3a9'"
+        );
+    }
+
+    #[test]
+    fn f_16_mysql_inserts_use_backticks_and_escape_backslashes() {
+        let columns = columns(&["ruta", "raw"]);
+        let rows = vec![vec![
+            CellValueDto::Text("C:\\tmp\\it's".to_owned()),
+            CellValueDto::Bytes("0xDEAD".to_owned()),
+        ]];
+        let table = ["shop".to_owned(), "files".to_owned()];
+        let export =
+            |dialect| export_rows(&columns, &rows, &table, dialect, ExportFormat::SqlInsert);
+        assert_eq!(
+            export(SqlDialect::MySql),
+            "INSERT INTO `shop`.`files` (`ruta`, `raw`) VALUES ('C:\\\\tmp\\\\it''s', X'dead');\n"
+        );
+        assert_eq!(
+            export(SqlDialect::Postgres),
+            "INSERT INTO \"shop\".\"files\" (\"ruta\", \"raw\") VALUES ('C:\\tmp\\it''s', '\\xdead'::bytea);\n"
+        );
     }
 }

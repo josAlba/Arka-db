@@ -45,6 +45,8 @@ struct HealthState {
     error: RwSignal<Option<String>>,
     loading: RwSignal<bool>,
     history: RwSignal<History>,
+    /// Conexión con una lectura en vuelo: el sondeo no apila peticiones sobre un motor lento.
+    in_flight: StoredValue<Option<String>>,
 }
 
 impl HealthState {
@@ -54,7 +56,16 @@ impl HealthState {
             error: RwSignal::new(None),
             loading: RwSignal::new(true),
             history: RwSignal::new(History::default()),
+            in_flight: StoredValue::new(None),
         }
+    }
+
+    /// Olvida la conexión anterior: sus cifras no pueden quedar bajo el nombre de otra.
+    fn reset(self) {
+        self.snapshot.set(None);
+        self.error.set(None);
+        self.history.set(History::default());
+        self.in_flight.set_value(None);
     }
 
     /// Lee `health.snapshot` y acumula una muestra para las sparklines.
@@ -64,13 +75,34 @@ impl HealthState {
             self.loading.set(false);
             return;
         }
+        if self
+            .in_flight
+            .with_value(|current| current.as_deref() == Some(connection.as_str()))
+        {
+            return;
+        }
+        self.in_flight.set_value(Some(connection.clone()));
         self.loading.set(true);
         spawn_local(async move {
             let result = ipc::health(connection.clone()).await;
+            let current = self
+                .in_flight
+                .try_update_value(|current| {
+                    let mine = current.as_deref() == Some(connection.as_str());
+                    if mine {
+                        *current = None;
+                    }
+                    mine
+                })
+                .unwrap_or(false);
+            if !current {
+                return;
+            }
             // Si la base cambió mientras se leía, la respuesta ya no aplica.
             let same_connection = workspace
                 .open
-                .get_untracked()
+                .try_get_untracked()
+                .flatten()
                 .is_some_and(|db| db.connection == connection);
             if !same_connection {
                 return;
@@ -132,7 +164,7 @@ impl QueryList {
         let connection = db.connection;
         spawn_local(async move {
             let result = ipc::query_stats(connection, window.minutes(), order, QUERY_PAGE, 0).await;
-            if self.seq.get_untracked() != sequence {
+            if self.seq.try_get_untracked() != Some(sequence) {
                 return;
             }
             match result {
@@ -237,7 +269,7 @@ pub fn HealthDialog() -> impl IntoView {
     // Foco inicial en el diálogo; `Esc` lo cierra desde cualquier punto.
     Effect::new(move |_| {
         request_animation_frame(move || {
-            if let Some(dialog) = dialog_ref.get_untracked() {
+            if let Some(dialog) = dialog_ref.try_get_untracked().flatten() {
                 let _ = dialog.focus();
             }
         });
@@ -253,31 +285,59 @@ pub fn HealthDialog() -> impl IntoView {
     on_cleanup(move || escape.remove());
 
     // Al abrir se carga el snapshot y se refresca cada 15 s; el intervalo se cancela al cerrar.
+    // Cambiar de base dentro de la misma conexión no reinicia nada: la salud es del servidor.
+    let connection = Memo::new(move |_| {
+        workspace
+            .open
+            .with(|db| Some(db.as_ref()?.connection.clone()))
+    });
     Effect::new(move |_| {
-        let Some(db) = workspace.open.get() else {
+        let Some(connection) = connection.get() else {
             close();
             return;
         };
-        let connection = db.connection;
+        state.reset();
         state.load(workspace, connection.clone());
         if let Some(handle) = timer.get_value() {
             handle.clear();
         }
         if let Ok(handle) = set_interval_with_handle(
-            move || state.load(workspace, connection.clone()),
+            move || {
+                // Con la ventana oculta nadie mira: no se molesta al servidor.
+                if !document().hidden() {
+                    state.load(workspace, connection.clone());
+                }
+            },
             Duration::from_millis(REFRESH_MS),
         ) {
             timer.set_value(Some(handle));
         }
     });
+    let visible = window_event_listener_untyped("visibilitychange", move |_| {
+        if document().hidden() {
+            return;
+        }
+        if let Some(connection) = connection.try_get_untracked().flatten() {
+            state.load(workspace, connection);
+        }
+    });
+    on_cleanup(move || visible.remove());
     on_cleanup(move || {
         if let Some(handle) = timer.get_value() {
             handle.clear();
         }
     });
 
-    // La primera página se pide al entrar en «Consultas» y al cambiar ventana u orden.
+    // Las consultas de otra conexión no pueden seguir a la vista mientras llegan las nuevas.
     Effect::new(move |_| {
+        connection.track();
+        queries.page.set(None);
+        queries.error.set(None);
+    });
+
+    // La primera página se pide al entrar en «Consultas» y al cambiar conexión, ventana u orden.
+    Effect::new(move |_| {
+        connection.track();
         if tab.get() != HealthTab::Queries {
             return;
         }
@@ -324,9 +384,9 @@ pub fn HealthDialog() -> impl IntoView {
         tab.set(next);
         request_animation_frame(move || {
             let target = if next == HealthTab::Summary {
-                summary_tab_ref.get_untracked()
+                summary_tab_ref.try_get_untracked().flatten()
             } else {
-                queries_tab_ref.get_untracked()
+                queries_tab_ref.try_get_untracked().flatten()
             };
             if let Some(button) = target {
                 let _ = button.focus();
@@ -679,6 +739,7 @@ pub fn HealthDialog() -> impl IntoView {
                                 let rows = format_count(stat.rows);
                                 let last = last_seen_text(stat.last_seen, now);
                                 let sql_for_editor = stat.sql_redacted.clone();
+                                let database = stat.database.clone();
                                 let open_label = tf("health.queries.open", &[("sql", &truncate_chars(&full, 40))]);
                                 view! {
                                     <tr>
@@ -696,7 +757,9 @@ pub fn HealthDialog() -> impl IntoView {
                                                 class="button button--ghost"
                                                 aria-label=open_label
                                                 on:click=move |_| {
-                                                    workspace.editor_sql.set(Some(sql_for_editor.clone()));
+                                                    // La consulta puede ser de otra base del mismo servidor.
+                                                    let connection = connection.get_untracked();
+                                                    workspace.open_in_editor(connection, database.clone(), sql_for_editor.clone());
                                                     workspace.health_open.set(false);
                                                 }
                                             >

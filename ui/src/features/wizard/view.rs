@@ -8,9 +8,10 @@ use arka_db_contract::driver::{DriverDescriptorDto, DriverStatusDto, EngineFamil
 use leptos::prelude::*;
 
 use super::catalog;
-use super::dialog::{check_icon, close_icon, lock_icon, tab_trap};
-use super::model::{Form, SshMethod, Step};
+use super::dialog::{check_icon, close_icon, lock_icon, tab_trap, ConfirmDialog};
+use super::model::{negotiates_tls, Form, SshMethod, Step};
 use crate::features::icons::{engine, ConnectionIcon, CUSTOM};
+use crate::features::keys::on_document_keydown;
 use crate::features::logos::{self, Logo};
 use crate::features::map::{Dialog, Workspace};
 use crate::features::tree::model::display_environment_label;
@@ -456,7 +457,7 @@ fn server_step(form: RwSignal<Form>) -> AnyView {
             form,
             t("wizard.field.file"),
             "text",
-            "/ruta/a/mi-base.db",
+            t("wizard.field.file_placeholder"),
             |form| &form.path,
             |form, value| form.path = value,
         )
@@ -478,7 +479,7 @@ fn server_step(form: RwSignal<Form>) -> AnyView {
         _ => t("wizard.field.database_optional"),
     };
     // «Si se puede» solo tiene sentido donde el protocolo lo negocia.
-    let negotiates = matches!(kind, Kind::Mysql | Kind::Mariadb | Kind::Postgres);
+    let negotiates = negotiates_tls(kind);
 
     // Memo: los campos solo se recrean al cambiar de método, no en cada tecla.
     let method = Memo::new(move |_| form.with(|form| form.ssh_method));
@@ -499,7 +500,7 @@ fn server_step(form: RwSignal<Form>) -> AnyView {
         {input(form, database_label, "text", "", |f| &f.database, |f, v| f.database = v)}
         <div class="wz-field" class:wz-no-prefer=!negotiates>
             <span>{move || t("wizard.field.tls")}</span>
-            {choice(form, TLS, |f| f.tls, |f, v| f.tls = v)}
+            {choice(form, TLS, |f| f.tls, Form::set_tls)}
         </div>
         <label class="wz-toggle">
             <input
@@ -716,7 +717,7 @@ fn summary_step(form: RwSignal<Form>) -> impl IntoView {
                     <span class="wz-summary__target">{target}</span>
                 </p>
                 <p>{display_environment_label(draft.environment, draft.environment_label.as_deref())}</p>
-                {draft.read_only.unwrap_or(false).then(|| view! { <p>{lock_icon()}t("sidebar.read_only")</p> })}
+                {draft.read_only.unwrap_or(false).then(|| view! { <p>{lock_icon()} {move || t("sidebar.read_only")}</p> })}
                 {tunnel.map(|tunnel| view! { <p>{tf("wizard.summary.tunnel", &[("tunnel", &tunnel)])}</p> })}
                 {has_secret.then(|| view! { <p>{move || t("wizard.summary.keychain")}</p> })}
             </div>
@@ -760,6 +761,8 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
             ..Form::default()
         })
         .unwrap_or_default();
+    // Lo guardado (o el formulario vacío): si no ha cambiado, cerrar no pierde nada.
+    let baseline = StoredValue::new(initial.clone());
     let form = RwSignal::new(initial);
     let step = RwSignal::new(Step::Engine);
     let outcome = RwSignal::new(None::<Outcome>);
@@ -767,6 +770,14 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
     let loading = RwSignal::new(editing.is_some());
     let loaded = RwSignal::new(editing.is_none());
     let close = move || workspace.dialog.set(None);
+    let confirm_close = RwSignal::new(false);
+    let saving = StoredValue::new(false);
+    // Cada cambio del formulario y cada prueba suben el turno: un resultado tardío se descarta.
+    let test_turn = StoredValue::new(0_u64);
+    let next_turn = move || {
+        test_turn.update_value(|turn| *turn = turn.wrapping_add(1));
+        test_turn.get_value()
+    };
     // Confirmación al guardar una conexión nueva: nombre guardado mientras se muestra.
     let saved = RwSignal::new(None::<String>);
     let dialog_ref = NodeRef::<leptos::html::Div>::new();
@@ -776,7 +787,9 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
         wasm_bindgen_futures::spawn_local(async move {
             match ipc::read_connection(id).await {
                 Ok(detail) => {
-                    form.set(Form::from_detail(&detail));
+                    let detail = Form::from_detail(&detail);
+                    baseline.set_value(detail.clone());
+                    form.set(detail);
                     loaded.set(true);
                 }
                 Err(error) => {
@@ -791,16 +804,22 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
     Effect::new(move |previous: Option<()>| {
         form.track();
         if previous.is_some() {
-            outcome.set(None);
+            next_turn();
+            if !saving.get_value() {
+                outcome.set(None);
+            }
         }
     });
 
+    let tested = StoredValue::new(editing.clone());
     let test = move |_| {
         let draft = form.with_untracked(Form::draft);
+        let turn = next_turn();
+        let connection = tested.get_value();
         outcome.set(Some(Outcome::Busy(t("wizard.testing"))));
         wasm_bindgen_futures::spawn_local(async move {
             let engine_name = engine(draft.engine).1;
-            let result = match ipc::test_connection(draft).await {
+            let result = match ipc::test_connection(draft, connection).await {
                 Ok(test) => Outcome::Good(tf(
                     "wizard.test.ok",
                     &[
@@ -812,8 +831,10 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
                 )),
                 Err(error) => Outcome::Bad(error.message().to_owned()),
             };
-            // El diálogo puede haberse cerrado mientras tanto.
-            let _ = outcome.try_set(Some(result));
+            // El diálogo puede haberse cerrado, o el formulario ya no es el que se probó.
+            if test_turn.try_get_value() == Some(turn) {
+                outcome.set(Some(result));
+            }
         });
     };
 
@@ -825,7 +846,10 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
             let editing = editing.clone();
             let draft = form.with_untracked(Form::draft);
             let creating = appearance.is_none() && editing.is_none();
+            next_turn();
+            saving.set_value(true);
             outcome.set(Some(Outcome::Busy(t("wizard.saving"))));
+            let edited = editing.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 let result = match (appearance, editing) {
                     (Some(id), _) => ipc::update_appearance(id, draft.color, draft.icon)
@@ -836,8 +860,13 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
                         .map(|_| None),
                     (None, None) => ipc::create_connection(draft.clone()).await.map(Some),
                 };
+                saving.set_value(false);
                 match result {
                     Ok(id) => {
+                        // El catálogo leído puede ser de otro servidor u otra base.
+                        if let Some(edited) = edited {
+                            workspace.forget_connection(&edited);
+                        }
                         workspace.refresh();
                         if let (true, Some(id)) = (creating, id) {
                             workspace.add_pending_connection(
@@ -848,7 +877,8 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
                             );
                             let _ = outcome.try_set(None);
                             let _ = saved.try_set(Some(draft.name.clone()));
-                        } else {
+                        } else if saved.try_get_untracked().is_some() {
+                            // Solo si este diálogo sigue abierto: podría haber otro.
                             workspace.dialog.set(None);
                         }
                     }
@@ -860,12 +890,23 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
         }
     };
 
-    let escape = window_event_listener(leptos::ev::keydown, move |event| {
-        if event.key() == "Escape" {
+    // Cancelar, Esc y el fondo preguntan antes de tirar lo que se ha escrito.
+    let request_close = move || {
+        let dirty = saved.with_untracked(Option::is_none)
+            && form.with_untracked(|form| baseline.with_value(|baseline| form != baseline));
+        if dirty {
+            confirm_close.set(true);
+        } else {
             close();
         }
+    };
+    on_document_keydown(move |event| {
+        if event.key() == "Escape" && !event.default_prevented() && !confirm_close.get_untracked() {
+            event.prevent_default();
+            event.stop_propagation();
+            request_close();
+        }
     });
-    on_cleanup(move || escape.remove());
 
     let busy = move || loading.get() || matches!(outcome.get(), Some(Outcome::Busy(_)));
     let status = move || {
@@ -894,7 +935,7 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
             </header>
             <div class="wz-body">{look_fields(form)} {status}</div>
             <footer class="wz-footer">
-                <button type="button" class="button button--ghost" on:click=move |_| close()>{move || t("common.cancel")}</button>
+                <button type="button" class="button button--ghost" on:click=move |_| request_close()>{move || t("common.cancel")}</button>
                 <button type="button" class="button button--primary" disabled=busy on:click=save>{move || t("common.save")}</button>
             </footer>
         }
@@ -914,7 +955,7 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
                     {move || t("wizard.edit.lead")}
                 </p>
                 <p class="wz-hint">
-                    {move || format!("Motor: {}", engine(form.with(|form| form.engine)).1)}
+                    {move || tf("wizard.edit.engine", &[("engine", engine(form.with(|form| form.engine)).1)])}
                 </p>
             </header>
             <div class="wz-body">
@@ -929,7 +970,7 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
                 {status}
             </div>
             <footer class="wz-footer">
-                <button type="button" class="button button--ghost" on:click=move |_| close()>{move || t("common.cancel")}</button>
+                <button type="button" class="button button--ghost" on:click=move |_| request_close()>{move || t("common.cancel")}</button>
                 <span class="wz-footer__hint">{problem}</span>
                 <button type="button" class="button" disabled=busy on:click=test>
                     {move || t("wizard.test")}
@@ -986,7 +1027,7 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
                 {status}
             </div>
             <footer class="wz-footer">
-                <button type="button" class="button button--ghost" on:click=move |_| close()>{move || t("common.cancel")}</button>
+                <button type="button" class="button button--ghost" on:click=move |_| request_close()>{move || t("common.cancel")}</button>
                 <span class="wz-footer__hint">{problem}</span>
                 <Show when=move || step.get() != Step::Engine>
                     <button type="button" class="button" on:click=move |_| {
@@ -1024,6 +1065,7 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
 
     let compact = appearance.is_some();
     let add_another = move |_| {
+        baseline.set_value(Form::default());
         form.set(Form::default());
         step.set(Step::Engine);
         outcome.set(None);
@@ -1032,7 +1074,7 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
     let saved_view = move || {
         saved.get().map(|name| {
             request_animation_frame(move || {
-                if let Some(button) = done_ref.get_untracked() {
+                if let Some(button) = done_ref.try_get_untracked().flatten() {
                     let _ = button.focus();
                 }
             });
@@ -1059,7 +1101,7 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
 
     // Foco inicial dentro del diálogo para que Tab quede atrapado desde el principio.
     request_animation_frame(move || {
-        if let Some(dialog) = dialog_ref.get_untracked() {
+        if let Some(dialog) = dialog_ref.try_get_untracked().flatten() {
             let _ = dialog.focus();
         }
     });
@@ -1067,7 +1109,7 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
     view! {
         <div class="wz-backdrop" on:click=move |_| {
             if !busy() {
-                close();
+                request_close();
             }
         }>
             <div
@@ -1087,5 +1129,15 @@ pub fn ConnectionDialog(dialog: Dialog) -> impl IntoView {
                 {saved_view}
             </div>
         </div>
+        <Show when=move || confirm_close.get()>
+            <ConfirmDialog
+                title="wizard.leave.title"
+                body="wizard.leave.body"
+                confirm="wizard.leave.discard"
+                keep="wizard.leave.keep"
+                on_confirm=Callback::new(move |_| close())
+                on_keep=Callback::new(move |_| confirm_close.set(false))
+            />
+        </Show>
     }
 }

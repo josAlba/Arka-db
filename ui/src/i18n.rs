@@ -122,6 +122,45 @@ fn index() -> &'static HashMap<&'static str, (&'static str, &'static str)> {
 #[rustfmt::skip]
 const DICTIONARY: &[(&str, &str, &str)] = &[
     // Común
+    ("error.position", "Posición: {text}", "Position: {text}"),
+    ("error.detail", "Detalle: {text}", "Detail: {text}"),
+    ("error.hint", "Pista: {text}", "Hint: {text}"),
+    ("query.decode_failed", "No se pudo leer parte de la respuesta del motor ({kind}); el resultado puede estar incompleto: {cause}", "Part of the engine response could not be read ({kind}); the result may be incomplete: {cause}"),
+    ("query.truncated", "Se muestran las primeras {count} filas: se alcanzó el límite.", "Showing the first {count} rows: limit reached."),
+    ("query.truncated_action", "Cambiar el límite de filas", "Change the row limit"),
+    ("query.rows_truncated", "{count}+ filas", "{count}+ rows"),
+    ("query.zero_rows", "0 filas", "0 rows"),
+    ("query.zero_rows_body", "La consulta es correcta, pero ninguna fila cumple las condiciones.", "The query succeeded, but no row matches the conditions."),
+    ("query.copied_cell", "Celda copiada", "Cell copied"),
+    ("query.copied_row", "Fila copiada", "Row copied"),
+    ("query.confirm.range", "bytes {start}–{end}", "bytes {start}–{end}"),
+    ("history.sql_pending_connection", "El SQL quedará pendiente en el editor hasta que abras una base de «{connection}».", "The SQL will wait in the editor until you open a database in “{connection}”."),
+    ("data.leave.title", "Hay cambios sin aplicar", "There are unapplied changes"),
+    ("data.leave.body", "Si sigues, se pierden los cambios que has hecho en la tabla y no se han aplicado.", "If you continue, the changes you made to the table and have not applied are lost."),
+    ("data.leave.discard", "Descartar cambios", "Discard changes"),
+    ("data.leave.keep", "Seguir editando", "Keep editing"),
+    ("data.row.dirty_badge", "editada", "edited"),
+    ("data.row.editing_badge", "editando", "editing"),
+    ("common.dismiss", "Descartar aviso", "Dismiss"),
+    ("map.reading_catalog", "Leyendo catálogo…", "Reading catalog…"),
+    ("wizard.edit.engine", "Motor: {engine}", "Engine: {engine}"),
+    ("wizard.field.file_placeholder", "/ruta/a/mi-base.db", "/path/to/my-database.db"),
+    ("wizard.leave.title", "¿Cerrar sin guardar?", "Close without saving?"),
+    ("wizard.leave.body", "Los datos de la conexión que has escrito no se han guardado y se perderán.", "The connection details you typed have not been saved and will be lost."),
+    ("wizard.leave.discard", "Descartar", "Discard"),
+    ("wizard.leave.keep", "Seguir editando", "Keep editing"),
+    ("redis.hidden.field", "+{count} campo oculto", "+{count} hidden field"),
+    ("redis.hidden.fields", "+{count} campos ocultos", "+{count} hidden fields"),
+    ("redis.hidden.item", "+{count} elemento oculto", "+{count} hidden item"),
+    ("redis.hidden.items", "+{count} elementos ocultos", "+{count} hidden items"),
+    ("redis.hidden.member", "+{count} miembro oculto", "+{count} hidden member"),
+    ("redis.hidden.members", "+{count} miembros ocultos", "+{count} hidden members"),
+    ("redis.hidden.entry", "+{count} entrada oculta", "+{count} hidden entry"),
+    ("redis.hidden.entries", "+{count} entradas ocultas", "+{count} hidden entries"),
+    ("erd.row.selected", "seleccionada", "selected"),
+    ("erd.row.related", "relacionada", "related"),
+    ("sidebar.filter_scope", "El filtro solo busca en las conexiones ya cargadas. Sin cargar: {count}. Despliégalas para incluirlas.", "The filter only searches connections already loaded. Not loaded: {count}. Expand them to include them."),
+    ("backup.destination_exists_hint", "No se sobrescribe un archivo existente: elige otra ruta de destino.", "Existing files are not overwritten: choose another destination path."),
     ("common.cancel", "Cancelar", "Cancel"),
     ("common.close", "Cerrar", "Close"),
     ("common.save", "Guardar", "Save"),
@@ -403,7 +442,6 @@ const DICTIONARY: &[(&str, &str, &str)] = &[
     ("map.status.online", "En línea", "Online"),
     ("map.status.error", "Con error", "With errors"),
     ("map.status.offline", "Sin conexión", "Offline"),
-    ("map.reading_catalog", "Leyendo catálogo…", "Reading catalog…"),
     ("map.meta.read_only", "solo lectura", "read only"),
     ("map.count.base_one", "1 base", "1 database"),
     ("map.count.base_many", "{count} bases", "{count} databases"),
@@ -896,7 +934,7 @@ const DICTIONARY: &[(&str, &str, &str)] = &[
     // Datos: vista (compuestos)
     ("data.sort_by", "Ordenar por {name} ({type})", "Sort by {name} ({type})"),
     ("data.type_title", "Tipo: {type}", "Type: {type}"),
-    ("data.cell.edit_hint", "Doble clic para editar ({kind})", "Double-click to edit ({kind})"),
+    ("data.cell.edit_hint", "Doble clic, Intro o F2 para editar ({kind})", "Double-click, Enter or F2 to edit ({kind})"),
     ("data.row.delete_aria", "Borrar la fila {number}", "Delete row {number}"),
     ("data.row.unmark_aria", "Quitar la fila {number} del borrador", "Remove row {number} from the draft"),
     ("data.footnote.page", "Página de {size} filas. ", "Page of {size} rows. "),
@@ -1721,6 +1759,40 @@ mod tests {
             "claves sin traducir:\n{}",
             missing.join("\n")
         );
+    }
+
+    /// Llamadas a `t(…)` pegadas a una etiqueta de `view!` sin llaves: Leptos las pinta tal cual.
+    fn literal_calls(code: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        for call in ["t(\"", "tf(\""] {
+            for (start, _) in code.match_indices(call) {
+                let before = &code[..start];
+                let glued = before.ends_with('}') || before.ends_with('>');
+                let own_line = before.trim_end_matches([' ', '\n']);
+                let after_tag = own_line.len() < before.len()
+                    && before[own_line.len()..].contains('\n')
+                    && own_line.ends_with('>')
+                    && !own_line.ends_with("=>")
+                    && !own_line.ends_with("->");
+                if glued || after_tag {
+                    found.push(code[start..].chars().take(40).collect());
+                }
+            }
+        }
+        found
+    }
+
+    /// F-73: `<p>t("clave")</p>` enseña el código en pantalla; hace falta `{…}`.
+    #[test]
+    fn f_73_translation_calls_in_views_are_inside_braces() {
+        assert_eq!(literal_calls("<p>{icon()}t(\"a.b\")</p>").len(), 1);
+        assert_eq!(literal_calls("<p>\n    t(\"a.b\")\n</p>").len(), 1);
+        assert!(literal_calls("<p>{t(\"a.b\")}</p>").is_empty());
+        assert!(literal_calls("match x { _ =>\n t(\"a.b\") }").is_empty());
+        for (path, source) in translated_sources() {
+            let code = source.split("#[cfg(test)]").next().unwrap_or(&source);
+            assert_eq!(literal_calls(code), Vec::<String>::new(), "{path}");
+        }
     }
 
     /// Texto en español escrito a mano: tildes, eñes, signos de apertura o palabras

@@ -96,7 +96,7 @@ pub fn DdlDialog(table: TableRef, on_close: Callback<()>) -> impl IntoView {
 
     Effect::new(move |_| {
         request_animation_frame(move || {
-            if let Some(dialog) = dialog_ref.get_untracked() {
+            if let Some(dialog) = dialog_ref.try_get_untracked().flatten() {
                 let _ = dialog.focus();
             }
         });
@@ -116,11 +116,16 @@ pub fn DdlDialog(table: TableRef, on_close: Callback<()>) -> impl IntoView {
         }
     };
 
+    let target = table.db.clone();
     let open_editor = move |_| {
         let Some(sql) = ddl.with_untracked(|ddl| ddl.as_ref().map(|ddl| ddl.sql.clone())) else {
             return;
         };
-        workspace.editor_sql.set(Some(sql));
+        workspace.open_in_editor(
+            Some(target.connection.clone()),
+            Some(target.database.clone()),
+            sql,
+        );
         on_close.run(());
     };
 

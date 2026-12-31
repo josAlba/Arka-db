@@ -9,6 +9,7 @@ pub mod grid;
 pub mod model;
 mod panel;
 pub mod session;
+pub mod sql_text;
 pub mod timeline;
 
 pub use panel::{QueryPanel, QuerySessions};

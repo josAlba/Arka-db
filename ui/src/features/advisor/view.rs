@@ -4,7 +4,7 @@
 //!
 //! Pinta el informe que devuelve `advisor.optimize`: fuentes, huecos, resumen y hallazgos con
 //! evidencia. La UI no ejecuta el SQL propuesto ni inventa métricas; «Abrir en el editor» deja
-//! la sentencia en `Workspace.editor_sql` y «Crear migración» espera a F-09.
+//! la sentencia en `Workspace::open_in_editor` y «Crear migración» espera a F-09.
 
 use crate::features::map::glyphs;
 use arka_db_contract::advisor::{OptimizationFindingDto, OptimizationReportDto, SeverityDto};
@@ -72,7 +72,7 @@ impl AdvisorState {
             )
             .await;
 
-            if self.seq.get_untracked() != sequence {
+            if self.seq.try_get_untracked() != Some(sequence) {
                 return;
             }
             // Si la base cambió mientras se generaba el informe, la respuesta ya no aplica.
@@ -182,7 +182,9 @@ fn finding_card(
     let editor_sql = sql.clone();
     let open_editor = move |_| {
         if let Some(sql) = editor_sql.clone() {
-            workspace.editor_sql.set(Some(sql));
+            let db = workspace.open.get_untracked();
+            let (connection, database) = db.map(|db| (db.connection, db.database)).unzip();
+            workspace.open_in_editor(connection, database, sql);
             workspace.optimize_open.set(false);
         }
     };
@@ -310,7 +312,7 @@ pub fn OptimizeDialog() -> impl IntoView {
     // Foco inicial en el diálogo; `Esc` lo cierra desde cualquier punto.
     Effect::new(move |_| {
         request_animation_frame(move || {
-            if let Some(dialog) = dialog_ref.get_untracked() {
+            if let Some(dialog) = dialog_ref.try_get_untracked().flatten() {
                 let _ = dialog.focus();
             }
         });
