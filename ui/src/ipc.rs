@@ -551,7 +551,14 @@ pub async fn create_connection(draft: ConnectionDraft) -> Result<String, IpcErro
 }
 
 pub async fn test_connection(draft: ConnectionDraft) -> Result<ConnectionTestDto, IpcError> {
-    invoke("dispatch", &command(&TestConnection(draft))?).await
+    invoke(
+        "dispatch",
+        &command(&TestConnection {
+            draft,
+            connection: None,
+        })?,
+    )
+    .await
 }
 
 pub async fn update_appearance(

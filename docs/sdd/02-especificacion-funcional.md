@@ -391,6 +391,9 @@ Escenario: Autocompletar una columna
   por defecto, el error lo explica antes de enviar el SQL; cambiar de base cambia el destino de la siguiente consulta.
 - Múltiples sentencias separadas por `;`, ejecutadas en orden; parar en el primer error (configurable).
 - `EXPLAIN` y `EXPLAIN ANALYZE` desde el editor, con confirmación si `ANALYZE` ejecuta la consulta.
+- Todas las ejecuciones de una base abierta comparten **una sesión del motor** (ADR-0019): `BEGIN`/`ROLLBACK`,
+  variables, `USE` (hasta el final del script) y tablas temporales funcionan como en el cliente nativo.
+- El divisor aplica las reglas léxicas del motor y mantiene enteros los cuerpos `BEGIN … END` y `DELIMITER`.
 - Transacción explícita (`BEGIN`/`COMMIT`/`ROLLBACK`) visible en la barra de estado.
 
 ```gherkin
@@ -439,7 +442,8 @@ para no bloquear mi trabajo.
 - Barra de estado: filas recibidas, tiempo transcurrido, estado (`running`, `cancelling`, `done`, `error`).
 - Límite de filas configurable (por defecto 10 000) y «traer más» con paginación por cursor/offset seguro. La UI envía
   el ajuste «Límite de filas» como `maxRows` en cada `query.execute`; el dominio lo acota a 100 000 aunque el cliente
-  IPC pida más (#46).
+  IPC pida más (#46). Al cortar, el resumen lleva `truncated` y la UI lo avisa; el límite nunca deshace una
+  transacción ni una escritura con `RETURNING` (ADR-0019).
 - La UI mantiene el scroll y la selección al llegar nuevas filas.
 
 ### F-07.2 Cancelación y timeout
@@ -453,7 +457,8 @@ para no bloquear mi trabajo.
 ### F-07.3 Result sets y mensajes
 - Varios result sets por ejecución, en pestañas o secciones.
 - Mensajes del motor (notices, warnings, `RAISE`), filas afectadas, duración y plan si se pidió.
-- Errores con código del motor, posición si existe y explicación accionable.
+- Errores con código del motor, posición si existe y explicación accionable. La UI muestra siempre el texto del
+  motor (`details.cause`), no solo el mensaje genérico.
 
 ### F-07.4 Grid de resultados
 - Grid virtualizado, columnas redimensionables, orden local, filtro por columna, copiar selección (TSV/CSV/JSON).

@@ -8,7 +8,7 @@ mod statement;
 
 pub use result::{
     CellValue, ColumnMeta, PhaseStatus, PhaseTiming, QueryOptions, QueryOutcome, QueryPhase,
-    RowBatch,
+    RowBatch, SessionScope,
 };
 pub use script::SqlScript;
 pub use statement::{SqlStatement, StatementKind};

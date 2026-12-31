@@ -251,7 +251,14 @@ pub struct ConnectionTestDto {
 
 /// Prueba un borrador sin guardar nada.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TestConnection(pub ConnectionDraft);
+#[serde(rename_all = "camelCase")]
+pub struct TestConnection {
+    pub draft: ConnectionDraft,
+    /// Conexión guardada que se está editando: los secretos vacíos del borrador se completan con
+    /// los del llavero, igual que al guardar (F-01.2).
+    #[serde(default)]
+    pub connection: Option<String>,
+}
 
 impl Message for TestConnection {
     const TYPE: &'static str = "connections.test";

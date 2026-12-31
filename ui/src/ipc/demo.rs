@@ -181,7 +181,7 @@ pub(super) fn dispatch(request: &DispatchRequest) -> Result<Value, IpcError> {
             &parse::<ReadConnection>(request)?.connection,
         )?),
         TestConnection::TYPE => {
-            let TestConnection(draft) = parse(request)?;
+            let TestConnection { draft, .. } = parse(request)?;
             let version = match draft.engine {
                 EngineKindDto::Postgres => "PostgreSQL 16.4",
                 EngineKindDto::Mysql => "MySQL 8.0.39",

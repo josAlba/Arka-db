@@ -351,6 +351,7 @@ mod tests {
         error: Option<&str>,
     ) -> QueryStatementDto {
         QueryStatementDto {
+            truncated: false,
             index,
             start: 0,
             end: 1,

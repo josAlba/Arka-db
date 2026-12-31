@@ -551,6 +551,7 @@ mod tests {
 
     fn summary(phases: Vec<QueryPhaseDto>) -> QuerySummaryDto {
         QuerySummaryDto {
+            truncated: false,
             columns: Vec::new(),
             rows: 0,
             affected_rows: None,

@@ -79,7 +79,7 @@ impl TestConnectionHandler {
 #[async_trait::async_trait]
 impl Handler<TestConnection> for TestConnectionHandler {
     async fn handle(&self, message: TestConnection, ctx: &Ctx) -> AppResult<ConnectionTestDto> {
-        let (profile, secrets) = assemble(ConnectionId::new("prueba")?, message.0)?;
+        let (profile, secrets) = assemble(ConnectionId::new("prueba")?, message.draft)?;
         let started = self.clock.now().as_unix_millis();
         let snapshot = self.reader.snapshot(&profile, &secrets, ctx).await?;
         let elapsed = self.clock.now().as_unix_millis().saturating_sub(started);
@@ -308,8 +308,14 @@ mod tests {
         let reader = Arc::new(SpyReader::default());
         let handler = TestConnectionHandler::new(reader.clone(), Arc::new(FixedClock));
 
-        let result = pollster::block_on(handler.handle(TestConnection(draft()), &Ctx::new()))
-            .expect("prueba");
+        let result = pollster::block_on(handler.handle(
+            TestConnection {
+                draft: draft(),
+                connection: None,
+            },
+            &Ctx::new(),
+        ))
+        .expect("prueba");
 
         assert_eq!(
             (result.server_version.as_str(), result.databases),

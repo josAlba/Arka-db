@@ -734,6 +734,7 @@ mod tests {
         state: QueryStatementStateDto,
     ) -> QueryStatementDto {
         QueryStatementDto {
+            truncated: false,
             index,
             start,
             end,
@@ -904,6 +905,7 @@ mod tests {
         let failed = [
             statement(0, 0, 9, QueryStatementStateDto::Ok),
             QueryStatementDto {
+                truncated: false,
                 error: Some(ErrorDto::new("db.syntax", "syntax error at or near FROM")),
                 ..statement(1, 10, 20, QueryStatementStateDto::Error)
             },

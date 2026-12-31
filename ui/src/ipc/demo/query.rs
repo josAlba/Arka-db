@@ -358,6 +358,7 @@ where
         .iter()
         .zip(0..)
         .map(|(s, index)| QueryStatementDto {
+            truncated: false,
             index,
             start: s.start,
             end: s.end,
@@ -477,6 +478,7 @@ where
 
     emit(phases.set(P::Finish, S::Done, Some(1), None));
     let summary = QuerySummaryDto {
+        truncated: false,
         columns,
         rows: total_rows,
         affected_rows: affected,

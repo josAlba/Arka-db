@@ -13,7 +13,7 @@ pub use application::{
 };
 pub use domain::{
     CellValue, ColumnMeta, PhaseStatus, PhaseTiming, QueryOptions, QueryOutcome, QueryPhase,
-    RowBatch, SqlScript, SqlStatement, StatementKind,
+    RowBatch, SessionScope, SqlScript, SqlStatement, StatementKind,
 };
 
 /// Los adaptadores no dependen del contrato; lo reciben reexportado por el núcleo.
