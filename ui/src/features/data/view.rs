@@ -12,15 +12,18 @@ use arka_db_contract::data::{DataApply, DataApplyResultDto, DataPageDto, DataPag
 use arka_db_contract::query::{CellValueDto, ColumnMetaDto};
 use leptos::html::{Div, Input};
 use leptos::prelude::*;
+use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
 use super::model::{
     cell_kind, cell_text, cell_tone, confirmation_required, confirmation_satisfied, editability,
-    format_count, input_text, next_sort, page_summary, parse_cell_input, previous_page_offset,
-    primary_key, result_label, sort_aria, sort_label, DataIssue, Draft, Editability, RowDraft,
-    Sort, PAGE_SIZE,
+    format_count, input_text, known_total, next_sort, page_summary, parse_cell_input,
+    previous_page_offset, primary_key, result_label, sort_aria, sort_label, DataIssue, Draft,
+    Editability, RowDraft, Sort, PAGE_SIZE,
 };
+use crate::features::keys::modal_open;
 use crate::features::map::Workspace;
+use crate::features::settings::Shell;
 use crate::features::tree::model::TableRef;
 use crate::i18n::{t, tf};
 use crate::ipc;
@@ -58,6 +61,14 @@ struct DataRuntime {
     load_error: RwSignal<Option<DataIssue>>,
     offset: RwSignal<u32>,
     sort: RwSignal<Option<Sort>>,
+    /// Página y orden pedidos por última vez; `offset` y `sort` son los de las filas visibles, así
+    /// que un cambio de página fallido no renumera lo que se ve.
+    target: StoredValue<(u32, Option<Sort>)>,
+    total: RwSignal<Option<u64>>,
+    /// Cambia con la tabla: la respuesta de `data.apply` de otra tabla se ignora.
+    table_epoch: StoredValue<u64>,
+    /// Texto con el que se abrió la celda; si no ha cambiado no hay nada que perder.
+    edit_initial: StoredValue<(String, bool)>,
     seq: RwSignal<u64>,
     draft: RwSignal<Draft>,
     editing: RwSignal<Option<Editing>>,
@@ -80,6 +91,10 @@ impl DataRuntime {
             load_error: RwSignal::new(None),
             offset: RwSignal::new(0),
             sort: RwSignal::new(None),
+            target: StoredValue::new((0, None)),
+            total: RwSignal::new(None),
+            table_epoch: StoredValue::new(0),
+            edit_initial: StoredValue::new((String::new(), false)),
             seq: RwSignal::new(0),
             draft: RwSignal::new(Draft::default()),
             editing: RwSignal::new(None),
@@ -102,6 +117,10 @@ impl DataRuntime {
         self.load_error.set(None);
         self.offset.set(0);
         self.sort.set(None);
+        self.target.set_value((0, None));
+        self.total.set(None);
+        self.table_epoch
+            .update_value(|epoch| *epoch = epoch.wrapping_add(1));
         self.seq.update(|seq| *seq = seq.wrapping_add(1));
         self.draft.update(Draft::clear);
         self.editing.set(None);
@@ -126,8 +145,7 @@ impl DataRuntime {
         self.loading.set(true);
         self.load_error.set(None);
 
-        let offset = self.offset.get_untracked();
-        let sort = self.sort.get_untracked();
+        let (offset, sort) = self.target.get_value();
         let query = DataPageQuery {
             connection: table.db.connection.clone(),
             database: table.db.database.clone(),
@@ -136,12 +154,12 @@ impl DataRuntime {
             limit: PAGE_SIZE,
             offset,
             order_by: sort.as_ref().map(|sort| sort.column.clone()),
-            descending: sort.is_some_and(|sort| sort.descending),
+            descending: sort.as_ref().is_some_and(|sort| sort.descending),
         };
 
         spawn_local(async move {
             let result = ipc::data_page(query).await;
-            if self.seq.get_untracked() != sequence {
+            if self.seq.try_get_untracked() != Some(sequence) {
                 return;
             }
             self.loading.set(false);
@@ -150,11 +168,15 @@ impl DataRuntime {
                     // Tras borrar la última fila de una página, retrocede en vez de mostrar
                     // un vacío que no existe.
                     if page.rows.is_empty() && offset > 0 {
-                        self.offset
-                            .set(previous_page_offset(offset).unwrap_or_default());
+                        let previous = previous_page_offset(offset).unwrap_or_default();
+                        self.target.set_value((previous, sort));
                         self.load(workspace);
                         return;
                     }
+                    self.offset.set(offset);
+                    self.sort.set(sort);
+                    self.total
+                        .update(|total| *total = known_total(*total, page.total));
                     self.page.set(Some(page));
                 }
                 Err(error) => self
@@ -170,8 +192,7 @@ impl DataRuntime {
             return;
         }
         let next = next_sort(self.sort.get_untracked().as_ref(), column);
-        self.sort.set(Some(next));
-        self.offset.set(0);
+        self.target.set_value((0, Some(next)));
         self.load(workspace);
     }
 
@@ -183,7 +204,7 @@ impl DataRuntime {
         let Some(offset) = previous_page_offset(self.offset.get_untracked()) else {
             return;
         };
-        self.offset.set(offset);
+        self.target.set_value((offset, self.sort.get_untracked()));
         self.load(workspace);
     }
 
@@ -198,7 +219,7 @@ impl DataRuntime {
         let Some(next) = next else {
             return;
         };
-        self.offset.set(next);
+        self.target.set_value((next, self.sort.get_untracked()));
         self.load(workspace);
     }
 
@@ -210,7 +231,18 @@ impl DataRuntime {
         self.apply_result.set(None);
         self.apply_error.set(None);
         self.notice.set(None);
+        self.target
+            .set_value((self.offset.get_untracked(), self.sort.get_untracked()));
         self.load(workspace);
+    }
+
+    /// `true` si salir de la tabla perdería algo: borrador o una celda con texto cambiado.
+    fn has_unsaved(self) -> bool {
+        let typing = self.editing.with(Option::is_some)
+            && self.edit_initial.with_value(|(text, null)| {
+                self.edit_text.with(|now| now != text) || self.edit_null.get() != *null
+            });
+        typing || !self.draft.with(Draft::is_empty)
     }
 
     fn navigation_locked(self) -> bool {
@@ -219,7 +251,17 @@ impl DataRuntime {
             || self.apply_busy.get_untracked()
     }
 
-    fn begin_edit(self, row: usize, column: usize, value: &CellValueDto) {
+    /// Abre el editor de una celda. Si había otra a medias, primero guarda en el borrador lo
+    /// escrito; con un valor no válido se queda en ella y muestra el error.
+    fn begin_edit(self, workspace: Workspace, row: usize, column: usize, value: &CellValueDto) {
+        if self.editing.get_untracked().is_some() {
+            self.commit_edit(workspace);
+            if self.editing.get_untracked().is_some() {
+                return;
+            }
+        }
+        self.edit_initial
+            .set_value((input_text(value), matches!(value, CellValueDto::Null)));
         self.edit_text.set(input_text(value));
         self.edit_null.set(matches!(value, CellValueDto::Null));
         self.edit_error.set(None);
@@ -384,6 +426,8 @@ impl DataRuntime {
                 .then(|| typed.trim().to_owned())
                 .filter(|typed| !typed.is_empty()),
         };
+        let epoch = self.table_epoch.get_value();
+        let deleted = changes.summary().deletes as u64;
         self.apply_busy.set(true);
         self.apply_error.set(None);
         self.apply_result.set(None);
@@ -391,11 +435,17 @@ impl DataRuntime {
 
         spawn_local(async move {
             let result = ipc::data_apply(message).await;
+            // Otra tabla (o la vista cerrada): ni su borrador ni su página son de esta respuesta.
+            if self.table_epoch.try_get_value() != Some(epoch) {
+                return;
+            }
             self.apply_busy.set(false);
             match result {
                 Ok(result) => {
                     self.apply_result.set(Some(result));
                     self.draft.update(Draft::clear);
+                    self.total
+                        .update(|total| *total = total.map(|total| total.saturating_sub(deleted)));
                     self.editing.set(None);
                     self.confirm_delete.set(None);
                     self.confirm_typed.set(String::new());
@@ -408,6 +458,22 @@ impl DataRuntime {
             }
         });
     }
+}
+
+fn cell_id(row: usize, column: usize) -> String {
+    format!("data-cell-{row}-{column}")
+}
+
+/// Lleva el foco a una celda cuando el grid ya se ha repintado; fuera de rango no hace nada.
+fn focus_cell(row: usize, column: usize) {
+    request_animation_frame(move || {
+        let cell = document()
+            .get_element_by_id(&cell_id(row, column))
+            .and_then(|cell| cell.dyn_into::<web_sys::HtmlElement>().ok());
+        if let Some(cell) = cell {
+            let _ = cell.focus();
+        }
+    });
 }
 
 /// Metadatos de la tabla seleccionada a partir del grafo ya cargado.
@@ -495,6 +561,7 @@ fn primary_key_description(
 #[component]
 pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
     let workspace = expect_context::<Workspace>();
+    let shell = expect_context::<Shell>();
     let runtime = DataRuntime::new();
     let dialog_ref = NodeRef::<Div>::new();
     let editor_ref = NodeRef::<Input>::new();
@@ -518,6 +585,10 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
     let access = Memo::new(move |_| editability(info.get().read_only, &keys.get()));
 
     let close = move || on_close.run(());
+
+    // El espacio de trabajo pregunta antes de navegar si aquí queda algo sin aplicar.
+    Effect::new(move |_| workspace.data_dirty.set(runtime.has_unsaved()));
+    on_cleanup(move || workspace.data_dirty.set(false));
 
     // Cambiar de tabla cierra el panel (si no hay selección) o limpia el borrador y recarga.
     let last_table = StoredValue::new(None::<TableRef>);
@@ -555,7 +626,12 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
     });
 
     let escape = window_event_listener(leptos::ev::keydown, move |event| {
-        if event.key() != "Escape" {
+        if event.key() != "Escape"
+            || event.default_prevented()
+            || modal_open()
+            || workspace.overlay_open_untracked()
+            || shell.overlay_open_untracked()
+        {
             return;
         }
         if runtime.editing.get_untracked().is_some() {
@@ -567,6 +643,7 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
             event.stop_propagation();
             runtime.confirm_delete.set(None);
         } else {
+            event.prevent_default();
             close();
         }
     });
@@ -675,7 +752,7 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
         let summary = if runtime.loading.get() {
             t("common.refreshing").to_owned()
         } else {
-            page_summary(offset, page.rows.len(), page.total)
+            page_summary(offset, page.rows.len(), runtime.total.get())
         };
 
         let columns = page.columns.clone();
@@ -823,11 +900,15 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                                                         event.prevent_default();
                                                         event.stop_propagation();
                                                         runtime.commit_edit(workspace);
+                                                        if runtime.editing.get_untracked().is_none() {
+                                                            focus_cell(row_index, column_index);
+                                                        }
                                                     }
                                                     "Escape" => {
                                                         event.prevent_default();
                                                         event.stop_propagation();
                                                         runtime.cancel_edit();
+                                                        focus_cell(row_index, column_index);
                                                     }
                                                     _ => {}
                                                 }
@@ -861,14 +942,36 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                             .into_any()
                         } else {
                             let value_for_edit = value.clone();
+                            let value_for_key = value.clone();
                             view! {
                                 <td
+                                    id=cell_id(row_index, column_index)
                                     class=cell_class
                                     title=title
                                     tabindex=if editable_cell { "0" } else { "-1" }
                                     on:dblclick=move |_| {
                                         if editable_cell {
-                                            runtime.begin_edit(row_index, column_index, &value_for_edit);
+                                            runtime.begin_edit(workspace, row_index, column_index, &value_for_edit);
+                                        }
+                                    }
+                                    on:keydown=move |event| {
+                                        let (row, column) = match event.key().as_str() {
+                                            "Enter" | "F2" => {
+                                                event.prevent_default();
+                                                if editable_cell {
+                                                    runtime.begin_edit(workspace, row_index, column_index, &value_for_key);
+                                                }
+                                                return;
+                                            }
+                                            "ArrowUp" => (row_index.checked_sub(1), Some(column_index)),
+                                            "ArrowDown" => (Some(row_index + 1), Some(column_index)),
+                                            "ArrowLeft" => (Some(row_index), column_index.checked_sub(1)),
+                                            "ArrowRight" => (Some(row_index), Some(column_index + 1)),
+                                            _ => return,
+                                        };
+                                        event.prevent_default();
+                                        if let (Some(row), Some(column)) = (row, column) {
+                                            focus_cell(row, column);
                                         }
                                     }
                                 >
@@ -908,7 +1011,7 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                                     <svg class="data-row__icon" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
                                         <path d="M3 13l1-3.5L11 2.5l2.5 2.5-7 7L3 13z" />
                                     </svg>
-                                    "editada"
+                                    {move || t("data.row.dirty_badge")}
                                 </span>
                             })}
                             {(row_editing && !dirty && !deleted).then(|| view! {
@@ -916,7 +1019,7 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                                     <svg class="data-row__icon" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
                                         <path d="M8 3v10M5.5 3h5M5.5 13h5" />
                                     </svg>
-                                    "editando"
+                                    {move || t("data.row.editing_badge")}
                                 </span>
                             })}
                             <span class="data-row__index">{format_count(number as u64)}</span>
@@ -1052,7 +1155,7 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
                 })}
 
                 <div class="data-footnote">
-                    <span>{tf("data.footnote.page", &[("size", &PAGE_SIZE.to_string())])} {page.total.map(|total| tf("data.footnote.total", &[("total", &format_count(total))])).unwrap_or_else(|| t("data.footnote.no_total").to_owned())}</span>
+                    <span>{tf("data.footnote.page", &[("size", &PAGE_SIZE.to_string())])} {runtime.total.get().map(|total| tf("data.footnote.total", &[("total", &format_count(total))])).unwrap_or_else(|| t("data.footnote.no_total").to_owned())}</span>
                     <span>{move || t("data.footnote.limits")}</span>
                 </div>
             </div>
@@ -1217,15 +1320,14 @@ pub fn DataSheet(on_close: Callback<()>) -> impl IntoView {
     };
 
     view! {
-        <div class="wz-backdrop data-backdrop" on:click=move |_| close()>
+        // Es la pestaña «Datos», no un modal: el editor SQL sigue utilizable al lado.
+        <div class="wz-backdrop data-backdrop">
             <div
                 class="data-sheet"
-                role="dialog"
-                aria-modal="true"
+                role="region"
                 aria-labelledby="data-sheet-title"
                 tabindex="-1"
                 node_ref=dialog_ref
-                on:click=move |event| event.stop_propagation()
             >
                 <header class="data-sheet__header">
                     <div class="data-sheet__title">

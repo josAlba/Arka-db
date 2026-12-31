@@ -441,7 +441,8 @@ pub fn data_page(query: &DataPageQuery) -> Result<DataPageDto, IpcError> {
     Ok(DataPageDto {
         columns: meta(table),
         rows: rows(db, table, &all, ids, total),
-        total: Some(total),
+        // Como el motor: el recuento solo viaja con la primera página.
+        total: (query.offset == 0).then_some(total),
         next_offset: (end < total).then(|| u32::try_from(end).unwrap_or(u32::MAX)),
     })
 }

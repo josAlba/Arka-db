@@ -1339,7 +1339,7 @@ pub fn plate_view(
                         }
                         match pick(sx, sy) {
                             Some(table) => click_select(table),
-                            None => workspace.selected.set(None),
+                            None => workspace.deselect(),
                         }
                     }
                     on:dblclick=move |event| {

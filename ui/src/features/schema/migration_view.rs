@@ -20,6 +20,7 @@ use wasm_bindgen_futures::spawn_local;
 
 use crate::features::data::model::confirmation_required;
 use crate::features::download::{build_filename, download};
+use crate::features::keys::on_document_keydown;
 use crate::features::map::Workspace;
 use crate::features::schema::migration::{
     apply_blocker, diff_counts, diff_objects, display_sql, expected_confirmation_name, failed_step,
@@ -28,7 +29,6 @@ use crate::features::schema::migration::{
     typed_confirmation_matches, typed_confirmation_required, validate_targets, KindFilter,
     RiskFilter,
 };
-use crate::features::tree::model::DbRef;
 use crate::i18n::{t, tf};
 use crate::ipc;
 
@@ -648,7 +648,19 @@ pub fn PlanDialog(plan: MigrationPlanDto, on_close: Callback<()>) -> impl IntoVi
         });
     });
 
-    let close = move || on_close.run(());
+    // Mientras se aplica no se cierra: el resultado de la migración se perdería.
+    let applying = move || stage.with_untracked(|stage| *stage == ApplyStage::Applying);
+    let close = move || {
+        if !applying() {
+            on_close.run(());
+        }
+    };
+    on_document_keydown(move |event| {
+        if event.key() == "Escape" && !event.default_prevented() {
+            event.prevent_default();
+            close();
+        }
+    });
 
     let review_plan = plan.clone();
     let start_review = move |_| {
@@ -699,12 +711,9 @@ pub fn PlanDialog(plan: MigrationPlanDto, on_close: Callback<()>) -> impl IntoVi
                     .await
                     {
                         Ok(outcome) => {
-                            if outcome.applied {
-                                workspace.refresh_graph(DbRef {
-                                    connection: plan.target.connection.clone(),
-                                    database: plan.target.database.clone(),
-                                });
-                            }
+                            // Catálogo y grafos: también a medias (MySQL confirma cada DDL)
+                            // la base ya no es la que se había leído.
+                            workspace.refresh_catalog(plan.target.connection.clone());
                             stage.set(ApplyStage::Done(outcome));
                         }
                         Err(error) => {

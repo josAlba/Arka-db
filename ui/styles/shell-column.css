@@ -195,6 +195,10 @@
 
 .stage__error {
   position: absolute;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   left: var(--space-4);
   bottom: 48px;
   max-width: 70%;
@@ -205,29 +209,10 @@
   font-size: var(--text-12);
 }
 
-/* Reabrir la consulta cuando el panel está oculto (F-06). El ERD lo lleva en su cabecera;
-   este solo aparece en vistas sin ella (Redis), anclado abajo a la derecha del escenario. */
-.query-reopen {
-  position: absolute;
-  right: var(--space-3);
-  bottom: var(--space-3);
-  z-index: 5;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  border: 1px solid var(--line-strong);
-  border-radius: 999px;
-  background: var(--bg-1);
-  color: var(--fg-2);
-  font-size: var(--text-12);
-  cursor: pointer;
-  box-shadow: var(--shadow-1);
-}
-
-.query-reopen:hover {
-  border-color: var(--brand-400);
-  color: var(--fg-1);
+.stage__error p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
 }
 
 /* Constellation: no edges, no central node ------------------------------ */

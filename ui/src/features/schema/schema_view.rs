@@ -74,7 +74,7 @@ fn ErdView() -> impl IntoView {
     let shell = expect_context::<Shell>();
     // Panel de datos de la tabla seleccionada (F-08). Vive en esta vista para limpiar el
     // borrador al cambiar de tabla y desaparecer al volver al mapa.
-    let data_open = RwSignal::new(false);
+    let data_open = workspace.data_open;
     // DDL, diff y plan comparten un único diálogo modal (F-09).
     let schema_dialog = RwSignal::new(None::<SchemaDialog>);
 
@@ -101,12 +101,14 @@ fn ErdView() -> impl IntoView {
             has_selection: workspace.selected.with_untracked(Option::is_some),
         };
         match escape_action(context) {
-            EscapeAction::Ignore => {}
+            EscapeAction::Ignore => return,
             EscapeAction::CloseSchemaDialog => schema_dialog.set(None),
             EscapeAction::Collapse => workspace.schema_expanded.set(false),
-            EscapeAction::ClearSelection => workspace.selected.set(None),
+            EscapeAction::ClearSelection => workspace.deselect(),
             EscapeAction::Leave => workspace.leave(),
         }
+        // Una pulsación hace una sola cosa: la vista de datos también escucha.
+        event.prevent_default();
     });
     on_cleanup(move || escape.remove());
 
@@ -192,7 +194,7 @@ fn ErdView() -> impl IntoView {
                         role="tab"
                         class="er-tab"
                         aria-selected=move || (!data_open.get()).to_string()
-                        on:click=move |_| data_open.set(false)
+                        on:click=move |_| workspace.close_data()
                     >
                         {move || t("schema.tab.schema")}
                     </button>
@@ -346,7 +348,7 @@ fn ErdView() -> impl IntoView {
         </Show>
         <Show when=move || data_open.get() && workspace.selected.get().is_some()>
             <div class="data-tab">
-                <DataSheet on_close=Callback::new(move |_| data_open.set(false)) />
+                <DataSheet on_close=Callback::new(move |_| workspace.close_data()) />
             </div>
         </Show>
         </div>

@@ -11,6 +11,7 @@ use arka_db_contract::schema::SchemaGraphDto;
 use leptos::prelude::*;
 
 use crate::features::tree::model::{self, DbRef, TableRef};
+use crate::i18n::t;
 use crate::ipc;
 
 /// Ubicación del panel de consulta dentro del espacio de trabajo (F-06).
@@ -131,6 +132,25 @@ impl PendingSql {
     }
 }
 
+/// Navegación que perdería ediciones de datos sin aplicar; espera a que la persona decida.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Leaving {
+    Enter(DbRef),
+    Select(TableRef),
+    Deselect,
+    Map,
+    CloseData,
+}
+
+/// Grupos que aparecen por primera vez: solo esos se despliegan solos. Uno ya conocido y plegado
+/// sigue plegado al refrescar.
+fn unseen_groups(known: &HashSet<String>, current: HashSet<String>) -> HashSet<String> {
+    current
+        .into_iter()
+        .filter(|group| !known.contains(group))
+        .collect()
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Workspace {
     pub dialog: RwSignal<Option<Dialog>>,
@@ -197,8 +217,20 @@ pub struct Workspace {
     pub origin: RwSignal<(f64, f64)>,
     /// `true` cuando la primera carga de conexiones y mapa ha terminado (o no aplica).
     pub loaded: RwSignal<bool>,
+    /// Vista «Datos» de la tabla seleccionada (F-08).
+    pub data_open: RwSignal<bool>,
+    /// La vista de datos tiene ediciones sin aplicar; la escribe ella misma.
+    pub data_dirty: RwSignal<bool>,
+    /// Navegación detenida hasta confirmar que se descartan esas ediciones.
+    pub leaving: RwSignal<Option<Leaving>>,
     loading: StoredValue<HashSet<String>>,
     graph_loading: RwSignal<HashSet<DbRef>>,
+    /// Última petición de `refresh`: una respuesta más vieja no pisa a la nueva.
+    refresh_seq: StoredValue<u64>,
+    /// Grupos ya vistos en la columna.
+    known_groups: StoredValue<HashSet<String>>,
+    /// Versión de la caché de cada conexión; sube al editarla y descarta lecturas anteriores.
+    cache_epochs: StoredValue<HashMap<String, u64>>,
 }
 
 impl Workspace {
@@ -238,6 +270,99 @@ impl Workspace {
             loaded: RwSignal::new(false),
             loading: StoredValue::new(HashSet::new()),
             graph_loading: RwSignal::new(HashSet::new()),
+            data_open: RwSignal::new(false),
+            data_dirty: RwSignal::new(false),
+            leaving: RwSignal::new(None),
+            refresh_seq: StoredValue::new(0),
+            known_groups: StoredValue::new(HashSet::new()),
+            cache_epochs: StoredValue::new(HashMap::new()),
+        }
+    }
+
+    /// `true` si se puede navegar ya. Con ediciones sin aplicar guarda el destino y devuelve
+    /// `false`: el diálogo de descarte decide.
+    fn guard(self, leaving: Leaving) -> bool {
+        if self.data_dirty.get_untracked() {
+            self.leaving.set(Some(leaving));
+            return false;
+        }
+        true
+    }
+
+    /// Se queda en la tabla con sus ediciones.
+    pub fn keep_editing(self) {
+        self.leaving.set(None);
+    }
+
+    /// Descarta las ediciones y completa la navegación detenida.
+    pub fn discard_and_leave(self) {
+        let leaving = self.leaving.get_untracked();
+        self.leaving.set(None);
+        self.data_dirty.set(false);
+        match leaving {
+            Some(Leaving::Enter(db)) => self.enter(db),
+            Some(Leaving::Select(table)) => self.select(table),
+            Some(Leaving::Deselect) => self.deselect(),
+            Some(Leaving::Map) => self.leave(),
+            Some(Leaving::CloseData) => self.close_data(),
+            None => {}
+        }
+    }
+
+    /// Vuelve de «Datos» a «Esquema».
+    pub fn close_data(self) {
+        if self.guard(Leaving::CloseData) {
+            self.data_open.set(false);
+        }
+    }
+
+    pub fn deselect(self) {
+        if self.guard(Leaving::Deselect) {
+            self.selected.set(None);
+        }
+    }
+
+    fn cache_epoch(self, connection: &str) -> u64 {
+        self.cache_epochs
+            .with_value(|epochs| epochs.get(connection).copied().unwrap_or_default())
+    }
+
+    /// Olvida catálogo y grafos de una conexión: tras editarla pueden ser de otro servidor. Si es
+    /// la abierta, los vuelve a pedir.
+    pub fn forget_connection(self, connection: &str) {
+        self.cache_epochs.update_value(|epochs| {
+            *epochs.entry(connection.to_owned()).or_default() += 1;
+        });
+        self.catalogs.update(|catalogs| {
+            catalogs.remove(connection);
+        });
+        self.graphs
+            .update(|graphs| graphs.retain(|db, _| db.connection != connection));
+        self.graph_errors
+            .update(|errors| errors.retain(|db, _| db.connection != connection));
+        self.loading.update_value(|loading| {
+            loading.remove(connection);
+        });
+        self.graph_loading
+            .update(|loading| loading.retain(|db| db.connection != connection));
+        let open = self
+            .open
+            .get_untracked()
+            .filter(|db| db.connection == connection);
+        if let Some(db) = open {
+            self.load_catalog(db.connection.clone());
+            if self.engine_of(&db.connection) != Some(EngineKindDto::Redis) {
+                self.load_graph(db);
+            }
+        }
+    }
+
+    /// Reintenta lo que pudo fallar: el mapa y, con una base abierta, su catálogo y su grafo.
+    pub fn retry(self) {
+        self.error.set(None);
+        self.refresh();
+        if let Some(db) = self.open.get_untracked() {
+            self.refresh_catalog(db.connection);
         }
     }
 
@@ -272,7 +397,7 @@ impl Workspace {
             read_only: environment == EnvironmentDto::Prod,
             latency_ms: None,
             databases: Vec::new(),
-            last_error: Some("Leyendo catálogo…".to_owned()),
+            last_error: Some(t("map.reading_catalog").to_owned()),
         };
         self.map.update(|map| {
             let map = map.get_or_insert_with(|| ServerMapDto {
@@ -291,23 +416,44 @@ impl Workspace {
             self.loaded.set(true);
             return;
         }
+        let sequence = self.refresh_seq.get_value().wrapping_add(1);
+        self.refresh_seq.set_value(sequence);
+        let current = move || self.refresh_seq.try_get_value() == Some(sequence);
         wasm_bindgen_futures::spawn_local(async move {
-            if let Ok(list) = ipc::list_connections().await {
+            let list = ipc::list_connections().await;
+            if !current() {
+                return;
+            }
+            if let Ok(list) = list {
                 self.targets.set(
                     list.into_iter()
                         .map(|item| (item.id.clone(), item))
                         .collect(),
                 );
             }
-            match ipc::server_map().await {
+            let map = ipc::server_map().await;
+            if !current() {
+                return;
+            }
+            match map {
                 Ok(map) => {
                     self.error.set(None);
                     let targets = self.targets.get_untracked();
-                    self.expanded.update(|expanded| {
-                        expanded.extend(map.servers.iter().map(|server| {
+                    let groups: HashSet<String> = map
+                        .servers
+                        .iter()
+                        .map(|server| {
                             model::grouping(targets.get(&server.id), server.environment).key
-                        }));
-                    });
+                        })
+                        .collect();
+                    let unseen = self
+                        .known_groups
+                        .with_value(|known| unseen_groups(known, groups));
+                    if !unseen.is_empty() {
+                        self.known_groups
+                            .update_value(|known| known.extend(unseen.iter().cloned()));
+                        self.expanded.update(|expanded| expanded.extend(unseen));
+                    }
                     self.map.set(Some(map));
                 }
                 Err(error) => self.error.set(Some(error.message().to_owned())),
@@ -326,8 +472,13 @@ impl Workspace {
         self.loading.update_value(|set| {
             set.insert(connection.clone());
         });
+        let epoch = self.cache_epoch(&connection);
         wasm_bindgen_futures::spawn_local(async move {
-            match ipc::catalog(connection.clone()).await {
+            let result = ipc::catalog(connection.clone()).await;
+            if self.cache_epoch(&connection) != epoch {
+                return;
+            }
+            match result {
                 Ok(snapshot) => self.catalogs.update(|catalogs| {
                     catalogs.insert(connection.clone(), snapshot);
                 }),
@@ -377,9 +528,14 @@ impl Workspace {
             errors.remove(&db);
         });
         let requested = db.clone();
+        let epoch = self.cache_epoch(&requested.connection);
         wasm_bindgen_futures::spawn_local(async move {
-            match ipc::schema_graph(requested.connection.clone(), requested.database.clone()).await
-            {
+            let result =
+                ipc::schema_graph(requested.connection.clone(), requested.database.clone()).await;
+            if self.cache_epoch(&requested.connection) != epoch {
+                return;
+            }
+            match result {
                 Ok(graph) => {
                     self.graphs.update(|graphs| {
                         graphs.insert(requested.clone(), graph);
@@ -585,6 +741,10 @@ impl Workspace {
     }
 
     pub fn enter(self, db: DbRef) {
+        let other = self.open.with_untracked(|open| open.as_ref() != Some(&db));
+        if other && !self.guard(Leaving::Enter(db.clone())) {
+            return;
+        }
         self.load_catalog(db.connection.clone());
         let engine = self.engine_of(&db.connection);
         // Redis abre su propia vista; pedirle un grafo ER solo generaría un error.
@@ -622,6 +782,10 @@ impl Workspace {
     }
 
     pub fn leave(self) {
+        if !self.guard(Leaving::Map) {
+            return;
+        }
+        self.data_open.set(false);
         self.run_requested.set(false);
         self.selected.set(None);
         self.open.set(None);
@@ -649,6 +813,8 @@ impl Workspace {
             .open
             .with_untracked(|open| open.as_ref().is_some_and(|db| db.connection == connection));
         if open {
+            // La conexión desaparece: sus ediciones ya no tienen dónde aplicarse.
+            self.data_dirty.set(false);
             self.leave();
         }
         self.dialog.set(None);
@@ -669,6 +835,12 @@ impl Workspace {
 
     /// Selecciona una tabla en el grafo y la expande en la columna.
     pub fn select(self, table: TableRef) {
+        let other = self
+            .selected
+            .with_untracked(|selected| selected.as_ref() != Some(&table));
+        if other && !self.guard(Leaving::Select(table.clone())) {
+            return;
+        }
         let environment = self.environment(&table.db.connection);
         let group = self.targets.with_untracked(|targets| {
             model::grouping(targets.get(&table.db.connection), environment).key
@@ -686,10 +858,11 @@ impl Default for Workspace {
     }
 }
 
-/// Motores que admiten el panel de consulta. InfluxDB está en Beta solo como catálogo (#77);
+/// Motores que admiten el panel de consulta. InfluxDB está en Beta solo como catálogo (#77) y
+/// Redis no ejecuta SQL: tiene su propia consola de comandos.
 /// mientras el resumen de conexiones carga (`None`) no se bloquea nada.
 pub fn supports_queries(engine: Option<EngineKindDto>) -> bool {
-    engine != Some(EngineKindDto::Influxdb)
+    !matches!(engine, Some(EngineKindDto::Influxdb | EngineKindDto::Redis))
 }
 
 #[cfg(test)]
@@ -795,6 +968,76 @@ mod tests {
         }
     }
 
+    fn table(name: &str) -> TableRef {
+        TableRef {
+            db: db("shop"),
+            schema: "public".to_owned(),
+            table: name.to_owned(),
+        }
+    }
+
+    /// F-08: ninguna navegación tira ediciones sin aplicar sin preguntar antes.
+    #[test]
+    fn f_08_4_unapplied_edits_stop_every_navigation_until_confirmed() {
+        let workspace = Workspace::new();
+        workspace.open.set(Some(db("shop")));
+        workspace.selected.set(Some(table("orders")));
+        workspace.data_open.set(true);
+        workspace.data_dirty.set(true);
+
+        workspace.leave();
+        assert_eq!(workspace.leaving.get_untracked(), Some(Leaving::Map));
+        workspace.enter(db("billing"));
+        workspace.select(table("customers"));
+        workspace.close_data();
+        assert_eq!(workspace.leaving.get_untracked(), Some(Leaving::CloseData));
+        assert_eq!(workspace.open.get_untracked(), Some(db("shop")));
+        assert_eq!(workspace.selected.get_untracked(), Some(table("orders")));
+        assert!(workspace.data_open.get_untracked());
+
+        workspace.keep_editing();
+        assert_eq!(workspace.leaving.get_untracked(), None);
+        assert!(workspace.data_dirty.get_untracked());
+
+        workspace.leave();
+        workspace.discard_and_leave();
+        assert_eq!(workspace.open.get_untracked(), None);
+        assert!(!workspace.data_open.get_untracked());
+        assert!(!workspace.data_dirty.get_untracked());
+    }
+
+    #[test]
+    fn f_03_2_refreshing_only_expands_groups_never_seen_before() {
+        let set = |items: &[&str]| -> HashSet<String> {
+            items.iter().map(|item| (*item).to_owned()).collect()
+        };
+        assert_eq!(
+            unseen_groups(&set(&["dev"]), set(&["dev", "prod"])),
+            set(&["prod"])
+        );
+        assert!(unseen_groups(&set(&["dev"]), set(&["dev"])).is_empty());
+    }
+
+    #[test]
+    fn f_02_4_editing_a_connection_drops_only_its_caches() {
+        let workspace = Workspace::new();
+        let other = DbRef {
+            connection: "c2".to_owned(),
+            database: "x".to_owned(),
+        };
+        workspace.graph_errors.update(|errors| {
+            errors.insert(db("shop"), "x".to_owned());
+            errors.insert(other.clone(), "y".to_owned());
+        });
+        let before = workspace.cache_epoch("c1");
+        workspace.forget_connection("c1");
+        assert_ne!(workspace.cache_epoch("c1"), before);
+        assert_eq!(workspace.cache_epoch("c2"), 0);
+        workspace
+            .graph_errors
+            .with_untracked(|errors| assert_eq!(errors.keys().collect::<Vec<_>>(), [&other]));
+    }
+
     #[test]
     fn f_06_4_pending_sql_only_reaches_its_own_database() {
         let workspace = Workspace::new();
@@ -868,6 +1111,7 @@ mod tests {
     #[test]
     fn f_19_3_issue_77_influxdb_offers_no_queries() {
         assert!(!supports_queries(Some(EngineKindDto::Influxdb)));
+        assert!(!supports_queries(Some(EngineKindDto::Redis)));
         assert!(supports_queries(Some(EngineKindDto::Postgres)));
         assert!(supports_queries(Some(EngineKindDto::Sqlite)));
         assert!(supports_queries(None));

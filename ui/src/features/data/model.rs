@@ -66,6 +66,12 @@ pub fn previous_page_offset(offset: u32) -> Option<u32> {
     (offset > 0).then(|| offset.saturating_sub(PAGE_SIZE))
 }
 
+/// Total que se conoce de la tabla: el motor solo lo cuenta con la primera página, así que al
+/// paginar se conserva el último.
+pub fn known_total(previous: Option<u64>, incoming: Option<u64>) -> Option<u64> {
+    incoming.or(previous)
+}
+
 /// Resumen legible del rango visible y, si se conoce, del total.
 pub fn page_summary(offset: u32, rows: usize, total: Option<u64>) -> String {
     if rows == 0 {
@@ -724,6 +730,13 @@ mod tests {
 
     fn pk() -> Vec<String> {
         vec!["id".to_owned()]
+    }
+
+    #[test]
+    fn f_08_1_paging_keeps_the_last_known_total() {
+        assert_eq!(known_total(Some(500), None), Some(500));
+        assert_eq!(known_total(Some(500), Some(498)), Some(498));
+        assert_eq!(known_total(None, None), None);
     }
 
     #[test]
