@@ -5,8 +5,9 @@
 use std::sync::Arc;
 
 use arka_db_contract::connection::{
-    ConnectionDetailDto, ConnectionDraft, DeleteConnection, DuplicateConnection, ReadConnection,
-    Secret, SetConnectionGroup, SetFavorite, SshAuthDto, SshSummaryDto, UpdateConnection,
+    ConnectionDetailDto, ConnectionDraft, DeleteConnection, DuplicateConnection, EngineKindDto,
+    ReadConnection, Secret, SetConnectionGroup, SetFavorite, SshAuthDto, SshSummaryDto,
+    UpdateConnection,
 };
 use arka_db_contract::MutationId;
 
@@ -16,9 +17,11 @@ use crate::connections::application::{
     SecretReader, SecretStore, SessionUnlocks,
 };
 use crate::connections::domain::{
-    ConnectionGroup, ConnectionId, ConnectionName, ConnectionProfile, SecretKind, SshAuth,
+    ConnectionGroup, ConnectionId, ConnectionName, ConnectionProfile, ConnectionSecrets,
+    SecretKind, SshAuth,
 };
 use crate::history::application::ConnectionHistoryPurger;
+use crate::query::application::SessionInvalidator;
 use crate::shared::{AppResult, Ctx, DomainError, Handler, IdGenerator};
 
 fn not_found(id: &ConnectionId) -> DomainError {
@@ -124,12 +127,16 @@ fn optional_secret_change(secret: Option<Secret>) -> SecretChange {
 
 /// Actualiza el perfil completo conservando los secretos que no se envían.
 ///
-/// Si el cambio altera el destino, el entorno, el nombre, TLS o el túnel SSH, revoca el
-/// desbloqueo de sesión: un desbloqueo no sobrevive a una edición que cambia el riesgo (F-01.3).
+/// Si el cambio altera el destino, el entorno, el nombre, TLS, el túnel SSH o la política de solo
+/// lectura, revoca el desbloqueo de sesión: un desbloqueo no sobrevive a una edición que cambia el
+/// riesgo (F-01.3). Esos cambios, y los de credenciales, descartan además las sesiones SQL
+/// abiertas, que seguirían hablando con el destino anterior; un cambio cosmético las respeta para
+/// no deshacer una transacción en curso.
 pub struct UpdateConnectionHandler {
     repository: Arc<dyn ConnectionRepository>,
     secrets: Arc<dyn SecretStore>,
     session: Arc<dyn SessionUnlocks>,
+    sql_sessions: Option<Arc<dyn SessionInvalidator>>,
 }
 
 impl UpdateConnectionHandler {
@@ -142,7 +149,14 @@ impl UpdateConnectionHandler {
             repository,
             secrets,
             session,
+            sql_sessions: None,
         }
+    }
+
+    /// Descarta las sesiones SQL reutilizables cuando cambia a dónde o cómo se conecta.
+    pub fn with_session_invalidator(mut self, sessions: Arc<dyn SessionInvalidator>) -> Self {
+        self.sql_sessions = Some(sessions);
+        self
     }
 }
 
@@ -164,6 +178,7 @@ impl Handler<UpdateConnection> for UpdateConnectionHandler {
         profile = profile.with_read_only_override(override_read_only);
 
         let mut applied: Vec<(SecretKind, Option<String>)> = Vec::new();
+        let mut credentials_changed = false;
         for (kind, change) in changes {
             if matches!(change, SecretChange::Keep) {
                 continue;
@@ -174,6 +189,11 @@ impl Handler<UpdateConnection> for UpdateConnectionHandler {
                     restore_secrets(self.secrets.as_ref(), &id, &applied);
                     return Err(error);
                 }
+            };
+            credentials_changed |= match &change {
+                SecretChange::Keep => false,
+                SecretChange::Delete => previous.is_some(),
+                SecretChange::Set(value) => previous.as_ref() != Some(value),
             };
             let result = match &change {
                 SecretChange::Keep => Ok(()),
@@ -194,7 +214,13 @@ impl Handler<UpdateConnection> for UpdateConnectionHandler {
             return Err(error);
         }
 
-        if existing.requires_unlock_reset(&profile) {
+        let risk_changed = existing.requires_unlock_reset(&profile);
+        if risk_changed || credentials_changed {
+            if let Some(sessions) = &self.sql_sessions {
+                sessions.invalidate(&id);
+            }
+        }
+        if risk_changed {
             self.session.clear(&id)?;
         }
         Ok(())
@@ -238,6 +264,24 @@ fn secret_changes(draft: &ConnectionDraft) -> Vec<(SecretKind, SecretChange)> {
     changes
 }
 
+/// Completa `secrets` con los del llavero que guardar este borrador conservaría.
+pub(super) fn fill_kept_secrets(
+    store: &dyn SecretReader,
+    id: &ConnectionId,
+    draft: &ConnectionDraft,
+    secrets: &mut ConnectionSecrets,
+) -> AppResult<()> {
+    if draft.engine == EngineKindDto::Sqlite {
+        return Ok(());
+    }
+    for (kind, change) in secret_changes(draft) {
+        if matches!(change, SecretChange::Keep) {
+            secrets.set(kind, store.get(id, kind)?);
+        }
+    }
+    Ok(())
+}
+
 fn restore_secrets(
     secrets: &dyn SecretStore,
     id: &ConnectionId,
@@ -266,6 +310,7 @@ pub struct DeleteConnectionHandler {
     secrets: Arc<dyn SecretStore>,
     session: Arc<dyn crate::connections::application::SessionUnlocks>,
     history: Option<Arc<dyn ConnectionHistoryPurger>>,
+    sql_sessions: Option<Arc<dyn SessionInvalidator>>,
 }
 
 impl DeleteConnectionHandler {
@@ -279,7 +324,14 @@ impl DeleteConnectionHandler {
             secrets,
             session,
             history: None,
+            sql_sessions: None,
         }
+    }
+
+    /// Cierra las sesiones SQL que sigan abiertas contra la conexión borrada.
+    pub fn with_session_invalidator(mut self, sessions: Arc<dyn SessionInvalidator>) -> Self {
+        self.sql_sessions = Some(sessions);
+        self
     }
 
     /// Al borrar el perfil se eliminan también su historial y su auditoría (#68).
@@ -315,6 +367,9 @@ impl Handler<DeleteConnection> for DeleteConnectionHandler {
         if let Err(error) = self.repository.delete(&id) {
             self.restore_secrets(&id, &saved, &deleted);
             return Err(error);
+        }
+        if let Some(sessions) = &self.sql_sessions {
+            sessions.invalidate(&id);
         }
         if let Some(history) = &self.history {
             // Best-effort: el perfil ya no existe y un almacén local caído no debe
@@ -475,7 +530,7 @@ mod tests {
     use crate::connections::domain::{
         Environment, EnvironmentLabel, ReadOnlyPolicy, ServerTarget, SshTunnel,
     };
-    use arka_db_contract::connection::{EngineKindDto, EnvironmentDto, SshTunnelDto, TlsModeDto};
+    use arka_db_contract::connection::{EnvironmentDto, SshTunnelDto, TlsModeDto};
 
     struct FixedIds(&'static str);
 
@@ -1054,6 +1109,115 @@ mod tests {
             session.is_unlocked(existing.id()),
             "la conexión sigue viva y conserva su sesión"
         );
+    }
+
+    #[test]
+    fn f_01_3_going_back_to_read_only_revokes_the_session_unlock() {
+        let repository = Arc::new(FakeRepository::default());
+        let session = Arc::new(FakeSessionUnlocks::default());
+        let existing = postgres(Environment::Dev);
+        repository.save(&existing).expect("semilla");
+        session.unlock(existing.id()).expect("desbloqueo");
+        let handler = UpdateConnectionHandler::new(
+            repository.clone(),
+            Arc::new(FakeSecrets::default()),
+            session.clone(),
+        );
+        let mut locked = draft("Tienda", "db.local");
+        locked.read_only = Some(true);
+
+        pollster::block_on(handler.handle(
+            UpdateConnection {
+                connection: "conn-1".to_owned(),
+                draft: locked,
+            },
+            &Ctx::new(),
+        ))
+        .expect("update");
+
+        let stored = repository.find(existing.id()).expect("find");
+        assert!(stored.expect("existe").read_only().is_locked());
+        assert!(!session.is_unlocked(existing.id()));
+    }
+
+    #[derive(Default)]
+    struct RecordingInvalidator(std::sync::Mutex<Vec<String>>);
+
+    impl SessionInvalidator for RecordingInvalidator {
+        fn invalidate(&self, connection: &ConnectionId) {
+            let mut seen = self.0.lock().expect("lock");
+            seen.push(connection.as_str().to_owned());
+        }
+    }
+
+    #[test]
+    fn f_07_1_update_discards_sql_sessions_only_when_the_connection_really_changes() {
+        let discarded = |change: &dyn Fn(&mut ConnectionDraft)| {
+            let repository = Arc::new(FakeRepository::default());
+            let secrets = Arc::new(FakeSecrets::default());
+            let existing = postgres(Environment::Dev);
+            repository.save(&existing).expect("semilla");
+            secrets
+                .set(existing.id(), SecretKind::Password, "hunter2")
+                .expect("secreto");
+            let sessions = Arc::new(RecordingInvalidator::default());
+            let handler = UpdateConnectionHandler::new(
+                repository,
+                secrets,
+                Arc::new(FakeSessionUnlocks::default()),
+            )
+            .with_session_invalidator(sessions.clone());
+            let mut draft = draft("Tienda", "db.local");
+            change(&mut draft);
+            pollster::block_on(handler.handle(
+                UpdateConnection {
+                    connection: "conn-1".to_owned(),
+                    draft,
+                },
+                &Ctx::new(),
+            ))
+            .expect("update");
+            let seen = sessions.0.lock().expect("lock").clone();
+            seen == ["conn-1"]
+        };
+
+        assert!(discarded(&|draft| draft.host = "db2.local".to_owned()));
+        assert!(discarded(&|draft| draft.read_only = Some(true)));
+        assert!(discarded(
+            &|draft| draft.password = Some(Secret("nueva".to_owned()))
+        ));
+        assert!(discarded(
+            &|draft| draft.password = Some(Secret(String::new()))
+        ));
+        assert!(!discarded(
+            &|draft| draft.password = Some(Secret("hunter2".to_owned()))
+        ));
+        assert!(!discarded(&|draft| draft.color = Some("#FF7A18".to_owned())));
+    }
+
+    #[test]
+    fn f_07_1_delete_discards_the_open_sql_sessions() {
+        let repository = Arc::new(FakeRepository::default());
+        repository
+            .save(&postgres(Environment::Dev))
+            .expect("semilla");
+        let sessions = Arc::new(RecordingInvalidator::default());
+        let handler = DeleteConnectionHandler::new(
+            repository,
+            Arc::new(FakeSecrets::default()),
+            Arc::new(FakeSessionUnlocks::default()),
+        )
+        .with_session_invalidator(sessions.clone());
+
+        pollster::block_on(handler.handle(
+            DeleteConnection {
+                connection: "conn-1".to_owned(),
+            },
+            &Ctx::new(),
+        ))
+        .expect("delete");
+
+        assert_eq!(*sessions.0.lock().expect("lock"), ["conn-1"]);
     }
 
     #[test]
