@@ -7,13 +7,13 @@ pub mod domain;
 
 pub use application::{
     cell_to_dto, column_to_dto, error_dto, kind_to_dto, phase_to_dto, preview_to_dto,
-    query_started_to_dto, row_batch_to_dto, statement_to_dto, summary_to_dto, ConfirmationSigner,
-    ConnectionReader, ExecuteQueryHandler, PreviewQueryHandler, QueryExecutor, QueryRecord,
-    QueryRecordState, QueryRecorder, QueryRisk, CONFIRMATION_TTL_MS,
+    query_started_to_dto, row_batch_to_dto, statement_to_dto, summary_to_dto, syntax_for,
+    ConfirmationSigner, ConnectionReader, ExecuteQueryHandler, PreviewQueryHandler, QueryExecutor,
+    QueryRecord, QueryRecordState, QueryRecorder, QueryRisk, CONFIRMATION_TTL_MS,
 };
 pub use domain::{
     CellValue, ColumnMeta, PhaseStatus, PhaseTiming, QueryOptions, QueryOutcome, QueryPhase,
-    RowBatch, SessionScope, SqlScript, SqlStatement, StatementKind,
+    RowBatch, SessionScope, SqlScript, SqlStatement, SqlSyntax, StatementKind,
 };
 
 /// Los adaptadores no dependen del contrato; lo reciben reexportado por el núcleo.
