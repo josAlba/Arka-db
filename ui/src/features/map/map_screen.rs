@@ -7,7 +7,7 @@ use super::glyphs::{self, PLUS};
 use crate::brand;
 use crate::features::advisor::OptimizeDialog;
 use crate::features::assistant::AssistantPanel;
-use crate::features::backup::BackupDialog;
+use crate::features::backup::{BackupDialog, BackupJobs};
 use crate::features::health::HealthDialog;
 use crate::features::history::HistoryDialog;
 use crate::features::map::{Dialog, QueryPlacement, Workspace};
@@ -62,6 +62,7 @@ fn narrow_viewport() -> bool {
 pub fn MapScreen() -> impl IntoView {
     let workspace = Workspace::new();
     provide_context(workspace);
+    provide_context(BackupJobs::new());
     let shell = Shell::new();
     provide_context(shell);
     Effect::new(move |_| {

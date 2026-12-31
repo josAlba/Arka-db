@@ -93,6 +93,16 @@
   box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 22%, transparent);
 }
 
+.column-search__scope {
+  margin: var(--space-1) 0 0;
+  color: var(--fg-3);
+  font-size: var(--text-11);
+}
+
+.column-search__scope:empty {
+  display: none;
+}
+
 .column-scroll {
   flex: 1;
   min-height: 0;

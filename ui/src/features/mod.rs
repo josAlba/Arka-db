@@ -4,6 +4,7 @@ pub mod advisor;
 pub mod assistant;
 pub mod backup;
 pub mod data;
+mod data_type;
 mod download;
 #[cfg(test)]
 mod fixtures;
@@ -22,4 +23,5 @@ pub mod settings;
 pub mod starmap;
 pub mod topbar;
 pub mod tree;
+mod virtual_rows;
 pub mod wizard;

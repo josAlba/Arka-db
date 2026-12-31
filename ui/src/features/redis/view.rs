@@ -16,16 +16,21 @@ use wasm_bindgen_futures::spawn_local;
 
 use super::model::{
     command_is_read_only, format_score, format_size, format_ttl, is_destructive_command,
-    kind_class, kind_label, parse_reply, push_history, reply_is_error, truncate, KeyList,
-    ReplyKind, VALUE_CHARS, VALUE_ROWS,
+    kind_class, kind_label, parse_reply, push_history, reply_is_error, submitted_pattern, truncate,
+    KeyList, ReplyKind, VALUE_CHARS, VALUE_ROWS,
 };
+use crate::features::keys::modal_open;
 use crate::features::map::Workspace;
 use crate::features::settings::Shell;
+use crate::features::virtual_rows;
 use crate::i18n::{t, tf};
 use crate::ipc;
 
 /// Pista de tamaño de página para `SCAN`; el servidor decide cuántas claves devolver.
 const SCAN_COUNT: u32 = 100;
+
+/// Alto fijo de una fila de clave: la lista solo monta las visibles.
+const KEY_HEIGHT: f64 = 30.0;
 
 /// Entradas de un stream que se pintan; el resto se anuncia como truncado.
 const STREAM_ROWS: usize = 100;
@@ -70,6 +75,10 @@ struct RedisState {
     pane: RwSignal<Pane>,
     /// Secuencia del listado; descarta páginas de búsquedas ya abandonadas.
     seq: RwSignal<u64>,
+    /// Patrón de la búsqueda enviada: «Cargar más» sigue su cursor, no lo que se esté tecleando.
+    submitted: StoredValue<Option<String>>,
+    /// Cambia con la conexión; una respuesta de la anterior no se muestra en esta.
+    visit: StoredValue<u64>,
     /// Secuencia del inspector; descarta lecturas de claves ya deseleccionadas.
     key_seq: RwSignal<u64>,
     command: RwSignal<String>,
@@ -97,6 +106,8 @@ impl RedisState {
             value_loading: RwSignal::new(false),
             pane: RwSignal::new(Pane::Keys),
             seq: RwSignal::new(0),
+            submitted: StoredValue::new(None),
+            visit: StoredValue::new(0),
             key_seq: RwSignal::new(0),
             command: RwSignal::new(String::new()),
             history: RwSignal::new(Vec::new()),
@@ -112,8 +123,19 @@ impl RedisState {
 
     /// Entra en una conexión: patrón `*`, sin selección y primera página desde el cursor 0.
     fn enter(self, connection: String) {
+        self.visit
+            .update_value(|visit| *visit = visit.wrapping_add(1));
         self.pattern.set("*".to_owned());
         self.clear_key();
+        self.command.set(String::new());
+        self.history.update(Vec::clear);
+        self.reply.set(None);
+        self.reply_error.set(false);
+        self.command_error.set(None);
+        self.running.set(false);
+        self.confirmed.set(false);
+        self.force_confirm.set(false);
+        self.confirm_typed.set(String::new());
         self.scan(connection, true);
     }
 
@@ -121,6 +143,8 @@ impl RedisState {
     fn scan(self, connection: String, reset: bool) {
         if reset {
             self.clear_key();
+            self.submitted
+                .set_value(submitted_pattern(&self.pattern.get_untracked()));
             self.list.update(KeyList::clear);
             self.list_error.set(None);
         }
@@ -132,14 +156,12 @@ impl RedisState {
         } else {
             self.list.with_untracked(|list| list.cursor)
         };
-        let pattern = self.pattern.get_untracked();
-        let pattern = pattern.trim();
-        let pattern = (!pattern.is_empty()).then(|| pattern.to_owned());
+        let pattern = self.submitted.get_value();
         self.loading.set(true);
 
         spawn_local(async move {
             let result = ipc::redis_scan(connection, cursor, pattern, SCAN_COUNT).await;
-            if self.seq.get_untracked() != sequence {
+            if self.seq.try_get_untracked() != Some(sequence) {
                 return;
             }
             self.loading.set(false);
@@ -176,7 +198,7 @@ impl RedisState {
 
         spawn_local(async move {
             let result = ipc::redis_key(connection, key.clone()).await;
-            if self.key_seq.get_untracked() != sequence {
+            if self.key_seq.try_get_untracked() != Some(sequence) {
                 return;
             }
             if self.selected.get_untracked().as_deref() != Some(key.as_str()) {
@@ -250,9 +272,13 @@ impl RedisState {
             .then(|| self.confirm_typed.get_untracked().trim().to_owned());
         self.confirm_typed.set(String::new());
 
+        let visit = self.visit.get_value();
         spawn_local(async move {
             let result =
                 ipc::redis_command(db.connection, command.clone(), destructive, typed).await;
+            if self.visit.try_get_value() != Some(visit) {
+                return;
+            }
             self.running.set(false);
             match result {
                 Ok(reply) => {
@@ -290,8 +316,9 @@ fn reply_class(kind: ReplyKind) -> &'static str {
     }
 }
 
-fn hidden_note(hidden: usize, singular: &str, plural: &str) -> Option<String> {
-    (hidden > 0).then(|| format!("+{hidden} {}", if hidden == 1 { singular } else { plural }))
+fn hidden_note(hidden: usize, singular: &'static str, plural: &'static str) -> Option<String> {
+    let key = if hidden == 1 { singular } else { plural };
+    (hidden > 0).then(|| tf(key, &[("count", &hidden.to_string())]))
 }
 
 fn field_rows(fields: &[RedisFieldDto], limit: usize) -> (Vec<(String, String)>, usize) {
@@ -332,7 +359,7 @@ fn value_block(value: &RedisValueDto) -> AnyView {
                         </thead>
                         <tbody>{body}</tbody>
                     </table>
-                    {hidden_note(hidden, "campo oculto", "campos ocultos")
+                    {hidden_note(hidden, "redis.hidden.field", "redis.hidden.fields")
                         .map(|note| view! { <p class="redis-value__more">{note}</p> })}
                 </div>
             }
@@ -362,7 +389,7 @@ fn value_block(value: &RedisValueDto) -> AnyView {
                         </thead>
                         <tbody>{body}</tbody>
                     </table>
-                    {hidden_note(hidden, "elemento oculto", "elementos ocultos")
+                    {hidden_note(hidden, "redis.hidden.item", "redis.hidden.items")
                         .map(|note| view! { <p class="redis-value__more">{note}</p> })}
                 </div>
             }
@@ -378,7 +405,7 @@ fn value_block(value: &RedisValueDto) -> AnyView {
             view! {
                 <div class="redis-value">
                     <ul class="redis-chips">{chips}</ul>
-                    {hidden_note(hidden, "miembro oculto", "miembros ocultos")
+                    {hidden_note(hidden, "redis.hidden.member", "redis.hidden.members")
                         .map(|note| view! { <p class="redis-value__more">{note}</p> })}
                 </div>
             }
@@ -407,7 +434,7 @@ fn value_block(value: &RedisValueDto) -> AnyView {
                         </thead>
                         <tbody>{body}</tbody>
                     </table>
-                    {hidden_note(hidden, "miembro oculto", "miembros ocultos")
+                    {hidden_note(hidden, "redis.hidden.member", "redis.hidden.members")
                         .map(|note| view! { <p class="redis-value__more">{note}</p> })}
                 </div>
             }
@@ -439,7 +466,7 @@ fn value_block(value: &RedisValueDto) -> AnyView {
                                 <caption class="arka-sr-only">{move || t("redis.entry_fields")}</caption>
                                 <tbody>{body}</tbody>
                             </table>
-                            {hidden_note(hidden_fields, "campo oculto", "campos ocultos")
+                            {hidden_note(hidden_fields, "redis.hidden.field", "redis.hidden.fields")
                                 .map(|note| view! { <p class="redis-value__more">{note}</p> })}
                         </div>
                     }
@@ -448,7 +475,7 @@ fn value_block(value: &RedisValueDto) -> AnyView {
             view! {
                 <div class="redis-value">
                     {blocks}
-                    {hidden_note(hidden, "entrada oculta", "entradas ocultas")
+                    {hidden_note(hidden, "redis.hidden.entry", "redis.hidden.entries")
                         .map(|note| view! { <p class="redis-value__more">{note}</p> })}
                 </div>
             }
@@ -485,6 +512,9 @@ fn key_row(state: RedisState, connection: String, index: usize, key: RedisKeyDto
         <button
             type="button"
             role="option"
+            style=format!("top:{}px;height:{KEY_HEIGHT}px", index as f64 * KEY_HEIGHT)
+            aria-setsize=move || state.list.with(|list| list.keys.len()).to_string()
+            aria-posinset=(index + 1).to_string()
             id=format!("redis-key-{index}")
             class="redis-key"
             tabindex="-1"
@@ -516,6 +546,56 @@ pub fn RedisView() -> impl IntoView {
         }
     });
 
+    /* Lista virtualizada: puede haber miles de claves cargadas. */
+    let key_list = NodeRef::<leptos::html::Div>::new();
+    let viewport = RwSignal::new((0.0_f64, 900.0_f64));
+    let measure = move || {
+        if let Some(element) = key_list.try_get_untracked().flatten() {
+            let next = (
+                f64::from(element.scroll_top()),
+                f64::from(element.client_height()).max(KEY_HEIGHT),
+            );
+            if viewport.get_untracked() != next {
+                viewport.set(next);
+            }
+        }
+    };
+    let resized = window_event_listener(leptos::ev::resize, move |_| measure());
+    on_cleanup(move || resized.remove());
+    let key_offsets = Memo::new(move |_| {
+        virtual_rows::offsets(std::iter::repeat_n(
+            KEY_HEIGHT,
+            state.list.with(|list| list.keys.len()),
+        ))
+    });
+    let selected_index = Memo::new(move |_| {
+        let selected = state.selected.get()?;
+        state.list.with(|list| list.position(&selected))
+    });
+    let mounted_keys = Memo::new(move |_| {
+        let (top, height) = viewport.get();
+        key_offsets.with(|offsets| {
+            virtual_rows::mounted(
+                virtual_rows::visible(offsets, top, height),
+                selected_index.get(),
+            )
+        })
+    });
+    // La clave seleccionada con las flechas se lleva a la vista.
+    Effect::new(move |_| {
+        let Some(index) = selected_index.get() else {
+            return;
+        };
+        measure();
+        let (top, height) = viewport.get_untracked();
+        let target = key_offsets
+            .with_untracked(|offsets| virtual_rows::scroll_to(offsets, index, top, height));
+        if let (Some(target), Some(element)) = (target, key_list.get_untracked()) {
+            element.set_scroll_top(target.round() as i32);
+            measure();
+        }
+    });
+
     // Escape limpia la selección; en esta vista no se sale al mapa (eso es «← Mapa»).
     let escape = window_event_listener(leptos::ev::keydown, move |event| {
         if event.key() != "Escape" {
@@ -523,7 +603,7 @@ pub fn RedisView() -> impl IntoView {
         }
         let dialog_open = workspace.dialog.with_untracked(Option::is_some)
             || shell.dialog.with_untracked(Option::is_some);
-        if dialog_open {
+        if dialog_open || event.default_prevented() || modal_open() {
             return;
         }
         if state.selected.get_untracked().is_some() {
@@ -796,14 +876,14 @@ pub fn RedisView() -> impl IntoView {
 
                     <div
                         class="redis-key-list"
+                        node_ref=key_list
+                        on:scroll=move |_| measure()
                         role="listbox"
                         aria-label=move || t("redis.keys_aria")
                         tabindex="0"
                         aria-activedescendant=move || {
-                            state
-                                .selected
+                            selected_index
                                 .get()
-                                .and_then(|key| state.list.with(|list| list.position(&key)))
                                 .map(|index| format!("redis-key-{index}"))
                                 .unwrap_or_default()
                         }
@@ -813,33 +893,49 @@ pub fn RedisView() -> impl IntoView {
                                 _ => return,
                             };
                             let Some(db) = workspace.open.get_untracked() else { return };
-                            let keys = state.list.with_untracked(|list| list.keys.clone());
-                            if keys.is_empty() {
-                                return;
-                            }
-                            let current = state
-                                .selected
-                                .get_untracked()
-                                .and_then(|selected| keys.iter().position(|key| key.key == selected));
-                            let next = if key == "ArrowDown" {
-                                current.map_or(0, |index| (index + 1).min(keys.len() - 1))
-                            } else {
-                                current.map_or(0, |index| index.saturating_sub(1))
-                            };
+                            let current = selected_index.get_untracked();
+                            let next = state.list.with_untracked(|list| {
+                                let last = list.keys.len().checked_sub(1)?;
+                                let index = if key == "ArrowDown" {
+                                    current.map_or(0, |index| (index + 1).min(last))
+                                } else {
+                                    current.map_or(0, |index| index.saturating_sub(1))
+                                };
+                                Some(list.keys[index].key.clone())
+                            });
                             event.prevent_default();
-                            state.select_key(db.connection, keys[next].key.clone(), false);
+                            if let Some(next) = next {
+                                state.select_key(db.connection, next, false);
+                            }
                         }
                     >
-                        {move || {
-                            state.list.with(|list| {
-                                list.keys
-                                    .iter()
-                                    .cloned()
-                                    .enumerate()
-                                    .map(|(index, key)| key_row(state, workspace.open.get_untracked().map(|db| db.connection).unwrap_or_default(), index, key))
-                                    .collect_view()
-                            })
-                        }}
+                        <div
+                            class="redis-key-canvas"
+                            role="presentation"
+                            style=move || format!(
+                                "height:{}px",
+                                key_offsets.with(|offsets| offsets.last().copied().unwrap_or_default())
+                            )
+                        >
+                            <For
+                                each=move || {
+                                    let mounted = mounted_keys.get();
+                                    state.list.with(|list| {
+                                        mounted
+                                            .into_iter()
+                                            .filter_map(|index| Some((index, list.keys.get(index)?.clone())))
+                                            .collect::<Vec<_>>()
+                                    })
+                                }
+                                key=|(index, key)| (*index, key.key.clone())
+                                children=move |(index, key)| key_row(
+                                    state,
+                                    workspace.open.get_untracked().map(|db| db.connection).unwrap_or_default(),
+                                    index,
+                                    key,
+                                )
+                            />
+                        </div>
                     </div>
 
                     <Show when=move || {

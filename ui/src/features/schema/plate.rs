@@ -8,6 +8,8 @@
 //! equivalente accesible: un `listbox` virtualizado con `aria-activedescendant` que comparte
 //! la tabla activa y la selección con el lienzo. Una región viva anuncia cada movimiento.
 
+use std::sync::Arc;
+
 use arka_db_contract::schema::SchemaGraphDto;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
@@ -18,7 +20,7 @@ use crate::features::schema::export::{download, erd_filename, ErdFormat, SvgPale
 use crate::features::schema::relations::Focus;
 use crate::features::schema::star_canvas::{draw, Frame, Palette, Scratch};
 use crate::features::schema::starfield::{
-    cycle_related, describe, ease_out, focus_camera, list_order, list_step, lod,
+    cycle_related, describe, ease_out, focus_camera, initial_camera, list_order, list_step, lod,
     neighbourhood_rect, neighbourhood_summary, star_radius, step, visible_mask, volume_label,
     Camera, Direction, FocusMap, KindFilter, Layout, Lod, StarIndex,
 };
@@ -134,7 +136,7 @@ fn reticle_icon() -> impl IntoView {
 pub fn plate_view(
     workspace: Workspace,
     db: DbRef,
-    graph: SchemaGraphDto,
+    graph: Arc<SchemaGraphDto>,
     on_open: Callback<()>,
 ) -> impl IntoView {
     let initial_layout = load_layout();
@@ -249,7 +251,7 @@ pub fn plate_view(
 
     // Pinta un fotograma; devuelve `true` si hay una animación en curso.
     let render = move || -> bool {
-        let Some(element) = canvas.get_untracked() else {
+        let Some(element) = canvas.try_get_untracked().flatten() else {
             return false;
         };
         let (width, height, ratio) = size.get_value();
@@ -412,7 +414,9 @@ pub fn plate_view(
                     let anchor = selected_point();
                     camera.set(focus_camera(base, rect, anchor, width, height).unwrap_or(base));
                 }
-                None => fit_all(false),
+                None => {
+                    camera.set(index.with_value(|index| initial_camera(index, width, height)));
+                }
             }
         }
         tick.update(|tick| *tick += 1);
@@ -426,7 +430,8 @@ pub fn plate_view(
     );
     Effect::new(move |_| {
         request_animation_frame(move || {
-            let Some(element) = sky.get_untracked() else {
+            // La lámina puede haberse cerrado antes de este fotograma.
+            let Some(element) = sky.try_get_untracked().flatten() else {
                 return;
             };
             if resize_observer.with_value(Option::is_some) {
@@ -665,12 +670,12 @@ pub fn plate_view(
                         {move || match state() {
                             Focus::Selected => view! {
                                 {reticle_icon()}
-                                <span class="arka-sr-only">"seleccionada"</span>
+                                <span class="arka-sr-only">{move || t("erd.row.selected")}</span>
                             }
                             .into_any(),
                             Focus::Related => view! {
                                 <span class="er-row__card arka-mono">{relation_label(table).unwrap_or("")}</span>
-                                <span class="arka-sr-only">"relacionada"</span>
+                                <span class="arka-sr-only">{move || t("erd.row.related")}</span>
                             }
                             .into_any(),
                             _ => ().into_any(),

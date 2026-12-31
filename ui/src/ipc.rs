@@ -561,15 +561,13 @@ pub async fn create_connection(draft: ConnectionDraft) -> Result<String, IpcErro
         .map(|id| id.as_str().to_owned())
 }
 
-pub async fn test_connection(draft: ConnectionDraft) -> Result<ConnectionTestDto, IpcError> {
-    invoke(
-        "dispatch",
-        &command(&TestConnection {
-            draft,
-            connection: None,
-        })?,
-    )
-    .await
+/// Prueba un borrador. Al editar se envía la conexión guardada para que el motor complete con el
+/// llavero los secretos que el formulario no vuelve a pedir.
+pub async fn test_connection(
+    draft: ConnectionDraft,
+    connection: Option<String>,
+) -> Result<ConnectionTestDto, IpcError> {
+    invoke("dispatch", &command(&TestConnection { draft, connection })?).await
 }
 
 pub async fn update_appearance(

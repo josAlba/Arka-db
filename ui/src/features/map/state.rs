@@ -3,6 +3,7 @@
 //! Estado compartido entre la columna, el mapa y el grafo: nunca se desincronizan.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use arka_db_contract::catalog::CatalogSnapshotDto;
 use arka_db_contract::connection::{ConnectionSummaryDto, EngineKindDto, EnvironmentDto};
@@ -158,7 +159,7 @@ pub struct Workspace {
     pub targets: RwSignal<HashMap<String, ConnectionSummaryDto>>,
     pub catalogs: RwSignal<HashMap<String, CatalogSnapshotDto>>,
     /// Grafo ER ya calculado por el núcleo para cada base abierta.
-    pub graphs: RwSignal<HashMap<DbRef, SchemaGraphDto>>,
+    pub graphs: RwSignal<HashMap<DbRef, Arc<SchemaGraphDto>>>,
     /// Último error al leer el grafo, por base; el grafo cacheado no se descarta.
     pub graph_errors: RwSignal<HashMap<DbRef, String>>,
     /// Conexiones cuya introspección se está refrescando ahora mismo.
@@ -537,9 +538,15 @@ impl Workspace {
             }
             match result {
                 Ok(graph) => {
-                    self.graphs.update(|graphs| {
-                        graphs.insert(requested.clone(), graph);
+                    // Un refresco sin cambios conserva el grafo: la lámina no se rehace.
+                    let unchanged = self.graphs.with_untracked(|graphs| {
+                        graphs.get(&requested).is_some_and(|known| **known == graph)
                     });
+                    if !unchanged {
+                        self.graphs.update(|graphs| {
+                            graphs.insert(requested.clone(), Arc::new(graph));
+                        });
+                    }
                     // Un reintento correcto retira el error que había dejado el fallo anterior.
                     if let Some(previous) = previous_error {
                         self.error.update(|error| {

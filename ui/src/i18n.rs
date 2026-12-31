@@ -143,6 +143,24 @@ const DICTIONARY: &[(&str, &str, &str)] = &[
     ("data.row.editing_badge", "editando", "editing"),
     ("common.dismiss", "Descartar aviso", "Dismiss"),
     ("map.reading_catalog", "Leyendo catálogo…", "Reading catalog…"),
+    ("wizard.edit.engine", "Motor: {engine}", "Engine: {engine}"),
+    ("wizard.field.file_placeholder", "/ruta/a/mi-base.db", "/path/to/my-database.db"),
+    ("wizard.leave.title", "¿Cerrar sin guardar?", "Close without saving?"),
+    ("wizard.leave.body", "Los datos de la conexión que has escrito no se han guardado y se perderán.", "The connection details you typed have not been saved and will be lost."),
+    ("wizard.leave.discard", "Descartar", "Discard"),
+    ("wizard.leave.keep", "Seguir editando", "Keep editing"),
+    ("redis.hidden.field", "+{count} campo oculto", "+{count} hidden field"),
+    ("redis.hidden.fields", "+{count} campos ocultos", "+{count} hidden fields"),
+    ("redis.hidden.item", "+{count} elemento oculto", "+{count} hidden item"),
+    ("redis.hidden.items", "+{count} elementos ocultos", "+{count} hidden items"),
+    ("redis.hidden.member", "+{count} miembro oculto", "+{count} hidden member"),
+    ("redis.hidden.members", "+{count} miembros ocultos", "+{count} hidden members"),
+    ("redis.hidden.entry", "+{count} entrada oculta", "+{count} hidden entry"),
+    ("redis.hidden.entries", "+{count} entradas ocultas", "+{count} hidden entries"),
+    ("erd.row.selected", "seleccionada", "selected"),
+    ("erd.row.related", "relacionada", "related"),
+    ("sidebar.filter_scope", "El filtro solo busca en las conexiones ya cargadas. Sin cargar: {count}. Despliégalas para incluirlas.", "The filter only searches connections already loaded. Not loaded: {count}. Expand them to include them."),
+    ("backup.destination_exists_hint", "No se sobrescribe un archivo existente: elige otra ruta de destino.", "Existing files are not overwritten: choose another destination path."),
     ("common.cancel", "Cancelar", "Cancel"),
     ("common.close", "Cerrar", "Close"),
     ("common.save", "Guardar", "Save"),
@@ -1741,6 +1759,40 @@ mod tests {
             "claves sin traducir:\n{}",
             missing.join("\n")
         );
+    }
+
+    /// Llamadas a `t(…)` pegadas a una etiqueta de `view!` sin llaves: Leptos las pinta tal cual.
+    fn literal_calls(code: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        for call in ["t(\"", "tf(\""] {
+            for (start, _) in code.match_indices(call) {
+                let before = &code[..start];
+                let glued = before.ends_with('}') || before.ends_with('>');
+                let own_line = before.trim_end_matches([' ', '\n']);
+                let after_tag = own_line.len() < before.len()
+                    && before[own_line.len()..].contains('\n')
+                    && own_line.ends_with('>')
+                    && !own_line.ends_with("=>")
+                    && !own_line.ends_with("->");
+                if glued || after_tag {
+                    found.push(code[start..].chars().take(40).collect());
+                }
+            }
+        }
+        found
+    }
+
+    /// F-73: `<p>t("clave")</p>` enseña el código en pantalla; hace falta `{…}`.
+    #[test]
+    fn f_73_translation_calls_in_views_are_inside_braces() {
+        assert_eq!(literal_calls("<p>{icon()}t(\"a.b\")</p>").len(), 1);
+        assert_eq!(literal_calls("<p>\n    t(\"a.b\")\n</p>").len(), 1);
+        assert!(literal_calls("<p>{t(\"a.b\")}</p>").is_empty());
+        assert!(literal_calls("match x { _ =>\n t(\"a.b\") }").is_empty());
+        for (path, source) in translated_sources() {
+            let code = source.split("#[cfg(test)]").next().unwrap_or(&source);
+            assert_eq!(literal_calls(code), Vec::<String>::new(), "{path}");
+        }
     }
 
     /// Texto en español escrito a mano: tildes, eñes, signos de apertura o palabras

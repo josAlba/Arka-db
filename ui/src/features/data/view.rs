@@ -17,7 +17,7 @@ use wasm_bindgen_futures::spawn_local;
 
 use super::model::{
     cell_kind, cell_text, cell_tone, confirmation_required, confirmation_satisfied, editability,
-    format_count, input_text, known_total, next_sort, page_summary, parse_cell_input,
+    editor_kind, format_count, input_text, known_total, next_sort, page_summary, parse_cell_input,
     previous_page_offset, primary_key, result_label, sort_aria, sort_label, DataIssue, Draft,
     Editability, RowDraft, Sort, PAGE_SIZE,
 };
@@ -295,7 +295,10 @@ impl DataRuntime {
             CellValueDto::Null
         } else {
             match parse_cell_input(
-                cell_kind(&column.data_type),
+                editor_kind(
+                    &column.data_type,
+                    values.get(editing.column).unwrap_or(&CellValueDto::Null),
+                ),
                 &self.edit_text.get_untracked(),
             ) {
                 Ok(value) => value,

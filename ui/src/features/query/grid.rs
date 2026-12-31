@@ -6,6 +6,7 @@
 //! como una permutación de índices para que el grid virtualizado siga montando solo el
 //! viewport y la exportación conserve el orden del motor.
 
+use crate::features::data_type::{base_type, is_array};
 use std::cmp::Ordering;
 
 use arka_db_contract::query::{
@@ -145,7 +146,10 @@ pub fn move_cell(
 
 /// ¿El tipo de columna es numérico? Alinea la cabecera a la derecha, como sus cifras.
 pub fn is_numeric_type(data_type: &str) -> bool {
-    let data_type = data_type.to_ascii_lowercase();
+    if is_array(data_type) {
+        return false;
+    }
+    let data_type = base_type(data_type);
     [
         "int", "serial", "numeric", "decimal", "float", "double", "real", "money", "number",
     ]

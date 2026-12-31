@@ -6,4 +6,4 @@ pub mod model;
 mod view;
 
 pub use model::supports_backup;
-pub use view::BackupDialog;
+pub use view::{BackupDialog, BackupJobs};
