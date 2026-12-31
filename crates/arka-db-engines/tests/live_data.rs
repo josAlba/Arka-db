@@ -6,6 +6,10 @@
 
 use std::sync::Arc;
 
+use arka_db_core::backup::application::{BackupRunner, RestoreRunner};
+use arka_db_core::backup::domain::{
+    DumpContent, DumpFormat, DumpRequest, DumpScope, RestoreRequest,
+};
 use arka_db_core::catalog::application::CatalogReader;
 use arka_db_core::catalog::{Column, Schema, Table};
 use arka_db_core::connections::{
@@ -21,7 +25,10 @@ use arka_db_core::keyvalue::domain::KeyScan;
 use arka_db_core::query::CellValue;
 use arka_db_core::schema::domain::{DdlGenerator, SchemaDiff, SqlDialect};
 use arka_db_core::shared::{AppResult, Clock, Ctx, Timestamp};
-use arka_db_engines::{CatalogReaderRouter, DataRouter, HealthRouter, KeyValueRouter};
+use arka_db_engines::{
+    BackupSettings, CatalogReaderRouter, DataRouter, DumpRouter, HealthRouter, KeyValueRouter,
+    RestoreRouter,
+};
 use mysql_async::prelude::Queryable;
 
 struct FixedClock;
@@ -701,5 +708,129 @@ fn f_01_6_redis_prefer_uses_tls_when_the_server_offers_it() {
             )
             .await
             .expect("TLS");
+    });
+}
+
+async fn dump_table(profile: &ConnectionProfile, table: &str, path: &str) -> AppResult<()> {
+    let request = DumpRequest::new(
+        profile.id().clone(),
+        DumpScope::Tables,
+        None,
+        vec![table.to_owned()],
+        DumpContent::SchemaAndData,
+        DumpFormat::Sql,
+        path,
+        true,
+    )?;
+    DumpRouter::new(Arc::new(FixedClock), BackupSettings::default())
+        .dump(profile, &secrets(), &request, &Ctx::new())
+        .await
+        .map(|_| ())
+}
+
+async fn restore_sql(profile: &ConnectionProfile, path: &str) -> AppResult<()> {
+    let request = RestoreRequest::new(profile.id().clone(), path, DumpFormat::Sql, None, None)?;
+    RestoreRouter::new(Arc::new(FixedClock), BackupSettings::default())
+        .restore(profile, &secrets(), &request, &Ctx::new())
+        .await
+}
+
+/// Usa los clientes instalados o los de `ARKA_MYSQL_DUMP` y `ARKA_MYSQL`.
+#[test]
+#[ignore = "necesita MySQL/MariaDB y sus clientes"]
+fn f_18_1_mysql_and_mariadb_clients_dump_and_restore_with_every_tls_mode() {
+    runtime().block_on(async {
+        let directory = tempfile::tempdir().expect("dir");
+        let path = directory.path().join("tabla.sql");
+        let path = path.to_str().expect("ruta");
+        for (engine, profile, _) in mysql_like() {
+            for tls in [TlsMode::Disable, TlsMode::Prefer, TlsMode::Require] {
+                // caching_sha2_password no manda la contraseña en claro la primera vez.
+                if engine == "MySQL" && tls == TlsMode::Disable {
+                    continue;
+                }
+                mysql_run(
+                    &profile,
+                    &[
+                        "DROP TABLE IF EXISTS arka_fix_backup",
+                        "CREATE TABLE arka_fix_backup (id int PRIMARY KEY)",
+                        "INSERT INTO arka_fix_backup VALUES (1), (2)",
+                    ],
+                )
+                .await;
+                let profile = profile.clone().with_tls(tls);
+                dump_table(&profile, "arka_fix_backup", path)
+                    .await
+                    .unwrap_or_else(|error| panic!("{engine} {tls:?}: {error:?}"));
+                mysql_run(&profile, &["DROP TABLE arka_fix_backup"]).await;
+                restore_sql(&profile, path)
+                    .await
+                    .unwrap_or_else(|error| panic!("{engine} {tls:?}: {error:?}"));
+                // Falla si no volvieron exactamente las dos filas.
+                mysql_run(
+                    &profile,
+                    &[
+                        "INSERT INTO arka_fix_backup \
+                         SELECT IF(COUNT(*) = 2, 3, NULL) FROM (SELECT id FROM arka_fix_backup) f",
+                        "DROP TABLE arka_fix_backup",
+                    ],
+                )
+                .await;
+            }
+        }
+    });
+}
+
+/// `ARKA_LIVE_MARIADB_PLAIN=puerto`: un MariaDB sin TLS.
+#[test]
+#[ignore = "necesita MariaDB sin TLS y sus clientes"]
+fn f_18_1_requiring_tls_never_dumps_in_plaintext() {
+    let Some(p) = port("ARKA_LIVE_MARIADB_PLAIN") else {
+        return;
+    };
+    runtime().block_on(async {
+        let directory = tempfile::tempdir().expect("dir");
+        let path = directory.path().join("tabla.sql");
+        let text = path.to_str().expect("ruta");
+        let profile = profile(ConnectionProfile::mariadb, p, Some("shop"));
+        mysql_run(
+            &profile,
+            &["CREATE TABLE IF NOT EXISTS arka_fix_plain (id int PRIMARY KEY)"],
+        )
+        .await;
+
+        let required = profile.clone().with_tls(TlsMode::Require);
+        dump_table(&required, "arka_fix_plain", text)
+            .await
+            .expect_err("el servidor no ofrece TLS");
+        assert!(!path.exists());
+        dump_table(&profile.with_tls(TlsMode::Prefer), "arka_fix_plain", text)
+            .await
+            .expect("preferir admite texto claro");
+    });
+}
+
+#[test]
+#[ignore = "necesita PostgreSQL y psql"]
+fn f_18_2_a_failed_postgres_restore_leaves_nothing_behind() {
+    let Some(profile) = postgres() else { return };
+    runtime().block_on(async {
+        pg_run(&profile, "DROP TABLE IF EXISTS arka_fix_half").await;
+        let directory = tempfile::tempdir().expect("dir");
+        let path = directory.path().join("mal.sql");
+        std::fs::write(&path, "CREATE TABLE arka_fix_half (id int);\nSELECT 1/0;\n")
+            .expect("archivo");
+
+        let error = restore_sql(&profile, path.to_str().expect("ruta"))
+            .await
+            .expect_err("el archivo falla a mitad");
+
+        assert_eq!(error.code(), "backup.command-failed");
+        // Falla si la tabla quedó creada.
+        pg_run(
+            &profile,
+            "CREATE TABLE arka_fix_half (id int); DROP TABLE arka_fix_half",
+        )
+        .await;
     });
 }

@@ -10,7 +10,8 @@ use crate::tunnel::TunnelSettings;
 pub struct BackupSettings {
     /// Carpeta para destinos relativos (por defecto, la carpeta de datos de la app).
     pub backup_dir: Option<PathBuf>,
-    /// Tiempo máximo por operación.
+    /// Tiempo máximo por operación. Es solo una red de seguridad contra procesos colgados: una
+    /// base grande tarda horas y quien decide parar es el usuario, cancelando.
     pub timeout: Duration,
     /// Ajustes del túnel SSH reutilizados por los routers.
     pub tunnels: TunnelSettings,
@@ -20,7 +21,7 @@ impl Default for BackupSettings {
     fn default() -> Self {
         Self {
             backup_dir: None,
-            timeout: Duration::from_secs(30 * 60),
+            timeout: Duration::from_secs(24 * 60 * 60),
             tunnels: TunnelSettings::default(),
         }
     }
@@ -58,6 +59,11 @@ pub(crate) fn resolve_destination(settings: &BackupSettings, raw: &str) -> PathB
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn f_18_1_large_copies_are_not_cut_short_by_the_default_limit() {
+        assert!(BackupSettings::default().timeout >= Duration::from_secs(12 * 60 * 60));
+    }
 
     #[test]
     fn f_18_1_relative_destinations_live_in_the_backup_folder() {

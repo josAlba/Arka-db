@@ -22,7 +22,8 @@ use tokio::process::Command;
 use crate::backup::process::{destination_parent, finalize, prepare_destination, run, temp_dir};
 use crate::backup::secret::SecretFile;
 use crate::backup::settings::{resolve_destination, BackupSettings};
-use crate::backup::tool::{resolve_tool, MYSQL_INSTALL};
+use crate::backup::tool::{resolve_tool, MySqlFlavor, MYSQL_INSTALL};
+use crate::mysql::catalog::connect_cancellable;
 
 /// Adaptador MySQL/MariaDB para `BackupRunner` y `RestoreRunner`.
 pub struct MySqlBackup {
@@ -57,10 +58,13 @@ impl BackupRunner for MySqlBackup {
         let tempdir = temp_dir(parent)?;
         let temp = tempdir.path().join("dump.sql");
 
+        let flavor = MySqlFlavor::detect(&tool).await;
+        ensure_tls_available(flavor, target, profile.tls(), secrets, ctx).await?;
         let credentials = SecretFile::new(&defaults_content(
             target,
             secrets.password.as_deref(),
             profile.tls(),
+            flavor,
         ))?;
         let args = mysqldump_args(request, database, &temp, credentials.path())?;
 
@@ -112,10 +116,13 @@ impl RestoreRunner for MySqlBackup {
         }
 
         let tool = restore_tool(profile.engine()).await?;
+        let flavor = MySqlFlavor::detect(&tool).await;
+        ensure_tls_available(flavor, target, profile.tls(), secrets, ctx).await?;
         let credentials = SecretFile::new(&defaults_content(
             target,
             secrets.password.as_deref(),
             profile.tls(),
+            flavor,
         ))?;
         let args = mysql_restore_args(database, credentials.path());
 
@@ -239,10 +246,30 @@ async fn restore_tool(engine: EngineKind) -> AppResult<std::path::PathBuf> {
     }
 }
 
+/// El cliente de MariaDB no sabe exigir TLS sin verificar el certificado: si el servidor no lo
+/// ofrece, sigue en claro sin avisar. En modo «requerir» se comprueba antes con la conexión
+/// propia, que sí falla, para no mandar los datos sin cifrar.
+async fn ensure_tls_available(
+    flavor: MySqlFlavor,
+    target: &ServerTarget,
+    tls: TlsMode,
+    secrets: &ConnectionSecrets,
+    ctx: &Ctx,
+) -> AppResult<()> {
+    if flavor != MySqlFlavor::MariaDb || tls != TlsMode::Require {
+        return Ok(());
+    }
+    let (pool, connection) = connect_cancellable(target, tls, secrets, true, ctx).await?;
+    drop(connection);
+    let _ = pool.disconnect().await;
+    Ok(())
+}
+
 pub(crate) fn defaults_content(
     target: &ServerTarget,
     password: Option<&str>,
     tls: TlsMode,
+    flavor: MySqlFlavor,
 ) -> String {
     let mut content = String::from("[client]\n");
     content.push_str(&format!("host={}\n", option_value(target.host())));
@@ -253,8 +280,22 @@ pub(crate) fn defaults_content(
     if let Some(password) = password {
         content.push_str(&format!("password={}\n", option_value(password)));
     }
-    content.push_str(&format!("ssl-mode={}\n", mysql_ssl_mode(tls)));
+    match flavor {
+        MySqlFlavor::MySql => {
+            content.push_str(&format!("ssl-mode={}\n", mysql_ssl_mode(tls)));
+        }
+        MySqlFlavor::MariaDb => content.push_str(mariadb_ssl_options(tls)),
+    }
     content
+}
+
+/// `ssl-mode` no existe en los clientes de MariaDB: abortan con «unknown variable».
+fn mariadb_ssl_options(tls: TlsMode) -> &'static str {
+    match tls {
+        TlsMode::Disable => "skip-ssl\n",
+        TlsMode::Prefer | TlsMode::Require => "ssl=1\nssl-verify-server-cert=0\n",
+        TlsMode::VerifyFull => "ssl=1\nssl-verify-server-cert=1\n",
+    }
 }
 
 pub(crate) fn option_value(value: &str) -> String {
@@ -364,7 +405,12 @@ mod tests {
 
     #[test]
     fn f_18_1_defaults_file_holds_the_password_and_never_the_argv() {
-        let content = defaults_content(&target(), Some("p:a\"ss\\word"), TlsMode::Require);
+        let content = defaults_content(
+            &target(),
+            Some("p:a\"ss\\word"),
+            TlsMode::Require,
+            MySqlFlavor::MySql,
+        );
         assert!(content.contains("[client]"));
         assert!(content.contains("host=\"db.local\""));
         assert!(content.contains("user=\"ana\""));
@@ -388,6 +434,22 @@ mod tests {
         assert!(args.contains(&"--tables".to_owned()));
         assert!(args.contains(&"customers".to_owned()));
         assert!(args.contains(&"orders".to_owned()));
+    }
+
+    #[test]
+    fn f_18_1_mariadb_clients_get_the_tls_options_they_understand() {
+        let options = |tls| defaults_content(&target(), None, tls, MySqlFlavor::MariaDb);
+        for tls in [
+            TlsMode::Disable,
+            TlsMode::Prefer,
+            TlsMode::Require,
+            TlsMode::VerifyFull,
+        ] {
+            assert!(!options(tls).contains("ssl-mode"), "{tls:?}");
+        }
+        assert!(options(TlsMode::Disable).contains("skip-ssl\n"));
+        assert!(options(TlsMode::Prefer).contains("ssl=1\nssl-verify-server-cert=0\n"));
+        assert!(options(TlsMode::VerifyFull).contains("ssl=1\nssl-verify-server-cert=1\n"));
     }
 
     #[test]
