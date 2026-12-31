@@ -48,6 +48,13 @@ use wasm_bindgen_futures::JsFuture;
 
 use crate::i18n::t;
 
+mod error_text;
+pub use error_text::error_text;
+
+/// Evento sintético: llegó un mensaje del canal que no se pudo leer. Nunca se descarta en
+/// silencio, porque dejaría un resultado incompleto con aspecto de correcto.
+pub const STREAM_DECODE_FAILED: &str = "ipc.stream-decode-failed";
+
 /// Respuestas sintéticas para previsualizar la UI en un navegador sin Tauri.
 #[cfg(feature = "demo")]
 mod demo;
@@ -85,13 +92,17 @@ impl IpcError {
         }
 
         if let Ok(dto) = serde_wasm_bindgen::from_value::<ErrorDto>(value) {
-            return match dto.details.get("cause") {
-                Some(cause) => Self::new(dto.code, format!("{}: {cause}", dto.message)),
-                None => Self::new(dto.code, dto.message),
-            };
+            return Self::from(dto);
         }
 
         Self::new("ipc.unknown", t("ipc.unknown"))
+    }
+}
+
+impl From<ErrorDto> for IpcError {
+    fn from(error: ErrorDto) -> Self {
+        let text = error_text(&error);
+        Self::new(error.code, text)
     }
 }
 
@@ -762,11 +773,14 @@ where
                 }
             } else if let Ok(message) = js_sys::Reflect::get(&value, &JsValue::from_str("message"))
             {
-                if let Ok(event) = serde_wasm_bindgen::from_value::<StreamEvent>(message) {
-                    match index {
-                        Some(index) => feed.push(index, event),
-                        None => immediate = Some(event),
-                    }
+                let event = serde_wasm_bindgen::from_value::<StreamEvent>(message).unwrap_or_else(
+                    |error| {
+                        StreamEvent::new(STREAM_DECODE_FAILED, Value::String(error.to_string()))
+                    },
+                );
+                match index {
+                    Some(index) => feed.push(index, event),
+                    None => immediate = Some(event),
                 }
             }
             let mut events = feed.drain();

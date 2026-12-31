@@ -122,6 +122,19 @@ fn index() -> &'static HashMap<&'static str, (&'static str, &'static str)> {
 #[rustfmt::skip]
 const DICTIONARY: &[(&str, &str, &str)] = &[
     // Común
+    ("error.position", "Posición: {text}", "Position: {text}"),
+    ("error.detail", "Detalle: {text}", "Detail: {text}"),
+    ("error.hint", "Pista: {text}", "Hint: {text}"),
+    ("query.decode_failed", "No se pudo leer parte de la respuesta del motor ({kind}); el resultado puede estar incompleto: {cause}", "Part of the engine response could not be read ({kind}); the result may be incomplete: {cause}"),
+    ("query.truncated", "Se muestran las primeras {count} filas: se alcanzó el límite.", "Showing the first {count} rows: limit reached."),
+    ("query.truncated_action", "Cambiar el límite de filas", "Change the row limit"),
+    ("query.rows_truncated", "{count}+ filas", "{count}+ rows"),
+    ("query.zero_rows", "0 filas", "0 rows"),
+    ("query.zero_rows_body", "La consulta es correcta, pero ninguna fila cumple las condiciones.", "The query succeeded, but no row matches the conditions."),
+    ("query.copied_cell", "Celda copiada", "Cell copied"),
+    ("query.copied_row", "Fila copiada", "Row copied"),
+    ("query.confirm.range", "bytes {start}–{end}", "bytes {start}–{end}"),
+    ("history.sql_pending_connection", "El SQL quedará pendiente en el editor hasta que abras una base de «{connection}».", "The SQL will wait in the editor until you open a database in “{connection}”."),
     ("common.cancel", "Cancelar", "Cancel"),
     ("common.close", "Cerrar", "Close"),
     ("common.save", "Guardar", "Save"),
