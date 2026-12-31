@@ -23,22 +23,24 @@ use super::ai::{apply_rewrite, diff_lines, summarize, AiIssue, AppliedChange, Ap
 use super::editor::{EditorState, SqlDialect, SqlEditor};
 use super::export::{download, export_rows, results_filename, ExportFormat};
 use super::grid::{
-    aria_sort, drag_column_width, fit_column_width, grid_column_widths, grid_statement,
-    grid_table_width, is_numeric_type, move_cell, next_sort, result_tabs, run_outcome, sort_order,
-    statement_failure, GridSort, SortDir,
+    aria_sort, copy_text, drag_column_width, fit_column_width, grid_column_widths, grid_statement,
+    grid_table_width, is_numeric_type, move_cell, next_sort, result_tabs, row_tsv, run_outcome,
+    sort_order, statement_failure, truncated_rows, GridSort, SortDir,
 };
 use super::model::{
     cell_class, cell_text, confirmation_for, consolidate_statements, execution_sql,
-    fail_current_statement, measured_viewport, settle_cancelled_statements, statement_kind_label,
-    statement_marks, statement_state_label, statement_state_symbol, statement_status,
-    unlock_confirmation, upsert_statement, visible_range, ActiveRun, RowBuffer, StatementMark,
-    OVERSCAN_ROWS, ROW_HEIGHT, SCOPE_SCRIPT, SCOPE_SELECTION,
+    fail_current_statement, measured_viewport, query_escape, settle_cancelled_statements,
+    statement_kind_label, statement_marks, statement_state_label, statement_state_symbol,
+    statement_status, unlock_confirmation, upsert_statement, visible_range, ActiveRun, QueryEscape,
+    RowBuffer, StatementMark, OVERSCAN_ROWS, ROW_HEIGHT, SCOPE_SCRIPT, SCOPE_SELECTION,
 };
 use super::session::{SessionStore, MAX_QUERY_SESSIONS};
+use super::sql_text::{append_sql, from_table, live_selection};
 use super::timeline::{
     apply_phase, fail_running, finalize, format_duration, PhaseView, QueryTimeline,
 };
 use crate::features::data::model::format_count;
+use crate::features::keys::{modal_open, on_document_keydown};
 use crate::features::map::plate::{database_code, server_code};
 use crate::features::map::{QueryPlacement, Workspace};
 use crate::features::resize::{Edge, PanelLimits, PanelResizer};
@@ -67,6 +69,10 @@ struct QueryState {
     selection: RwSignal<String>,
     has_selection: RwSignal<bool>,
     selection_start: RwSignal<usize>,
+    /// Rango que el editor debe seleccionar y enseñar tras recibir SQL de fuera.
+    reveal: RwSignal<Option<(usize, usize)>>,
+    /// Tabla del `FROM` del resultado visible, para exportar `INSERT` (F-16).
+    result_table: RwSignal<Option<Vec<String>>>,
     /// Ámbito de la última ejecución: `Selección` o `Script entero`.
     scope: RwSignal<Option<&'static str>>,
     running: RwSignal<bool>,
@@ -138,6 +144,8 @@ impl QueryState {
             selection: RwSignal::new(String::new()),
             has_selection: RwSignal::new(false),
             selection_start: RwSignal::new(0),
+            reveal: RwSignal::new(None),
+            result_table: RwSignal::new(None),
             scope: RwSignal::new(None),
             running: RwSignal::new(false),
             cancelling: RwSignal::new(false),
@@ -193,6 +201,37 @@ impl QueryState {
         self.preview.set(None);
         self.typed_confirmation.set(String::new());
         self.phases.set(Vec::new());
+        self.result_table.set(None);
+    }
+
+    /// Añade SQL de fuera al final del editor y lo deja seleccionado; no ejecuta nada.
+    fn append_external(self, sql: &str) {
+        let added = self.sql.with_untracked(|current| append_sql(current, sql));
+        self.reveal.set(Some((added.start, added.end)));
+        self.sql.set(added.text);
+    }
+
+    /// Sin SQL escrito, sin consulta en marcha y sin confirmación: se puede soltar.
+    fn is_disposable(self) -> bool {
+        !self.running.get_untracked()
+            && !self.confirm_pending.get_untracked()
+            && self.sql.with_untracked(|sql| sql.trim().is_empty())
+    }
+
+    /// Tabla de origen de la sentencia cuyas filas enseña el grid.
+    fn resolve_result_table(self) {
+        let table = self.run_sql.with_untracked(|sql| {
+            let sql = sql.as_deref()?;
+            let range = self.statements.with_untracked(|statements| {
+                statements
+                    .iter()
+                    .filter(|statement| statement.rows.is_some())
+                    .max_by_key(|statement| statement.index)
+                    .map(|statement| statement.start..statement.end)
+            });
+            from_table(range.and_then(|range| sql.get(range)).unwrap_or(sql))
+        });
+        self.result_table.set(table);
     }
 
     /// Acumula un lote y programa un único volcado por frame; el orden de llegada se conserva.
@@ -260,7 +299,8 @@ impl QueryState {
     fn start(self, connection: String, database: Option<String>, all: bool) {
         let whole = self.sql.get_untracked();
         let selected = self.selection.get_untracked();
-        let (sql, scope) = execution_sql(&whole, &selected, all);
+        let selected = live_selection(&whole, self.selection_start.get_untracked(), &selected);
+        let (sql, scope) = execution_sql(&whole, selected, all);
         let sql = sql.to_owned();
         if sql.trim().is_empty() || self.running.get_untracked() {
             return;
@@ -426,7 +466,7 @@ impl QueryState {
         }
         match event.kind.as_str() {
             QUERY_STARTED => {
-                if let Ok(started) = serde_json::from_value::<QueryStartedDto>(event.payload) {
+                if let Some(started) = self.decode::<QueryStartedDto>(event) {
                     // Nueva ejecución: nada de lo pendiente de otra consulta puede colarse.
                     self.discard_pending_rows();
                     self.columns.set(started.columns);
@@ -434,19 +474,19 @@ impl QueryState {
                 }
             }
             QUERY_ROWS => {
-                if let Ok(batch) = serde_json::from_value::<RowBatchDto>(event.payload) {
+                if let Some(batch) = self.decode::<RowBatchDto>(event) {
                     self.enqueue_rows(batch.rows);
                 }
             }
             QUERY_PHASE => {
-                if let Ok(phase) = serde_json::from_value::<QueryPhaseDto>(event.payload) {
+                if let Some(phase) = self.decode::<QueryPhaseDto>(event) {
                     self.phases.update(|phases| {
                         *phases = apply_phase(phases, phase);
                     });
                 }
             }
             QUERY_STATEMENT => {
-                if let Ok(statement) = serde_json::from_value::<QueryStatementDto>(event.payload) {
+                if let Some(statement) = self.decode::<QueryStatementDto>(event) {
                     self.statements.update(|statements| {
                         upsert_statement(statements, statement);
                     });
@@ -456,7 +496,7 @@ impl QueryState {
                 // El resumen cierra la consulta: lo pendiente se pinta ya para que sus filas
                 // no esperen a un frame que quizá no llegue (pestaña en segundo plano).
                 self.flush_rows();
-                if let Ok(summary) = serde_json::from_value::<QuerySummaryDto>(event.payload) {
+                if let Some(summary) = self.decode::<QuerySummaryDto>(event) {
                     // El resumen consolida las fases (F-07.7) y las sentencias (F-07.8).
                     self.phases.update(|phases| {
                         *phases = finalize(phases, &summary);
@@ -476,6 +516,7 @@ impl QueryState {
                     }
                     self.summary.set(Some(summary));
                 }
+                self.resolve_result_table();
                 self.finish_run(request_id);
                 self.running.set(false);
                 self.cancelling.set(false);
@@ -490,7 +531,7 @@ impl QueryState {
                         None
                     }
                     Ok(error) => {
-                        let message = error.message.clone();
+                        let message = ipc::error_text(&error);
                         self.error.set(Some(message.clone()));
                         self.statements.update(|statements| {
                             fail_current_statement(statements, error);
@@ -512,8 +553,30 @@ impl QueryState {
                 self.running.set(false);
                 self.cancelling.set(false);
             }
+            ipc::STREAM_DECODE_FAILED => {
+                let cause = event.payload.as_str().unwrap_or_default().to_owned();
+                self.report_decode_failure(&event.kind, &cause);
+            }
             _ => {}
         }
+    }
+
+    /// Lee la carga de un evento; si no se puede, lo dice en el panel en vez de perderla.
+    fn decode<T: serde::de::DeserializeOwned>(self, event: StreamEvent) -> Option<T> {
+        match serde_json::from_value(event.payload) {
+            Ok(payload) => Some(payload),
+            Err(error) => {
+                self.report_decode_failure(&event.kind, &error.to_string());
+                None
+            }
+        }
+    }
+
+    fn report_decode_failure(self, kind: &str, cause: &str) {
+        self.error.set(Some(tf(
+            "query.decode_failed",
+            &[("kind", kind), ("cause", cause)],
+        )));
     }
 
     fn cancel(self) {
@@ -1004,7 +1067,9 @@ impl QuerySessions {
         let state = owner.with(QueryState::new);
         let evicted = self
             .store
-            .try_update_value(|store| store.insert(db, (owner, state)))
+            .try_update_value(|store| {
+                store.insert(db, (owner, state), |(_, state)| state.is_disposable())
+            })
             .flatten();
         // La base menos usada sale del almacén: su consulta se cancela y sus signals se liberan.
         if let Some((_, (owner, state))) = evicted {
@@ -1046,12 +1111,14 @@ pub fn QueryPanel() -> impl IntoView {
 fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
     let workspace = expect_context::<Workspace>();
 
-    // «Abrir en el editor» (salud y consultas) deja el SQL pendiente: se copia una vez, no se
+    // «Abrir en el editor» deja el SQL pendiente para su base: se añade una vez a lo escrito, no se
     // ejecuta y el panel lo retira para que un remontaje no lo vuelva a aplicar.
     Effect::new(move |_| {
-        if let Some(sql) = workspace.editor_sql.get() {
-            state.sql.set(sql);
-            workspace.editor_sql.set(None);
+        let Some(db) = workspace.open.get() else {
+            return;
+        };
+        if let Some(sql) = workspace.take_editor_sql(&db) {
+            state.append_external(&sql);
         }
     });
 
@@ -1157,6 +1224,7 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
         state.has_selection,
         state.selection_start,
         dialect,
+        state.reveal,
     );
     let can_run_selection = move || {
         state.has_selection.get()
@@ -1365,12 +1433,15 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
             None => (state.rows.with(Vec::len) as u64, t("query.unit.rows")),
         }
     };
+    // Se ordena al pulsar la cabecera y al terminar, no con cada volcado del streaming: hasta
+    // entonces las filas nuevas quedan al final, en orden de llegada.
     let order = Memo::new(move |_| {
+        let _ = state.running.get();
         let sort = grid_sort.get();
-        state.rows.with(|rows| sort_order(rows, sort))
+        state.rows.with_untracked(|rows| sort_order(rows, sort))
     });
     let source_row = move |display: usize| {
-        order.with(|order| {
+        order.with_untracked(|order| {
             order
                 .as_ref()
                 .and_then(|order| order.get(display).copied())
@@ -1379,8 +1450,39 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
     };
     // Alto de la cabecera fija: la fila activa nunca queda escondida debajo.
     const HEADER_HEIGHT: f64 = 26.0;
+    let copied = RwSignal::new(None::<&'static str>);
     let on_grid_key = move |event: leptos::ev::KeyboardEvent| {
         let key = event.key();
+        if (event.ctrl_key() || event.meta_key()) && key.eq_ignore_ascii_case("c") {
+            // Con texto marcado a mano manda la copia del navegador.
+            let marked = window()
+                .get_selection()
+                .ok()
+                .flatten()
+                .is_some_and(|selection| !selection.is_collapsed());
+            let Some((row, column)) = active_cell.get_untracked().filter(|_| !marked) else {
+                return;
+            };
+            let whole_row = event.shift_key();
+            let text = state.rows.with_untracked(|rows| {
+                let row = rows.get(source_row(row))?;
+                if whole_row {
+                    Some(row_tsv(row))
+                } else {
+                    row.get(column).map(copy_text)
+                }
+            });
+            if let Some(text) = text {
+                event.prevent_default();
+                let _ = window().navigator().clipboard().write_text(&text);
+                copied.set(Some(if whole_row {
+                    "query.copied_row"
+                } else {
+                    "query.copied_cell"
+                }));
+            }
+            return;
+        }
         if !matches!(
             key.as_str(),
             "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" | "Home" | "End"
@@ -1392,6 +1494,7 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
         let columns = state.columns.with(Vec::len);
         let next = move_cell(active_cell.get_untracked(), &key, rows, columns);
         active_cell.set(next);
+        copied.set(None);
         let (Some((row, column)), Some(grid)) = (next, grid_ref.get_untracked()) else {
             return;
         };
@@ -1462,13 +1565,13 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                 .get(&db.connection)
                 .is_some_and(|target| target.read_only)
         });
-        read_only && workspace.unlocked.get().as_deref() != Some(db.connection.as_str())
+        read_only && !workspace.is_unlocked(&db.connection)
     };
     let unlocked_here = move || {
         let Some(db) = workspace.open.get() else {
             return false;
         };
-        workspace.unlocked.get().as_deref() == Some(db.connection.as_str())
+        workspace.is_unlocked(&db.connection)
     };
 
     let submit_unlock = move |event: leptos::ev::SubmitEvent| {
@@ -1493,7 +1596,9 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
         spawn_local(async move {
             match ipc::unlock_connection(connection.clone(), input.trim().to_owned()).await {
                 Ok(()) => {
-                    workspace.unlocked.set(Some(connection));
+                    workspace.unlocked.update(|unlocked| {
+                        unlocked.insert(connection);
+                    });
                     state.unlock_open.set(false);
                     state.unlock_name.set(String::new());
                 }
@@ -1540,8 +1645,8 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
         Some((db.database, connection))
     });
 
-    // Exportación de resultados (F-16): el nombre usa la tabla seleccionada si pertenece a la
-    // base abierta; si no, un nombre neutro. La descarga no toca disco ni la red.
+    // Exportación de resultados (F-16): el nombre usa la tabla consultada; si no hay una sola
+    // clara, un nombre neutro. La descarga no toca disco ni la red.
     let export_open = RwSignal::new(false);
     let export_results = move |format: ExportFormat| {
         let rows = state.rows.get_untracked();
@@ -1560,15 +1665,17 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                     .map(|target| target.name.clone())
             })
             .unwrap_or_else(|| db.connection.clone());
-        let table = workspace
-            .selected
-            .get_untracked()
-            .filter(|table| table.db == db)
-            .map(|table| table.table)
-            .unwrap_or_else(|| "query_result".to_owned());
+        // La tabla sale del `FROM` ejecutado, no de lo que esté seleccionado en el árbol.
+        let table = state.result_table.get_untracked().unwrap_or_default();
+        let name = table.last().cloned().unwrap_or_default();
 
-        let content = export_rows(&columns, &rows, &table, format);
-        let filename = results_filename(&connection, &db.database, &table, format);
+        // El dialecto del `INSERT` es el del motor, no el resaltado elegido en el editor.
+        let dialect = engine
+            .get_untracked()
+            .map(SqlDialect::from_engine)
+            .unwrap_or_default();
+        let content = export_rows(&columns, &rows, &table, dialect, format);
+        let filename = results_filename(&connection, &db.database, &name, format);
         download(&filename, &content, format.mime());
         export_open.set(false);
     };
@@ -1638,6 +1745,26 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
         };
         confirmation_for(&preview, &name, &state.typed_confirmation.get()).is_ok()
     };
+
+    // Esc cierra primero la confirmación y después cancela la consulta, esté donde esté el foco:
+    // sin esto la vista de esquema abandonaba la base con la confirmación abierta.
+    on_document_keydown(move |event| {
+        if event.key() != "Escape" {
+            return;
+        }
+        let taken = event.default_prevented() || modal_open();
+        let action = query_escape(
+            taken,
+            state.confirm_pending.try_get_untracked().unwrap_or(false),
+            state.running.try_get_untracked().unwrap_or(false),
+        );
+        match action {
+            Some(QueryEscape::CancelConfirmation) => state.cancel_confirmation(),
+            Some(QueryEscape::CancelRun) => state.cancel(),
+            None => return,
+        }
+        event.prevent_default();
+    });
 
     // Ctrl/⌘+Mayús+M alterna maximizar/restaurar desde cualquier parte de la base abierta.
     let maximize_shortcut = window_event_listener(leptos::ev::keydown, move |event| {
@@ -2370,7 +2497,13 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                                     ("kind", statement_kind_label(statement.kind)),
                                 ],
                             );
-                            let range = format!("bytes {}–{}", statement.start, statement.end);
+                            let range = tf(
+                                "query.confirm.range",
+                                &[
+                                    ("start", &statement.start.to_string()),
+                                    ("end", &statement.end.to_string()),
+                                ],
+                            );
                             let sql = pending_sql
                                 .get(statement.start..statement.end)
                                 .map(str::trim)
@@ -2516,7 +2649,8 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                             let meta = {
                                 let mut parts = Vec::new();
                                 if let Some(rows) = tab.rows {
-                                    parts.push(tf("query.rows", &[("count", &format_count(rows))]));
+                                    let key = if tab.truncated { "query.rows_truncated" } else { "query.rows" };
+                                    parts.push(tf(key, &[("count", &format_count(rows))]));
                                 } else if let Some(affected) = tab.affected {
                                     parts.push(tf("query.affected", &[("count", &format_count(affected))]));
                                 } else {
@@ -2584,6 +2718,9 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                                 </span>
                             })
                         }}
+                        {move || copied.get().map(|key| view! {
+                            <span class="query-bar__range" aria-hidden="true">{t(key)}</span>
+                        })}
                         <button
                             type="button"
                             class="query-bar__phases"
@@ -2597,9 +2734,33 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                             {move || t("query.phases")}
                         </button>
                     </div>
-                    <p class="arka-sr-only" aria-live="polite">{move || status_text(state)}</p>
+                    <p class="arka-sr-only" aria-live="polite">
+                        {move || copied.get().map(t).map_or_else(|| status_text(state), str::to_owned)}
+                    </p>
                 </div>
                 </Show>
+
+                // Límite de filas (F-07.1): el resultado no está completo y se dice cómo ampliarlo.
+                {move || {
+                    let rows = state.summary.with(|summary| {
+                        state
+                            .statements
+                            .with(|statements| truncated_rows(summary.as_ref(), statements))
+                    });
+                    rows.filter(|_| grid_tab_selected()).map(|rows| view! {
+                        <p class="query-truncated" role="status">
+                            {warn_icon()}
+                            <span>{move || tf("query.truncated", &[("count", &format_count(rows))])}</span>
+                            <button
+                                type="button"
+                                class="link-button"
+                                on:click=move |_| shell.dialog.set(Some(Tab::Editor))
+                            >
+                                {move || t("query.truncated_action")}
+                            </button>
+                        </p>
+                    })
+                }}
 
                 <Show when=move || !grid_tab_selected()>
                     {move || {
@@ -2767,19 +2928,23 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                                     let (start, _) = visible.get();
                                     spacer_row(start, state.columns.with(Vec::len))
                                 }}
+                                // Solo se rehacen si cambian el rango, el orden o el resultado: ni las
+                                // flechas ni los lotes que caen fuera de la vista las tocan.
                                 {move || {
-                                    let total = state.rows.with(Vec::len);
+                                    state.columns.track();
+                                    order.track();
                                     let (start, end) = visible.get();
-                                    let start = start.min(total);
-                                    let end = end.min(total);
-                                    let active = active_cell.get();
-                                    state.rows.with(|rows| {
+                                    state.rows.with_untracked(|rows| {
+                                        let end = end.min(rows.len());
+                                        let start = start.min(end);
                                         (start..end)
                                             .filter_map(|index| {
                                                 rows.get(source_row(index)).map(|row| (index, row))
                                             })
                                             .map(|(index, row)| {
-                                                let selected = active.is_some_and(|(row, _)| row == index);
+                                                let selected = move || {
+                                                    active_cell.get().is_some_and(|(row, _)| row == index)
+                                                };
                                                 view! {
                                                     <tr
                                                         class="query-grid__row"
@@ -2790,14 +2955,14 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                                                         {row.iter().enumerate().map(|(column, cell)| {
                                                             let text = cell_text(cell);
                                                             let title = text.clone();
-                                                            let is_active = active == Some((index, column));
+                                                            let is_active = move || active_cell.get() == Some((index, column));
                                                             view! {
                                                                 <td
                                                                     id=format!("query-cell-{index}-{column}")
                                                                     role="gridcell"
                                                                     class=cell_class(cell)
                                                                     class:is-active=is_active
-                                                                    aria-selected=is_active.to_string()
+                                                                    aria-selected=move || is_active().to_string()
                                                                     title=title
                                                                     on:click=move |_| active_cell.set(Some((index, column)))
                                                                 >
@@ -2820,6 +2985,23 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
                                 }}
                             </tbody>
                         </table>
+                    </div>
+                </Show>
+
+                <Show when=move || {
+                    !state.columns.with(Vec::is_empty)
+                        && state.rows.with(Vec::is_empty)
+                        && !state.running.get()
+                        && grid_tab_selected()
+                        && state.error.with(Option::is_none)
+                        && state.summary.with(|summary| {
+                            summary.as_ref().is_some_and(|summary| !summary.cancelled)
+                        })
+                }>
+                    <div class="query-state query-state--zero" role="status">
+                        <span class="query-state__icon">{state_icon("empty")}</span>
+                        <p class="query-state__title">{move || t("query.zero_rows")}</p>
+                        <p class="query-state__body">{move || t("query.zero_rows_body")}</p>
                     </div>
                 </Show>
 
@@ -2885,6 +3067,32 @@ fn QueryPanelBody(state: QueryState, persistent: bool) -> impl IntoView {
 mod tests {
     use super::*;
 
+    /// Un lote ilegible no puede dejar un resultado corto con aspecto de correcto.
+    #[test]
+    fn f_07_1_undecodable_stream_events_surface_an_error() {
+        let root = Owner::new();
+        root.set();
+        let state = QueryState::new();
+        let mut id = String::new();
+        state.run.update(|run| id = run.begin(1));
+        state.on_event(
+            &id,
+            "c1".to_owned(),
+            StreamEvent::new(QUERY_ROWS, serde_json::json!({ "rows": "no" })),
+        );
+        let error = state.error.get_untracked().unwrap_or_default();
+        assert!(error.contains(QUERY_ROWS), "{error}");
+
+        state.error.set(None);
+        state.on_event(
+            &id,
+            "c1".to_owned(),
+            StreamEvent::new(ipc::STREAM_DECODE_FAILED, serde_json::json!("falta kind")),
+        );
+        let error = state.error.get_untracked().unwrap_or_default();
+        assert!(error.contains("falta kind"), "{error}");
+    }
+
     fn db(database: &str) -> DbRef {
         DbRef {
             connection: "c1".to_owned(),
@@ -2922,18 +3130,38 @@ mod tests {
     }
 
     #[test]
+    fn f_06_4_external_sql_keeps_what_was_written_and_reveals_the_new_part() {
+        let root = Owner::new();
+        root.set();
+        let state = QueryState::new();
+        state.sql.set("SELECT 1".to_owned());
+        state.append_external("SELECT 2");
+        assert_eq!(state.sql.get_untracked(), "SELECT 1;\n\nSELECT 2");
+        assert_eq!(state.reveal.get_untracked(), Some((11, 19)));
+    }
+
+    #[test]
     fn f_06_evicted_sessions_start_empty_again() {
         let root = Owner::new();
         root.set();
         let sessions = QuerySessions::new();
 
         let first = sessions.state_for(db("db-0"));
-        first.sql.set("select 0".to_owned());
+        first.columns.set(vec![ColumnMetaDto {
+            name: "n".to_owned(),
+            data_type: "int".to_owned(),
+            nullable: false,
+        }]);
+        let written = sessions.state_for(db("db-escrita"));
+        written.sql.set("select 0".to_owned());
         for index in 1..=MAX_QUERY_SESSIONS {
             sessions.state_for(db(&format!("db-{index}")));
         }
 
+        // Con SQL escrito no se pierde; la vacía sí se suelta.
+        let kept = sessions.state_for(db("db-escrita"));
+        assert_eq!(kept.sql.get_untracked(), "select 0");
         let reopened = sessions.state_for(db("db-0"));
-        assert!(reopened.sql.get_untracked().is_empty());
+        assert!(reopened.columns.with_untracked(Vec::is_empty));
     }
 }

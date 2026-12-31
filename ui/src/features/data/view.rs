@@ -428,9 +428,7 @@ fn primary_key_of(workspace: Workspace, table: &TableRef) -> Vec<String> {
 }
 
 fn connection_info(workspace: Workspace, connection: &str) -> ConnectionInfo {
-    let unlocked = workspace
-        .unlocked
-        .with(|unlocked| unlocked.as_deref() == Some(connection));
+    let unlocked = workspace.is_unlocked(connection);
     if let Some((name, read_only, environment)) = workspace.targets.with(|targets| {
         targets
             .get(connection)

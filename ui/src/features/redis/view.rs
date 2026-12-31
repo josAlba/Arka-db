@@ -224,8 +224,7 @@ impl RedisState {
                     )
                 })
         });
-        let read_only =
-            read_only && workspace.unlocked.get_untracked().as_deref() != Some(&db.connection);
+        let read_only = read_only && !workspace.is_unlocked_untracked(&db.connection);
 
         if read_only && !command_is_read_only(&command) {
             self.command_error
@@ -540,7 +539,7 @@ pub fn RedisView() -> impl IntoView {
                     .get(&db.connection)
                     .is_some_and(|summary| summary.read_only)
             });
-            locked && workspace.unlocked.get().as_deref() != Some(db.connection.as_str())
+            locked && !workspace.is_unlocked(&db.connection)
         })
     });
     let production = Memo::new(move |_| {

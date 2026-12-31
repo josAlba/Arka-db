@@ -10,15 +10,19 @@ use arka_db_contract::catalog::DatabaseDto;
 use leptos::html::{Pre, Textarea};
 use leptos::prelude::*;
 use std::time::Duration;
+use wasm_bindgen::{JsCast, JsValue};
+use web_sys::HtmlTextAreaElement;
 
-use super::complete::{apply_suggestion, completion_prefix, suggest, Suggestion};
+use super::complete::{already_written, apply_suggestion, completion_prefix, suggest, Suggestion};
 use super::dialect::SqlDialect;
 use super::gutter::{line_class, line_states};
 use super::highlight::{apply_statement_marks, highlight, Segment, TokenClass};
 use crate::features::query::model::{
-    statement_state_label, statement_state_symbol, utf16_to_byte, StatementMark,
+    query_escape, statement_state_label, statement_state_symbol, utf16_to_byte, QueryEscape,
+    StatementMark,
 };
 pub use crate::features::query::model::{utf16_len, utf16_slice};
+use crate::features::query::sql_text::splice;
 use crate::i18n::t;
 
 /// Estado compartido entre el editor y el panel de consulta.
@@ -30,6 +34,8 @@ pub struct EditorState {
     /// Inicio de la selección en unidades UTF-16; base de las marcas al ejecutar solo eso.
     pub selection_start: RwSignal<usize>,
     pub dialect: RwSignal<SqlDialect>,
+    /// Rango UTF-16 que hay que seleccionar y enseñar tras escribir texto desde fuera.
+    pub reveal: RwSignal<Option<(usize, usize)>>,
 }
 
 impl EditorState {
@@ -39,6 +45,7 @@ impl EditorState {
         has_selection: RwSignal<bool>,
         selection_start: RwSignal<usize>,
         dialect: RwSignal<SqlDialect>,
+        reveal: RwSignal<Option<(usize, usize)>>,
     ) -> Self {
         Self {
             text,
@@ -46,7 +53,67 @@ impl EditorState {
             has_selection,
             selection_start,
             dialect,
+            reveal,
         }
+    }
+
+    fn clear_selection(self, position: usize) {
+        self.has_selection.set(false);
+        self.selection.set(String::new());
+        self.selection_start.set(position);
+    }
+}
+
+/// Sustituye `[start, end)` conservando el «deshacer» nativo del navegador.
+///
+/// `execCommand` está obsoleto, pero es lo único que apila la edición en el historial del
+/// `<textarea>`. Devuelve `false` si el motor web no lo admite: quien llama usa `set_value`.
+fn native_insert(textarea: &HtmlTextAreaElement, start: usize, end: usize, text: &str) -> bool {
+    let Some(document) = textarea.owner_document() else {
+        return false;
+    };
+    if textarea.read_only() {
+        return false;
+    }
+    let _ = textarea.focus();
+    let _ = textarea.set_selection_range(start as u32, end as u32);
+    let command = if text.is_empty() {
+        "delete"
+    } else {
+        "insertText"
+    };
+    js_sys::Reflect::get(&document, &JsValue::from_str("execCommand"))
+        .ok()
+        .and_then(|function| function.dyn_into::<js_sys::Function>().ok())
+        .and_then(|function| {
+            function
+                .call3(
+                    &document,
+                    &JsValue::from_str(command),
+                    &JsValue::FALSE,
+                    &JsValue::from_str(text),
+                )
+                .ok()
+        })
+        .and_then(|done| done.as_bool())
+        .unwrap_or(false)
+}
+
+/// Un panel oculto (`display: none`) no puede recibir el foco que `execCommand` necesita.
+fn text_is_visible(textarea: &HtmlTextAreaElement) -> bool {
+    textarea.offset_parent().is_some()
+}
+
+/// Deja el `<textarea>` con `next` tocando solo lo que cambia.
+fn write_text(textarea: &HtmlTextAreaElement, next: &str) {
+    let current = textarea.value();
+    let (start, end, inserted) = splice(&current, next);
+    if (start == end && inserted.is_empty()) || !native_insert(textarea, start, end, inserted) {
+        textarea.set_value(next);
+    }
+    // Red de seguridad: el resultado siempre es el texto pedido.
+    if textarea.value() != next {
+        textarea.set_value(next);
     }
 }
 
@@ -84,59 +151,90 @@ pub fn SqlEditor(
         completion_timer.set_value(None);
     };
 
-    // El resaltado depende solo de texto, dialecto y marcas de sentencia: el caret no lo
-    // invalida, así que mover el cursor o seleccionar no re-tokeniza el SQL.
+    // El resaltado depende solo de texto y dialecto: ni el caret ni el estado de las sentencias
+    // (que cambia varias veces por ejecución) vuelven a tokenizar el SQL.
+    let tokens = Memo::new(move |_| {
+        let dialect = state.dialect.get();
+        state.text.with(|text| {
+            if text.chars().count() > HIGHLIGHT_LIMIT {
+                vec![Segment {
+                    text: text.clone(),
+                    class: TokenClass::Plain,
+                    start: 0,
+                    end: text.len(),
+                    statement: None,
+                }]
+            } else {
+                highlight(text, dialect)
+            }
+        })
+    });
     let segments = Memo::new(move |_| {
-        let text = state.text.get();
-        let mut segments = if text.chars().count() > HIGHLIGHT_LIMIT {
-            vec![Segment {
-                text: text.clone(),
-                class: TokenClass::Plain,
-                start: 0,
-                end: text.len(),
-                statement: None,
-            }]
-        } else {
-            highlight(&text, state.dialect.get())
-        };
+        let end = state.text.with(String::len);
         // F-07.8: el estado de cada sentencia colorea el rango exacto del editor.
-        segments = apply_statement_marks(&text, segments, &marks.get());
+        let mut segments = state
+            .text
+            .with(|text| apply_statement_marks(text, tokens.get(), &marks.get()));
         // Mantiene visible la última línea aunque el texto termine en salto de línea.
         segments.push(Segment {
             text: "\u{200b}".to_owned(),
             class: TokenClass::Plain,
-            start: text.len(),
-            end: text.len(),
+            start: end,
+            end,
             statement: None,
         });
         segments
     });
+    let gutter_lines = Memo::new(move |_| state.text.with(|text| line_states(text, &marks.get())));
     let line_count = Memo::new(move |_| {
         state
             .text
             .with(|text| text.bytes().filter(|byte| *byte == b'\n').count() + 1)
     });
 
+    // `true` mientras el propio editor escribe: ese `input` no abre el autocompletado.
+    let writing = StoredValue::new(false);
+
     // El textarea es la fuente de verdad mientras se escribe. Solo se escribe en el DOM cuando
-    // el texto cambia por otra vía (por ejemplo, una inserción del autocompletado); así el
-    // caret no salta al final en cada tecla.
-    Effect::new(move |_| {
+    // el texto cambia por otra vía (abrir en el editor, IA, otra sesión). La selección anterior
+    // era de otro texto: se olvida para que «Ejecutar selección» no lance SQL que ya no está.
+    Effect::new(move |mounted: Option<()>| {
         let text = state.text.get();
-        let Some(textarea) = textarea_ref.get_untracked() else {
+        let reveal = state.reveal.get();
+        let Some(textarea) = textarea_ref.get() else {
             return;
         };
-        if textarea.value() == text {
-            return;
+        let external = textarea.value() != text;
+        if external {
+            if mounted.is_none() || !text_is_visible(&textarea) {
+                textarea.set_value(&text);
+            } else {
+                writing.set_value(true);
+                write_text(&textarea, &text);
+                writing.set_value(false);
+            }
         }
-        let start = textarea
-            .selection_start()
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let end = textarea.selection_end().ok().flatten().unwrap_or(start);
-        let length = text.encode_utf16().count() as u32;
-        textarea.set_value(&text);
-        let _ = textarea.set_selection_range(start.min(length), end.min(length));
+        if external || mounted.is_none() {
+            let position = textarea.selection_end().ok().flatten().unwrap_or_default();
+            let _ = textarea.set_selection_range(position, position);
+            state.clear_selection(position as usize);
+            caret.set(position as usize);
+        }
+        if let Some((start, end)) = reveal {
+            state.reveal.set(None);
+            let _ = textarea.focus();
+            let _ = textarea.set_selection_range(start as u32, end as u32);
+            let before = text.encode_utf16().take(start);
+            let line = before.filter(|unit| *unit == u16::from(b'\n')).count();
+            let lines = text.split('\n').count().max(1);
+            let height = f64::from(textarea.scroll_height()) / lines as f64;
+            textarea.set_scroll_top(((line as f64 - 1.0).max(0.0) * height) as i32);
+            let selected = utf16_slice(&text, start, end);
+            state.has_selection.set(!selected.is_empty());
+            state.selection.set(selected.to_owned());
+            state.selection_start.set(start);
+            caret.set(end);
+        }
     });
 
     let close_popup = move || {
@@ -183,7 +281,13 @@ pub fn SqlEditor(
 
         let dialect = state.dialect.get_untracked();
         let list = database.with(|database| suggest(&sql, position, database.as_ref(), dialect));
-        if list.is_empty() {
+        // Con la palabra ya entera y sin alternativas el popup solo estorbaría.
+        let nothing_to_add = !manual
+            && list.len() == 1
+            && list
+                .first()
+                .is_some_and(|only| already_written(&sql, position, only));
+        if list.is_empty() || nothing_to_add {
             close_popup();
             return;
         }
@@ -214,6 +318,19 @@ pub fn SqlEditor(
 
     on_cleanup(cancel_completion);
 
+    // Escribe un texto nuevo desde el editor (sugerencia o tabulador) y deja el caret en su sitio.
+    let write_at = move |textarea: &HtmlTextAreaElement, next: String, position: usize| {
+        writing.set_value(true);
+        write_text(textarea, &next);
+        writing.set_value(false);
+        let _ = textarea.set_selection_range(position as u32, position as u32);
+        let _ = textarea.focus();
+        state.text.set(next);
+        caret.set(position);
+        state.clear_selection(position);
+        close_popup();
+    };
+
     let insert_suggestion = move |suggestion: Suggestion| {
         let Some(textarea) = textarea_ref.get_untracked() else {
             close_popup();
@@ -223,16 +340,7 @@ pub fn SqlEditor(
         let cursor = textarea.selection_end().ok().flatten().unwrap_or_default() as usize;
         let (next, position) = apply_suggestion(&sql, cursor, &suggestion);
 
-        textarea.set_value(&next);
-        let _ = textarea.set_selection_range(position as u32, position as u32);
-        let _ = textarea.focus();
-        state.text.set(next);
-
-        caret.set(position);
-        state.selection.set(String::new());
-        state.has_selection.set(false);
-        state.selection_start.set(position);
-        close_popup();
+        write_at(&textarea, next, position);
     };
 
     let insert_text = move |inserted: &str| {
@@ -259,16 +367,7 @@ pub fn SqlEditor(
         next.push_str(&sql[end_byte..]);
         let position = utf16_len(&sql[..start_byte]) + utf16_len(inserted);
 
-        textarea.set_value(&next);
-        let _ = textarea.set_selection_range(position as u32, position as u32);
-        let _ = textarea.focus();
-        state.text.set(next);
-
-        caret.set(position);
-        state.selection.set(String::new());
-        state.has_selection.set(false);
-        state.selection_start.set(position);
-        close_popup();
+        write_at(&textarea, next, position);
     };
 
     let on_scroll = move |_| {
@@ -287,6 +386,9 @@ pub fn SqlEditor(
     };
 
     let on_input = move |event: leptos::ev::Event| {
+        if writing.get_value() {
+            return;
+        }
         state.text.set(event_target_value(&event));
         sync_selection();
         schedule_completion();
@@ -316,12 +418,18 @@ pub fn SqlEditor(
             if popup_open.get_untracked() {
                 event.prevent_default();
                 close_popup();
-            } else if running.get_untracked() {
-                event.prevent_default();
-                on_cancel.run(());
-            } else if confirm_pending.get_untracked() {
-                on_clear_confirmation.run(());
+                return;
             }
+            match query_escape(
+                false,
+                confirm_pending.get_untracked(),
+                running.get_untracked(),
+            ) {
+                Some(QueryEscape::CancelConfirmation) => on_clear_confirmation.run(()),
+                Some(QueryEscape::CancelRun) => on_cancel.run(()),
+                None => return,
+            }
+            event.prevent_default();
             return;
         }
 
@@ -342,9 +450,21 @@ pub fn SqlEditor(
                     }
                 }
                 "Enter" | "Tab" => {
-                    event.prevent_default();
                     let suggestion =
                         suggestions.with(|list| list.get(active.get_untracked()).cloned());
+                    let position = caret.get_untracked();
+                    // La palabra ya está escrita: `Enter` es un salto de línea.
+                    if key == "Enter"
+                        && suggestion.as_ref().is_some_and(|suggestion| {
+                            state
+                                .text
+                                .with_untracked(|sql| already_written(sql, position, suggestion))
+                        })
+                    {
+                        close_popup();
+                        return;
+                    }
+                    event.prevent_default();
                     if let Some(suggestion) = suggestion {
                         insert_suggestion(suggestion);
                     }
@@ -368,7 +488,7 @@ pub fn SqlEditor(
                     // líneas que la continúan heredan el tono. El texto llega por la barra de
                     // estado del panel, así que el gutter es decorativo.
                     {move || {
-                        let states = state.text.with(|text| line_states(text, &marks.get()));
+                        let states = gutter_lines.get();
                         (1..=line_count.get())
                             .map(|line| {
                                 let entry = states.get(line - 1).copied().unwrap_or_default();

@@ -113,6 +113,24 @@ pub enum Dialog {
     Delete(String),
 }
 
+/// SQL pendiente de llegar al editor y para dónde es. Lo que no se sabe (`None`) no filtra: el
+/// historial guarda la conexión, pero no la base.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingSql {
+    pub connection: Option<String>,
+    pub database: Option<String>,
+    pub sql: String,
+}
+
+impl PendingSql {
+    fn is_for(&self, db: &DbRef) -> bool {
+        self.connection
+            .as_ref()
+            .is_none_or(|it| *it == db.connection)
+            && self.database.as_ref().is_none_or(|it| *it == db.database)
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Workspace {
     pub dialog: RwSignal<Option<Dialog>>,
@@ -138,8 +156,8 @@ pub struct Workspace {
     pub history_open: RwSignal<bool>,
     /// Panel del asesor de optimización (F-21).
     pub optimize_open: RwSignal<bool>,
-    /// SQL que «Abrir en el editor» deja pendiente; el panel lo consume y lo limpia.
-    pub editor_sql: RwSignal<Option<String>>,
+    /// SQL que «Abrir en el editor» deja pendiente; lo consume el panel de su base.
+    pub editor_sql: RwSignal<Option<PendingSql>>,
     /// SQL visible ahora en el editor; el panel lo escribe en cada edición y lo vacía al
     /// desmontarse. Lo lee «Guardar consulta actual» (#70).
     pub current_sql: RwSignal<String>,
@@ -171,9 +189,9 @@ pub struct Workspace {
     /// una vez y se descarta al cambiar de base o volver al mapa, para que un remontaje del
     /// panel nunca ejecute nada que la persona no pidió en ese momento.
     pub run_requested: RwSignal<bool>,
-    /// Conexión desbloqueada para escritura en esta sesión (F-01.3). La comparten el editor
+    /// Conexiones desbloqueadas para escritura en esta sesión (F-01.3). Las comparten el editor
     /// SQL y el explorador de datos: el backend mantiene el desbloqueo real por sesión.
-    pub unlocked: RwSignal<Option<String>>,
+    pub unlocked: RwSignal<HashSet<String>>,
     pub selected: RwSignal<Option<TableRef>>,
     /// Punto (en % del lienzo) hacia el que se hace el zoom.
     pub origin: RwSignal<(f64, f64)>,
@@ -214,7 +232,7 @@ impl Workspace {
             schema_expanded: RwSignal::new(false),
             health_height: RwSignal::new(560.0),
             run_requested: RwSignal::new(false),
-            unlocked: RwSignal::new(None),
+            unlocked: RwSignal::new(HashSet::new()),
             selected: RwSignal::new(None),
             origin: RwSignal::new((50.0, 50.0)),
             loaded: RwSignal::new(false),
@@ -485,6 +503,70 @@ impl Workspace {
         supports_queries(engine)
     }
 
+    /// `true` si la conexión se desbloqueó para escribir. Reactivo.
+    pub fn is_unlocked(self, connection: &str) -> bool {
+        self.unlocked.with(|unlocked| unlocked.contains(connection))
+    }
+
+    pub fn is_unlocked_untracked(self, connection: &str) -> bool {
+        self.unlocked
+            .with_untracked(|unlocked| unlocked.contains(connection))
+    }
+
+    /// Lleva SQL al editor de su base: lo deja pendiente, muestra la consulta y, si se sabe la base
+    /// y no es la abierta, entra en ella. El panel lo añade a lo ya escrito; nunca lo ejecuta.
+    ///
+    /// Devuelve `false` si aún no hay un editor que lo reciba y queda a la espera.
+    pub fn open_in_editor(
+        self,
+        connection: Option<String>,
+        database: Option<String>,
+        sql: String,
+    ) -> bool {
+        if sql.trim().is_empty() {
+            return false;
+        }
+        // Una conexión ya borrada no puede retener el SQL: vale para la base que se abra.
+        let connection = connection.filter(|connection| {
+            self.targets
+                .with_untracked(|targets| targets.contains_key(connection))
+        });
+        let database = database.filter(|_| connection.is_some());
+        let pending = PendingSql {
+            connection: connection.clone(),
+            database: database.clone(),
+            sql,
+        };
+        let here = self
+            .open
+            .with_untracked(|open| open.as_ref().is_some_and(|db| pending.is_for(db)));
+        self.editor_sql.set(Some(pending));
+        if !here {
+            let (Some(connection), Some(database)) = (connection, database) else {
+                return false;
+            };
+            self.enter(DbRef {
+                connection,
+                database,
+            });
+        }
+        self.query_visible.set(true);
+        true
+    }
+
+    /// Retira el SQL pendiente si es para `db`.
+    pub fn take_editor_sql(self, db: &DbRef) -> Option<String> {
+        let mine = self
+            .editor_sql
+            .with(|pending| pending.as_ref().is_some_and(|pending| pending.is_for(db)));
+        if !mine {
+            return None;
+        }
+        let sql = self.editor_sql.get_untracked().map(|pending| pending.sql);
+        self.editor_sql.set(None);
+        sql
+    }
+
     /// «Ejecutar consulta» desde la paleta: solo tiene sentido con una base abierta que admita
     /// consultas.
     pub fn request_run(self) {
@@ -711,6 +793,52 @@ mod tests {
             connection: "c1".to_owned(),
             database: name.to_owned(),
         }
+    }
+
+    #[test]
+    fn f_06_4_pending_sql_only_reaches_its_own_database() {
+        let workspace = Workspace::new();
+        workspace.editor_sql.set(Some(PendingSql {
+            connection: Some("c1".to_owned()),
+            database: Some("shop".to_owned()),
+            sql: "SELECT 1".to_owned(),
+        }));
+        assert_eq!(workspace.take_editor_sql(&db("billing")), None);
+        assert_eq!(
+            workspace.take_editor_sql(&db("shop")).as_deref(),
+            Some("SELECT 1")
+        );
+        assert_eq!(workspace.take_editor_sql(&db("shop")), None);
+    }
+
+    #[test]
+    fn f_06_4_opening_in_the_editor_shows_the_query_panel() {
+        let workspace = Workspace::new();
+        workspace.open.set(Some(db("shop")));
+        workspace.query_visible.set(false);
+        workspace.open_in_editor(None, None, "SELECT 1".to_owned());
+        assert!(workspace.query_visible.get_untracked());
+        assert!(workspace.take_editor_sql(&db("shop")).is_some());
+
+        workspace.open_in_editor(None, None, "  ".to_owned());
+        assert!(workspace.take_editor_sql(&db("shop")).is_none());
+
+        // Sin base abierta queda a la espera y lo dice.
+        workspace.open.set(None);
+        assert!(!workspace.open_in_editor(None, None, "SELECT 1".to_owned()));
+    }
+
+    #[test]
+    fn f_01_3_unlocking_one_connection_keeps_the_others_unlocked() {
+        let workspace = Workspace::new();
+        for connection in ["a", "b"] {
+            workspace.unlocked.update(|unlocked| {
+                unlocked.insert(connection.to_owned());
+            });
+        }
+        assert!(workspace.is_unlocked_untracked("a"));
+        assert!(workspace.is_unlocked_untracked("b"));
+        assert!(!workspace.is_unlocked_untracked("c"));
     }
 
     /// #51: la petición de la paleta se consume una sola vez.
