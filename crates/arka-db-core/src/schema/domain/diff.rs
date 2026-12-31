@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::catalog::domain::{Column, Database, ForeignKey, Schema, Table, TableKind};
 use crate::shared::AppResult;
 
-use super::ddl::{normalized_type, DdlGenerator, SqlDialect};
+use super::ddl::{normalized_type, type_widens, DdlGenerator, SqlDialect};
 
 /// Nivel de riesgo de un cambio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -255,7 +255,7 @@ fn removed_table_change(
     target_database: &Database,
 ) -> AppResult<ObjectChange> {
     let ddl = DdlGenerator::new(dialect);
-    let impact = referencing_objects(target_database, table, None, table);
+    let impact = referencing_objects(target_database, schema, table, None);
     let detail = if table.kind() == TableKind::View {
         ChangeDetail::new(
             format!(
@@ -307,13 +307,13 @@ fn compare_tables(
             None,
             None,
             RiskLevel::Breaking,
-            referencing_objects(target_database, target, None, target),
+            referencing_objects(target_database, schema, target, None),
         ));
     }
 
     // El catálogo no guarda el SQL de una vista: cualquier diferencia se resuelve a mano.
     if reference.kind() == TableKind::View || target.kind() == TableKind::View {
-        if view_changed(reference, target) {
+        if view_changed(dialect, reference, target) {
             details.push(ChangeDetail::new(
                 format!(
                     "La vista {} cambió; el catálogo no guarda su definición",
@@ -342,7 +342,7 @@ fn compare_tables(
                 foreign_key,
                 ChangeKind::Removed,
             )?),
-            Some(reference_key) if foreign_key_differs(foreign_key, reference_key) => {
+            Some(reference_key) if foreign_key_differs(dialect, foreign_key, reference_key) => {
                 details.push(foreign_key_change(
                     &ddl,
                     schema,
@@ -400,7 +400,7 @@ fn compare_tables(
                 foreign_key,
                 ChangeKind::Added,
             )?),
-            Some(target_key) if foreign_key_differs(foreign_key, target_key) => {
+            Some(target_key) if foreign_key_differs(dialect, foreign_key, target_key) => {
                 details.push(foreign_key_change(
                     &ddl,
                     schema,
@@ -472,7 +472,7 @@ fn removed_column_change(
     column: &Column,
     target_database: &Database,
 ) -> AppResult<ChangeDetail> {
-    let impact = referencing_objects(target_database, table, Some(column.name()), table);
+    let impact = referencing_objects(target_database, schema, table, Some(column.name()));
     Ok(ChangeDetail::new(
         format!(
             "Eliminar la columna {} ({}); los datos se pierden",
@@ -502,15 +502,21 @@ fn modified_column_change(
     let target_default = normalized_default(target_column.default_value());
     let reference_default = normalized_default(reference_column.default_value());
     let default_changed = target_default != reference_default;
+    let attributes_changed = target_column.attributes() != reference_column.attributes();
 
-    if !type_changed && !null_changed && !default_changed {
+    if !type_changed && !null_changed && !default_changed && !attributes_changed {
         return Ok(None);
     }
 
     let mut risk = RiskLevel::Safe;
     let mut changes = Vec::new();
     if type_changed {
-        risk = RiskLevel::Breaking;
+        // Ampliar no pierde datos, pero puede reescribir la tabla; lo demás puede recortarlos.
+        risk = if type_widens(target_column.data_type(), reference_column.data_type()) {
+            RiskLevel::Warning
+        } else {
+            RiskLevel::Breaking
+        };
         changes.push(format!(
             "tipo {} → {}",
             target_column.data_type(),
@@ -529,9 +535,17 @@ fn modified_column_change(
         risk = risk.max(RiskLevel::Warning);
         changes.push("cambia el valor por defecto".to_owned());
     }
+    if attributes_changed {
+        risk = risk.max(RiskLevel::Warning);
+        changes.push(format!(
+            "atributos {} → {}",
+            target_column.attributes().unwrap_or("ninguno"),
+            reference_column.attributes().unwrap_or("ninguno")
+        ));
+    }
 
     let impact = if type_changed || null_changed {
-        referencing_objects(target_database, table, Some(target_column.name()), table)
+        referencing_objects(target_database, schema, table, Some(target_column.name()))
     } else {
         Vec::new()
     };
@@ -568,7 +582,7 @@ fn primary_key_change(
         ddl.set_primary_key(schema, table, target_primary, reference_primary)?,
         ddl.set_primary_key(schema, table, reference_primary, target_primary)?,
         RiskLevel::Breaking,
-        referencing_objects(target_database, target, None, target),
+        referencing_objects(target_database, schema, target, None),
     ))
 }
 
@@ -629,15 +643,19 @@ fn column_map(table: &Table) -> BTreeMap<&str, &Column> {
         .collect()
 }
 
-fn foreign_key_map(table: &Table) -> BTreeMap<(Vec<String>, String), &ForeignKey> {
+/// `(columnas, esquema referenciado si es otro, tabla referenciada)`.
+type ForeignKeyIdentity<'a> = (&'a [String], Option<&'a str>, &'a str);
+
+fn foreign_key_map(table: &Table) -> BTreeMap<ForeignKeyIdentity<'_>, &ForeignKey> {
     table
         .foreign_keys()
         .iter()
         .map(|foreign_key| {
             (
                 (
-                    foreign_key.columns().to_vec(),
-                    foreign_key.referenced_table().to_owned(),
+                    foreign_key.columns(),
+                    foreign_key.referenced_schema(),
+                    foreign_key.referenced_table(),
                 ),
                 foreign_key,
             )
@@ -645,13 +663,15 @@ fn foreign_key_map(table: &Table) -> BTreeMap<(Vec<String>, String), &ForeignKey
         .collect()
 }
 
-fn foreign_key_differs(left: &ForeignKey, right: &ForeignKey) -> bool {
+fn foreign_key_differs(dialect: SqlDialect, left: &ForeignKey, right: &ForeignKey) -> bool {
     left.referenced_columns() != right.referenced_columns()
-        || normalized_action(left.on_delete()) != normalized_action(right.on_delete())
-        || normalized_action(left.on_update()) != normalized_action(right.on_update())
+        || normalized_action(dialect, left.on_delete())
+            != normalized_action(dialect, right.on_delete())
+        || normalized_action(dialect, left.on_update())
+            != normalized_action(dialect, right.on_update())
 }
 
-fn view_changed(reference: &Table, target: &Table) -> bool {
+fn view_changed(dialect: SqlDialect, reference: &Table, target: &Table) -> bool {
     if reference.primary_key() != target.primary_key() {
         return true;
     }
@@ -671,6 +691,7 @@ fn view_changed(reference: &Table, target: &Table) -> bool {
             || reference_column.is_primary_key() != target_column.is_primary_key()
             || normalized_default(reference_column.default_value())
                 != normalized_default(target_column.default_value())
+            || reference_column.attributes() != target_column.attributes()
         {
             return true;
         }
@@ -684,7 +705,7 @@ fn view_changed(reference: &Table, target: &Table) -> bool {
     reference_keys.iter().any(|(key, foreign_key)| {
         target_keys
             .get(key)
-            .is_none_or(|target_key| foreign_key_differs(foreign_key, target_key))
+            .is_none_or(|target_key| foreign_key_differs(dialect, foreign_key, target_key))
     })
 }
 
@@ -692,17 +713,25 @@ fn normalized_default(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
 }
 
-fn normalized_action(action: Option<&str>) -> Option<String> {
+/// `NO ACTION` es el valor por defecto; en MySQL/MariaDB `RESTRICT` significa lo mismo y cada
+/// versión informa uno u otro.
+fn normalized_action(dialect: SqlDialect, action: Option<&str>) -> Option<String> {
+    let mysql = matches!(dialect, SqlDialect::MySql | SqlDialect::MariaDb);
     action
         .map(|action| action.trim().to_ascii_uppercase())
-        .filter(|action| !action.is_empty())
+        .filter(|action| {
+            !action.is_empty() && action != "NO ACTION" && !(mysql && action == "RESTRICT")
+        })
 }
 
 fn foreign_key_label(foreign_key: &ForeignKey) -> String {
     format!(
         "({}) → {}({})",
         join_names(foreign_key.columns()),
-        foreign_key.referenced_table(),
+        display_name(
+            foreign_key.referenced_schema().unwrap_or_default(),
+            foreign_key.referenced_table()
+        ),
         join_names(foreign_key.referenced_columns())
     )
 }
@@ -733,25 +762,25 @@ fn kind_label(kind: TableKind) -> &'static str {
 /// Objetos del catálogo que referencian a `table` (y opcionalmente a `column`).
 fn referencing_objects(
     database: &Database,
+    schema: &str,
     table: &Table,
     column: Option<&str>,
-    referenced_table: &Table,
 ) -> Vec<String> {
     let mut impact = BTreeSet::new();
 
     for child_schema in database.schemas() {
         for child in child_schema.tables() {
             for foreign_key in child.foreign_keys() {
-                if foreign_key.referenced_table() != table.name() {
+                let referenced_schema = foreign_key
+                    .referenced_schema()
+                    .unwrap_or_else(|| child_schema.name());
+                if foreign_key.referenced_table() != table.name() || referenced_schema != schema {
                     continue;
                 }
                 if let Some(column) = column {
                     let implicit = foreign_key.referenced_columns().is_empty();
-                    let matches_implicit = implicit
-                        && referenced_table
-                            .primary_key()
-                            .iter()
-                            .any(|primary| primary == column);
+                    let matches_implicit =
+                        implicit && table.primary_key().iter().any(|primary| primary == column);
                     let matches_explicit = foreign_key
                         .referenced_columns()
                         .iter()
@@ -781,7 +810,8 @@ fn order_added_tables<'a>(tables: &[&'a Table]) -> Vec<&'a Table> {
     for table in tables {
         let mut parents = BTreeSet::new();
         for foreign_key in table.foreign_keys() {
-            if foreign_key.referenced_table() != table.name()
+            if foreign_key.referenced_schema().is_none()
+                && foreign_key.referenced_table() != table.name()
                 && names.contains(foreign_key.referenced_table())
             {
                 parents.insert(foreign_key.referenced_table());
@@ -1197,6 +1227,94 @@ mod tests {
         let order: Vec<&str> = diff.changes().iter().map(ObjectChange::object).collect();
 
         assert_eq!(order, vec!["public.customers", "public.orders"]);
+    }
+
+    fn single_change(from: &str, to: &str, dialect: SqlDialect) -> Option<ChangeDetail> {
+        let with = |data_type: &str| {
+            schema(vec![table(
+                "customers",
+                vec![
+                    column("id", 1, "int", false),
+                    column("c", 2, data_type, true),
+                ],
+                &["id"],
+                Vec::new(),
+            )])
+        };
+        let (target, reference) = (with(from), with(to));
+        let database = database("shop", target.clone());
+        SchemaDiff::between(&reference, &target, &database, dialect)
+            .expect("diff")
+            .changes()
+            .first()
+            .map(|change| change.details()[0].clone())
+    }
+
+    #[test]
+    fn f_09_2_type_risk_depends_on_whether_values_still_fit() {
+        for (narrow, wide) in [
+            ("varchar(50)", "varchar(255)"),
+            ("character varying(40)", "character varying"),
+            ("decimal(10,2)", "decimal(12,2)"),
+            ("int", "bigint"),
+            ("int unsigned", "bigint unsigned"),
+        ] {
+            let widen = single_change(narrow, wide, SqlDialect::MySql).expect("ampliar es cambio");
+            assert_eq!(widen.risk(), RiskLevel::Warning, "{narrow} → {wide}");
+            assert!(widen.up_sql().expect("sql").contains(wide));
+            let shrink =
+                single_change(wide, narrow, SqlDialect::MySql).expect("estrechar es cambio");
+            assert_eq!(shrink.risk(), RiskLevel::Breaking, "{wide} → {narrow}");
+        }
+        for (from, to) in [
+            ("decimal(10,2)", "decimal(10,4)"),
+            ("int", "int unsigned"),
+            ("bit(8)", "bit(16)"),
+            ("enum('a','B')", "enum('a','b')"),
+            ("text", "varchar(10)"),
+        ] {
+            let change = single_change(from, to, SqlDialect::MySql).expect("cambio");
+            assert_eq!(change.risk(), RiskLevel::Breaking, "{from} → {to}");
+        }
+    }
+
+    #[test]
+    fn f_09_2_integer_display_width_is_not_a_change() {
+        assert!(single_change("int(11)", "int", SqlDialect::MySql).is_none());
+        assert!(single_change("INT(10) unsigned", "int unsigned", SqlDialect::MySql).is_none());
+        assert!(single_change("tinyint(1)", "tinyint", SqlDialect::MySql).is_some());
+    }
+
+    #[test]
+    fn f_09_2_losing_auto_increment_is_a_detected_change() {
+        let with = |attributes: Option<&str>| {
+            schema(vec![table(
+                "customers",
+                vec![column("id", 1, "int", false).with_attributes(attributes.map(str::to_owned))],
+                &["id"],
+                Vec::new(),
+            )])
+        };
+        let (target, reference) = (with(None), with(Some("AUTO_INCREMENT")));
+        let database = database("shop", target.clone());
+        let diff =
+            SchemaDiff::between(&reference, &target, &database, SqlDialect::MySql).expect("diff");
+        assert_eq!(
+            diff.changes()[0].details()[0].up_sql(),
+            Some(
+                "ALTER TABLE `public`.`customers` MODIFY COLUMN `id` int NOT NULL AUTO_INCREMENT;"
+            )
+        );
+    }
+
+    #[test]
+    fn f_09_2_impact_ignores_homonymous_tables_in_other_schemas() {
+        let target = schema(vec![customers()]);
+        let other = Schema::new("audit", vec![customers(), orders()]).expect("esquema");
+        let database = Database::new("shop", vec![target.clone(), other]).expect("base");
+        let diff = SchemaDiff::between(&schema(vec![]), &target, &database, SqlDialect::Postgres)
+            .expect("diff");
+        assert!(diff.changes()[0].details()[0].impact().is_empty());
     }
 
     #[test]

@@ -281,7 +281,8 @@ impl ConnectionProfile {
 
     /// Indica si editar el perfil debe revocar el desbloqueo de la sesión actual.
     ///
-    /// Cambiar destino, entorno, nombre, TLS o túnel SSH cambia el riesgo de la conexión.
+    /// Cambiar destino, entorno, nombre, TLS, túnel SSH o la política de solo lectura cambia el
+    /// riesgo de la conexión: volver a bloquearla tiene que bloquearla de verdad.
     /// Cambiar solo color, icono, grupo o favorito no la revoca (F-01.3).
     pub fn requires_unlock_reset(&self, updated: &Self) -> bool {
         self.location != updated.location
@@ -289,6 +290,7 @@ impl ConnectionProfile {
             || self.name != updated.name
             || self.tls != updated.tls
             || self.ssh != updated.ssh
+            || self.read_only != updated.read_only
     }
 
     /// Mismo perfil visto desde el extremo local de su túnel ya abierto: se llega sin SSH.

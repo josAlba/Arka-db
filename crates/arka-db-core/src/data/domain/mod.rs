@@ -11,7 +11,7 @@ mod row_patch;
 
 pub use apply_request::DataApplyRequest;
 pub use apply_result::DataApplyResult;
-pub use cell_edit::CellEdit;
+pub use cell_edit::{split_offset, CellEdit};
 pub use data_page::DataPage;
 pub use page_request::PageRequest;
 pub use row_patch::RowPatch;

@@ -186,9 +186,9 @@ impl HealthReader for MySqlHealth {
             let tables = metric("sizes.tables", &mut gaps, async {
                 let rows: Vec<(String, u64)> = connection
                     .exec(
-                        "SELECT TABLE_NAME, CAST(DATA_LENGTH + INDEX_LENGTH AS UNSIGNED)
+                        "SELECT TABLE_NAME, CAST(COALESCE(DATA_LENGTH + INDEX_LENGTH, 0) AS UNSIGNED)
                          FROM information_schema.TABLES
-                         WHERE TABLE_SCHEMA = ?
+                         WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE'
                          ORDER BY DATA_LENGTH + INDEX_LENGTH DESC
                          LIMIT 5",
                         (database.clone(),),
@@ -232,9 +232,10 @@ impl HealthReader for MySqlHealth {
                 connection
                     .query::<(String, u64), _>(
                         "SELECT CONCAT(TABLE_SCHEMA, '.', TABLE_NAME),
-                                CAST(DATA_LENGTH + INDEX_LENGTH AS UNSIGNED)
+                                CAST(COALESCE(DATA_LENGTH + INDEX_LENGTH, 0) AS UNSIGNED)
                          FROM information_schema.TABLES
-                         WHERE TABLE_SCHEMA NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys')
+                         WHERE TABLE_TYPE = 'BASE TABLE'
+                           AND TABLE_SCHEMA NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys')
                          ORDER BY DATA_LENGTH + INDEX_LENGTH DESC
                          LIMIT 5",
                     )
@@ -268,7 +269,7 @@ impl HealthReader for MySqlHealth {
                     "performance_schema está desactivado en el servidor; actívalo para ver bloqueos",
                 ));
             }
-            let waits: Vec<(u64, u64)> = connection
+            let waits: Vec<(Option<u64>, Option<u64>)> = connection
                 .query("SELECT REQUESTING_THREAD_ID, BLOCKING_THREAD_ID FROM performance_schema.data_lock_waits")
                 .await
                 .map_err(|error| {
@@ -281,12 +282,10 @@ impl HealthReader for MySqlHealth {
             let blockers: BTreeMap<u64, i64> = waits
                 .into_iter()
                 .filter_map(|(requesting, blocking)| {
-                    i64::try_from(blocking)
-                        .ok()
-                        .map(|blocking| (requesting, blocking))
+                    Some((requesting?, i64::try_from(blocking?).ok()?))
                 })
                 .collect();
-            let rows: Vec<(u64, Option<String>, Option<String>, String, String)> = connection
+            let rows: Vec<LockRow> = connection
                 .query(
                     "SELECT THREAD_ID, OBJECT_SCHEMA, OBJECT_NAME, LOCK_MODE, LOCK_STATUS
                      FROM performance_schema.data_locks
@@ -302,6 +301,8 @@ impl HealthReader for MySqlHealth {
                 })?;
             let mut locks = Vec::with_capacity(rows.len());
             for (thread, schema, object, mode, status) in rows {
+                // Un bloqueo de una transacción sin hilo asociado no se puede atribuir.
+                let Some(thread) = thread else { continue };
                 let relation = match (schema, object) {
                     (Some(schema), Some(object)) => Some(format!("{schema}.{object}")),
                     (Some(schema), None) => Some(schema),
@@ -417,7 +418,7 @@ impl HealthReader for MySqlHealth {
                 )
                 .await
                 .map_err(mysql_error)?;
-            let index_rows: Vec<(String, String, String, u64, u64, String)> = connection
+            let index_rows: Vec<(String, String, String, u64, u64, Option<String>)> = connection
                 .query(
                     "SELECT s.OBJECT_SCHEMA, s.OBJECT_NAME, s.INDEX_NAME, s.COUNT_STAR,
                             st.NON_UNIQUE,
@@ -438,7 +439,9 @@ impl HealthReader for MySqlHealth {
 
             let mut indexes: HashMap<(String, String), Vec<IndexUsage>> = HashMap::new();
             for (schema, table, name, scans, non_unique, columns) in index_rows {
+                // Un índice funcional no tiene columna: su nombre llega NULL.
                 let columns = columns
+                    .unwrap_or_default()
                     .split(',')
                     .filter(|column| !column.trim().is_empty())
                     .map(str::to_owned)
@@ -607,6 +610,9 @@ impl QueryStatsReader for MySqlHealth {
         Ok(QueryStatPage::new(items, total))
     }
 }
+
+/// `(hilo, esquema, objeto, modo, estado)`.
+type LockRow = (Option<u64>, Option<String>, Option<String>, String, String);
 
 fn ps_to_ms(picoseconds: u64) -> f64 {
     picoseconds as f64 / 1_000_000_000.0

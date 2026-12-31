@@ -6,7 +6,7 @@
 //! depender de tipos binarios del driver. Las escrituras usan el protocolo extendido: cada valor
 //! viaja como parámetro de texto y el cast al tipo real de la columna lo aplica el servidor.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,11 +23,16 @@ use tokio_postgres::types::ToSql;
 use tokio_postgres::Client;
 
 use super::catalog::{connect, pg_error, tls_connector};
-use crate::data_sql::{ensure_row_matched, guard_write, preview, qualified_name, DataDialect};
+use crate::data_sql::{
+    ensure_row_matched, fetch_limit, guard_write, order_clause, preview, qualified_name,
+    take_next_offset, DataDialect,
+};
 
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 const COUNT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Margen local por si el servidor no llega a responder.
+const COUNT_GRACE: Duration = Duration::from_secs(2);
 
 /// Adaptador de datos PostgreSQL.
 pub struct PostgresData;
@@ -133,7 +138,7 @@ async fn page_client(
     let shape = read_shape(client, schema, request.table()).await?;
     let select = select_sql(schema, request, &shape)?;
 
-    let limit = i64::from(request.limit());
+    let limit = fetch_limit(request);
     let offset = i64::from(request.offset());
     let rows = client
         .query(&select, &[&limit, &offset])
@@ -152,11 +157,15 @@ async fn page_client(
         data.push(values);
     }
 
-    let total = count_rows(client, schema, request.table(), ctx).await;
+    let next_offset = take_next_offset(&mut data, request);
+    let total = match (request.offset(), next_offset) {
+        (0, None) => u64::try_from(data.len()).ok(),
+        (0, Some(_)) => count_rows(client, schema, request.table(), ctx).await,
+        _ => None,
+    };
     if ctx.is_cancelled() {
         return Err(cancelled());
     }
-    let next_offset = next_offset(request.offset(), request.limit(), data.len(), total);
 
     let columns = shape
         .columns
@@ -244,20 +253,17 @@ async fn apply_client(
 async fn read_shape(client: &Client, schema: &str, table: &str) -> AppResult<TableShape> {
     let rows = client
         .query(
+            // `format_type(…, -1)` da el tipo citado y con esquema, sin longitud: un cast
+            // explícito a `varchar(5)` recortaría el valor en silencio; así falla la asignación.
             "SELECT c.column_name, c.data_type, c.udt_name, c.is_nullable,
-                    EXISTS (
-                        SELECT 1
-                        FROM information_schema.table_constraints tc
-                        JOIN information_schema.key_column_usage k
-                          ON k.constraint_name = tc.constraint_name
-                         AND k.table_schema = tc.table_schema
-                         AND k.table_name = tc.table_name
-                        WHERE tc.constraint_type = 'PRIMARY KEY'
-                          AND tc.table_schema = c.table_schema
-                          AND tc.table_name = c.table_name
-                          AND k.column_name = c.column_name
-                    )
+                    array_position(pk.indkey::int2[], a.attnum), format_type(a.atttypid, -1)
              FROM information_schema.columns c
+             JOIN pg_catalog.pg_namespace n ON n.nspname = c.table_schema
+             JOIN pg_catalog.pg_class r
+               ON r.relnamespace = n.oid AND r.relname = c.table_name
+             JOIN pg_catalog.pg_attribute a
+               ON a.attrelid = r.oid AND a.attnum = c.ordinal_position
+             LEFT JOIN pg_catalog.pg_index pk ON pk.indrelid = r.oid AND pk.indisprimary
              WHERE c.table_schema = $1 AND c.table_name = $2
              ORDER BY c.ordinal_position",
             &[&schema, &table],
@@ -275,27 +281,27 @@ async fn read_shape(client: &Client, schema: &str, table: &str) -> AppResult<Tab
     }
 
     let mut columns = Vec::with_capacity(rows.len());
-    let mut primary_key = Vec::new();
+    let mut primary_key = BTreeMap::new();
     for row in rows {
         let name: String = row.get(0);
         let data_type: String = row.get(1);
         let udt_name: String = row.get(2);
         let nullable: String = row.get(3);
-        let is_primary_key: bool = row.get(4);
-        if is_primary_key {
-            primary_key.push(name.clone());
+        if let Some(position) = row.get::<_, Option<i32>>(4) {
+            primary_key.insert(position, name.clone());
         }
         columns.push(ColumnShape {
             name,
             data_type,
             udt_name,
+            cast_type: row.get(5),
             nullable: nullable == "YES",
         });
     }
 
     Ok(TableShape {
         columns,
-        primary_key,
+        primary_key: primary_key.into_values().collect(),
     })
 }
 
@@ -304,6 +310,8 @@ struct ColumnShape {
     name: String,
     data_type: String,
     udt_name: String,
+    /// Tipo como fragmento SQL para `$n::text::tipo`.
+    cast_type: String,
     nullable: bool,
 }
 
@@ -334,7 +342,7 @@ fn select_sql(schema: &str, request: &PageRequest, shape: &TableShape) -> AppRes
         .iter()
         .map(|column| {
             Ok(format!(
-                "{}::text AS {}",
+                "t.{}::text AS {}",
                 dialect.quote(&column.name)?,
                 dialect.quote(&column.name)?
             ))
@@ -342,36 +350,53 @@ fn select_sql(schema: &str, request: &PageRequest, shape: &TableShape) -> AppRes
         .collect::<AppResult<Vec<_>>>()?
         .join(", ");
 
-    let order = match request.order_by() {
-        Some(column) => {
-            if !shape.has_column(column) {
-                return Err(unknown_column(column));
-            }
-            format!(
-                " ORDER BY {} {}",
-                dialect.quote(column)?,
-                if request.descending() { "DESC" } else { "ASC" }
-            )
-        }
-        None => String::new(),
-    };
+    // El alias `t` fuerza la columna real: `ORDER BY "id"` sería el texto de la lista.
+    if let Some(column) = request.order_by() {
+        shape.column(column)?;
+    }
+    let order = order_clause(request, &shape.primary_key, |column| {
+        let cast = if is_unordered(&shape.column(column)?.udt_name) {
+            "::text"
+        } else {
+            ""
+        };
+        Ok(format!("t.{}{cast}", dialect.quote(column)?))
+    })?;
 
     Ok(format!(
-        "SELECT {columns} FROM {target}{order} LIMIT $1 OFFSET $2"
+        "SELECT {columns} FROM {target} AS t{order} LIMIT $1 OFFSET $2"
     ))
 }
 
+/// Tipos sin operador de orden: se ordenan por su texto.
+fn is_unordered(udt_name: &str) -> bool {
+    matches!(
+        udt_name.trim_start_matches('_'),
+        "json" | "xml" | "point" | "line" | "lseg" | "box" | "path" | "polygon" | "circle"
+    )
+}
+
+/// Total de la tabla dentro del presupuesto. El límite lo aplica el servidor con
+/// `statement_timeout`: soltar la espera local dejaría el recuento corriendo allí.
 async fn count_rows(client: &Client, schema: &str, table: &str, ctx: &Ctx) -> Option<u64> {
     if ctx.is_cancelled() {
         return None;
     }
     let target = qualified_name(DataDialect::Postgres, schema, table).ok()?;
     let count = format!("SELECT COUNT(*) FROM {target}");
-    match tokio::time::timeout(COUNT_TIMEOUT, client.query_one(&count, &[])).await {
-        Ok(Ok(row)) => row
-            .try_get::<_, i64>(0)
-            .ok()
-            .and_then(|total| u64::try_from(total).ok()),
+    let counted = async {
+        client
+            .batch_execute(&format!(
+                "BEGIN READ ONLY; SET LOCAL statement_timeout = {}",
+                COUNT_TIMEOUT.as_millis()
+            ))
+            .await?;
+        let row = client.query_one(&count, &[]).await;
+        client.batch_execute("ROLLBACK").await?;
+        row?.try_get::<_, i64>(0)
+    };
+    match tokio::time::timeout(COUNT_TIMEOUT + COUNT_GRACE, counted).await {
+        Ok(Ok(total)) => u64::try_from(total).ok(),
         _ => None,
     }
 }
@@ -493,27 +518,7 @@ fn push_expected(
 }
 
 fn cast_type<'a>(shape: &'a TableShape, column: &str) -> AppResult<&'a str> {
-    let column = shape.column(column)?;
-    let udt = column.udt_name.as_str();
-    if is_type_identifier(udt) {
-        Ok(udt)
-    } else {
-        Err(DomainError::new(
-            "data.unsupported-type",
-            "El tipo de la columna no se puede usar como parámetro",
-        )
-        .with_detail("column", column.name.clone())
-        .with_detail("type", udt))
-    }
-}
-
-fn is_type_identifier(value: &str) -> bool {
-    let mut characters = value.chars();
-    let Some(first) = characters.next() else {
-        return false;
-    };
-    (first.is_ascii_alphabetic() || first == '_')
-        && characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
+    Ok(shape.column(column)?.cast_type.as_str())
 }
 
 fn pg_text(value: &CellValue) -> Option<String> {
@@ -580,17 +585,6 @@ fn pg_bytea_to_hex(text: &str) -> String {
     format!("0x{hex}")
 }
 
-fn next_offset(offset: u32, limit: u32, rows: usize, total: Option<u64>) -> Option<u32> {
-    if rows < limit as usize {
-        return None;
-    }
-    let next = offset.saturating_add(limit);
-    match total {
-        Some(total) if u64::from(next) >= total => None,
-        _ => Some(next),
-    }
-}
-
 fn unknown_column(column: &str) -> DomainError {
     DomainError::new("data.invalid-column", "La columna no existe en la tabla")
         .with_detail("column", column)
@@ -605,18 +599,23 @@ fn pg_data_error(error: tokio_postgres::Error, ctx: &Ctx) -> DomainError {
         return cancelled();
     }
     let mapped = pg_error(error);
+    let cause = mapped
+        .details()
+        .get("cause")
+        .cloned()
+        .unwrap_or_else(|| mapped.message().to_owned());
     match mapped.code() {
         "pg.auth_failed" | "pg.connection_failed" => mapped,
         "pg.unknown_table" => DomainError::new(
             "data.unknown-table",
             "No existe la tabla o vista solicitada",
         )
-        .with_detail("cause", mapped.message().to_owned()),
+        .with_detail("cause", cause),
         _ => DomainError::new(
             "data.execution-failed",
             "No se pudo ejecutar la operación de datos PostgreSQL",
         )
-        .with_detail("cause", mapped.message().to_owned()),
+        .with_detail("cause", cause),
     }
 }
 
@@ -631,6 +630,7 @@ mod tests {
             name: name.to_owned(),
             data_type: udt.to_owned(),
             udt_name: udt.to_owned(),
+            cast_type: udt.to_owned(),
             nullable: true,
         }
     }

@@ -6,7 +6,7 @@
 //! la vista previa usa placeholders (`$1` o `?`) y la ejecución usa binding nativo.
 
 use arka_db_core::connections::ConnectionProfile;
-use arka_db_core::data::{DataApplyRequest, RowPatch};
+use arka_db_core::data::{DataApplyRequest, PageRequest, RowPatch};
 use arka_db_core::shared::{AppResult, DomainError};
 
 /// Dialecto de citado y de placeholders para el SQL de datos.
@@ -54,6 +54,51 @@ pub(crate) fn ensure_row_matched(affected: u64, row: usize) -> AppResult<()> {
         .with_detail("row", (row + 1).to_string()));
     }
     Ok(())
+}
+
+/// `ORDER BY` de una página: la columna pedida y la clave primaria como desempate, en el mismo
+/// sentido para que el motor pueda recorrer un índice. Sin columna pedida manda la clave
+/// primaria; sin ninguna de las dos no hay orden.
+pub(crate) fn order_clause(
+    request: &PageRequest,
+    primary_key: &[String],
+    expression: impl Fn(&str) -> AppResult<String>,
+) -> AppResult<String> {
+    let direction = if request.order_by().is_some() && request.descending() {
+        "DESC"
+    } else {
+        "ASC"
+    };
+    let tie_breakers = primary_key
+        .iter()
+        .map(String::as_str)
+        .filter(|column| Some(*column) != request.order_by());
+    let columns = request
+        .order_by()
+        .into_iter()
+        .chain(tie_breakers)
+        .map(|column| Ok(format!("{} {direction}", expression(column)?)))
+        .collect::<AppResult<Vec<_>>>()?;
+    Ok(if columns.is_empty() {
+        String::new()
+    } else {
+        format!(" ORDER BY {}", columns.join(", "))
+    })
+}
+
+/// Filas que se piden: una más que la página para saber si hay siguiente sin contar la tabla.
+pub(crate) fn fetch_limit(request: &PageRequest) -> i64 {
+    i64::from(request.limit()) + 1
+}
+
+/// Descarta la fila de sobra y devuelve el offset de la página siguiente, si la hay.
+pub(crate) fn take_next_offset<T>(rows: &mut Vec<T>, request: &PageRequest) -> Option<u32> {
+    let limit = request.limit() as usize;
+    if rows.len() <= limit {
+        return None;
+    }
+    rows.truncate(limit);
+    request.offset().checked_add(request.limit())
 }
 
 /// Resuelve el nombre cualificado (`esquema.tabla`) y cita cada parte.
@@ -220,6 +265,42 @@ mod tests {
             DataDialect::MySql.quote("a`b").expect("escape mysql"),
             "`a``b`"
         );
+    }
+
+    fn page_request(order_by: Option<&str>, descending: bool) -> PageRequest {
+        PageRequest::new("", "", "t", 2, 4, order_by.map(str::to_owned), descending)
+            .expect("página")
+    }
+
+    #[test]
+    fn f_08_1_the_primary_key_orders_and_breaks_ties() {
+        let key = ["b".to_owned(), "a".to_owned()];
+        let clause = |order_by, descending, key: &[String]| {
+            order_clause(&page_request(order_by, descending), key, |column| {
+                DataDialect::Postgres.quote(column)
+            })
+            .expect("orden")
+        };
+        assert_eq!(clause(None, false, &key), " ORDER BY \"b\" ASC, \"a\" ASC");
+        assert_eq!(
+            clause(Some("name"), true, &key),
+            " ORDER BY \"name\" DESC, \"b\" DESC, \"a\" DESC"
+        );
+        assert_eq!(
+            clause(Some("a"), false, &key),
+            " ORDER BY \"a\" ASC, \"b\" ASC"
+        );
+        assert_eq!(clause(None, false, &[]), "");
+    }
+
+    #[test]
+    fn f_08_1_the_extra_row_decides_the_next_offset() {
+        let request = page_request(None, false);
+        assert_eq!(fetch_limit(&request), 3);
+        let mut full = vec![1, 2, 3];
+        assert_eq!(take_next_offset(&mut full, &request), Some(6));
+        assert_eq!(full, [1, 2]);
+        assert_eq!(take_next_offset(&mut full, &request), None);
     }
 
     #[test]

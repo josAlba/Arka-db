@@ -110,7 +110,8 @@ pub(crate) async fn connect(
 /// `(esquema, tabla, tipo, tamaño)`.
 type TableRow = (String, String, String, Option<i64>);
 
-/// `(esquema, tabla, columna, ordinal, tipo, admite nulos, es PK, valor por defecto)`.
+/// `(esquema, tabla, columna, ordinal, tipo, admite nulos, posición en la PK, valor por
+/// defecto)`.
 type PgColumnRow = (
     String,
     String,
@@ -118,23 +119,23 @@ type PgColumnRow = (
     i32,
     String,
     String,
-    bool,
+    Option<i32>,
     Option<String>,
 );
 
-/// `(esquema, tabla, restricción, columna, tabla referenciada, columna referenciada, ON DELETE)`.
-/// (schema, tabla, restricción, columna, tabla ref., columna ref., ON DELETE, ON UPDATE).
-/// Las reglas pueden llegar NULL con permisos parciales (#47).
-type PgKeyRow = (
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    Option<String>,
-    Option<String>,
-);
+/// Una columna de una clave foránea, ya ordenadas por su posición en la clave.
+struct PgKeyRow {
+    schema: String,
+    table: String,
+    constraint: String,
+    column: String,
+    referenced_schema: String,
+    referenced_table: String,
+    referenced_column: String,
+    /// Las reglas pueden faltar (#47).
+    on_delete: Option<String>,
+    on_update: Option<String>,
+}
 
 /// Introspección con un número constante de consultas (#64): versión, tablas, columnas y
 /// claves foráneas de todos los esquemas de usuario, en vez de dos consultas por tabla.
@@ -168,21 +169,18 @@ async fn read_snapshot(
     ensure_active(ctx)?;
     let columns: Vec<PgColumnRow> = client
         .query(
+            // `format_type` conserva longitud, precisión, arrays y nombres citados, que
+            // `information_schema.data_type` pierde.
             "SELECT c.table_schema, c.table_name, c.column_name, c.ordinal_position::int4,
-                    c.data_type, c.is_nullable, (pk.column_name IS NOT NULL), c.column_default
+                    format_type(a.atttypid, a.atttypmod), c.is_nullable,
+                    array_position(pk.indkey::int2[], a.attnum), c.column_default
              FROM information_schema.columns c
-             LEFT JOIN (
-                 SELECT k.table_schema, k.table_name, k.column_name
-                 FROM information_schema.table_constraints tc
-                 JOIN information_schema.key_column_usage k
-                   ON k.constraint_name = tc.constraint_name
-                  AND k.table_schema = tc.table_schema
-                  AND k.table_name = tc.table_name
-                 WHERE tc.constraint_type = 'PRIMARY KEY'
-             ) pk
-               ON pk.table_schema = c.table_schema
-              AND pk.table_name = c.table_name
-              AND pk.column_name = c.column_name
+             JOIN pg_catalog.pg_namespace n ON n.nspname = c.table_schema
+             JOIN pg_catalog.pg_class r
+               ON r.relnamespace = n.oid AND r.relname = c.table_name
+             JOIN pg_catalog.pg_attribute a
+               ON a.attrelid = r.oid AND a.attnum = c.ordinal_position
+             LEFT JOIN pg_catalog.pg_index pk ON pk.indrelid = r.oid AND pk.indisprimary
              WHERE c.table_schema NOT IN ('pg_catalog', 'information_schema')
              ORDER BY c.table_schema, c.table_name, c.ordinal_position",
             &[],
@@ -204,39 +202,47 @@ async fn read_snapshot(
         })
         .collect();
     ensure_active(ctx)?;
-    // Las columnas referenciadas se emparejan por `position_in_unique_constraint`: una clave
-    // compuesta no produce el producto cartesiano de sus columnas.
+    // `pg_constraint` identifica la clave por tabla: dos tablas pueden repetir el nombre de la
+    // restricción. `conkey` y `confkey` van emparejados y en orden.
     let keys: Vec<PgKeyRow> = client
         .query(
-            "SELECT kcu.table_schema, kcu.table_name, kcu.constraint_name, kcu.column_name,
-                    rku.table_name, rku.column_name, rc.delete_rule, rc.update_rule
-             FROM information_schema.referential_constraints rc
-             JOIN information_schema.key_column_usage kcu
-               ON kcu.constraint_schema = rc.constraint_schema
-              AND kcu.constraint_name = rc.constraint_name
-             JOIN information_schema.key_column_usage rku
-               ON rku.constraint_schema = rc.unique_constraint_schema
-              AND rku.constraint_name = rc.unique_constraint_name
-              AND rku.ordinal_position = kcu.position_in_unique_constraint
-             WHERE kcu.table_schema NOT IN ('pg_catalog', 'information_schema')
-             ORDER BY kcu.table_schema, kcu.table_name, kcu.constraint_name,
-                      kcu.ordinal_position",
+            "SELECT n.nspname, r.relname, con.conname, a.attname,
+                    fn.nspname, fr.relname, fa.attname,
+                    CASE con.confdeltype WHEN 'a' THEN 'NO ACTION' WHEN 'r' THEN 'RESTRICT'
+                         WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL'
+                         WHEN 'd' THEN 'SET DEFAULT' END,
+                    CASE con.confupdtype WHEN 'a' THEN 'NO ACTION' WHEN 'r' THEN 'RESTRICT'
+                         WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL'
+                         WHEN 'd' THEN 'SET DEFAULT' END
+             FROM pg_catalog.pg_constraint con
+             JOIN pg_catalog.pg_class r ON r.oid = con.conrelid
+             JOIN pg_catalog.pg_namespace n ON n.oid = r.relnamespace
+             JOIN pg_catalog.pg_class fr ON fr.oid = con.confrelid
+             JOIN pg_catalog.pg_namespace fn ON fn.oid = fr.relnamespace
+             CROSS JOIN LATERAL unnest(con.conkey, con.confkey)
+                  WITH ORDINALITY AS k (attnum, refnum, position)
+             JOIN pg_catalog.pg_attribute a ON a.attrelid = r.oid AND a.attnum = k.attnum
+             JOIN pg_catalog.pg_attribute fa ON fa.attrelid = fr.oid AND fa.attnum = k.refnum
+             WHERE con.contype = 'f'
+               AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+             ORDER BY n.nspname, r.relname, con.conname, k.position",
             &[],
         )
         .await
         .map_err(pg_error)?
         .iter()
         .map(|row| {
-            Ok((
-                row.try_get(0)?,
-                row.try_get(1)?,
-                row.try_get(2)?,
-                row.try_get(3)?,
-                row.try_get(4)?,
-                row.try_get(5)?,
-                row.try_get(6)?,
-                row.try_get(7)?,
-            ))
+            Ok(PgKeyRow {
+                schema: row.try_get(0)?,
+                table: row.try_get(1)?,
+                constraint: row.try_get(2)?,
+                column: row.try_get(3)?,
+                referenced_schema: row.try_get(4)?,
+                referenced_table: row.try_get(5)?,
+                referenced_column: row.try_get(6)?,
+                on_delete: row.try_get(7)?,
+                on_update: row.try_get(8)?,
+            })
         })
         .collect::<Result<Vec<_>, tokio_postgres::Error>>()
         .map_err(pg_error)?;
@@ -266,7 +272,15 @@ fn assemble_schemas(
     ctx: &Ctx,
 ) -> AppResult<Vec<Schema>> {
     let mut columns_by_table: BTreeMap<(String, String), Vec<Column>> = BTreeMap::new();
-    for (schema, table, name, ordinal, data_type, nullable, is_pk, default_value) in columns {
+    let mut primary_keys: BTreeMap<(String, String), BTreeMap<i32, String>> = BTreeMap::new();
+    for (schema, table, name, ordinal, data_type, nullable, key_position, default_value) in columns
+    {
+        if let Some(position) = key_position {
+            primary_keys
+                .entry((schema.clone(), table.clone()))
+                .or_default()
+                .insert(position, name.clone());
+        }
         columns_by_table
             .entry((schema, table))
             .or_default()
@@ -275,47 +289,50 @@ fn assemble_schemas(
                 u32::try_from(ordinal).unwrap_or_default(),
                 data_type,
                 nullable == "YES",
-                is_pk,
+                key_position.is_some(),
                 default_value,
             )?);
     }
 
     struct KeyParts {
-        referenced: String,
+        referenced_schema: String,
+        referenced_table: String,
         columns: Vec<String>,
         referenced_columns: Vec<String>,
         on_delete: Option<String>,
         on_update: Option<String>,
     }
     let mut grouped_keys: BTreeMap<(String, String, String), KeyParts> = BTreeMap::new();
-    for (schema, table, constraint, column, referenced, referenced_column, on_delete, on_update) in
-        keys
-    {
+    for key in keys {
         let entry = grouped_keys
-            .entry((schema, table, constraint))
+            .entry((key.schema, key.table, key.constraint))
             .or_insert_with(|| KeyParts {
-                referenced,
+                referenced_schema: key.referenced_schema,
+                referenced_table: key.referenced_table,
                 columns: Vec::new(),
                 referenced_columns: Vec::new(),
-                on_delete,
-                on_update,
+                on_delete: key.on_delete,
+                on_update: key.on_update,
             });
-        entry.columns.push(column);
-        entry.referenced_columns.push(referenced_column);
+        entry.columns.push(key.column);
+        entry.referenced_columns.push(key.referenced_column);
     }
     let mut keys_by_table: BTreeMap<(String, String), Vec<ForeignKey>> = BTreeMap::new();
     for ((schema, table, constraint), parts) in grouped_keys {
+        let foreign = (parts.referenced_schema != schema).then_some(parts.referenced_schema);
+        let foreign_key = ForeignKey::new(
+            Some(constraint),
+            parts.columns,
+            parts.referenced_table,
+            parts.referenced_columns,
+            parts.on_delete,
+            parts.on_update,
+        )?
+        .with_referenced_schema(foreign);
         keys_by_table
             .entry((schema, table))
             .or_default()
-            .push(ForeignKey::new(
-                Some(constraint),
-                parts.columns,
-                parts.referenced,
-                parts.referenced_columns,
-                parts.on_delete,
-                parts.on_update,
-            )?);
+            .push(foreign_key);
     }
 
     let mut schemas: Vec<(String, Vec<Table>)> = Vec::new();
@@ -325,17 +342,17 @@ fn assemble_schemas(
         let Some(columns) = columns_by_table.remove(&key) else {
             continue;
         };
+        let primary_key = primary_keys
+            .remove(&key)
+            .unwrap_or_default()
+            .into_values()
+            .collect();
         let (schema_name, table_name) = key;
         let kind = if table_type == "VIEW" {
             TableKind::View
         } else {
             TableKind::Table
         };
-        let primary_key = columns
-            .iter()
-            .filter(|column| column.is_primary_key())
-            .map(|column| column.name().to_owned())
-            .collect();
         let foreign_keys = keys_by_table
             .remove(&(schema_name.clone(), table_name.clone()))
             .unwrap_or_default();
@@ -428,30 +445,31 @@ mod tests {
             ordinal,
             "integer".to_owned(),
             "NO".to_owned(),
-            pk,
+            pk.then_some(ordinal),
             None,
         )
     }
 
     fn key(table: &str, column: &str, referenced: &str) -> PgKeyRow {
-        (
-            "public".to_owned(),
-            table.to_owned(),
-            "fk_lines_order".to_owned(),
-            column.to_owned(),
-            "orders".to_owned(),
-            referenced.to_owned(),
-            Some("CASCADE".to_owned()),
-            Some("NO ACTION".to_owned()),
-        )
+        PgKeyRow {
+            schema: "public".to_owned(),
+            table: table.to_owned(),
+            constraint: "fk_lines_order".to_owned(),
+            column: column.to_owned(),
+            referenced_schema: "public".to_owned(),
+            referenced_table: "orders".to_owned(),
+            referenced_column: referenced.to_owned(),
+            on_delete: Some("CASCADE".to_owned()),
+            on_update: Some("NO ACTION".to_owned()),
+        }
     }
 
     /// #47 · Con permisos parciales las reglas llegan NULL: la clave se conserva sin acciones.
     #[test]
     fn f_02_foreign_key_with_null_rules_keeps_rules_absent() {
         let mut row = key("lines", "order_id", "id");
-        row.6 = None;
-        row.7 = None;
+        row.on_delete = None;
+        row.on_update = None;
         let schemas = assemble_schemas(
             vec![table("public", "lines")],
             vec![column("public", "lines", "order_id", 1, false)],

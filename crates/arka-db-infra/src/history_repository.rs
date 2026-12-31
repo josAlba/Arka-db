@@ -63,13 +63,23 @@ const SCHEMA: &str = "
     );
     CREATE INDEX IF NOT EXISTS idx_audit_entries_connection_started
         ON audit_entries (connection, started_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_audit_entries_started
+        ON audit_entries (started_at DESC, id DESC);
 ";
+
+/// Registros entre dos podas por número: contar las entradas recorre el índice entero, así que
+/// no se hace en cada consulta. La auditoría puede pasarse del máximo como mucho en un 1 %.
+fn audit_prune_interval(retention: AuditRetention) -> u32 {
+    (retention.max_entries() / 100).max(1)
+}
 
 /// Repositorio SQLite de historial, consultas guardadas y auditoría.
 pub struct SqliteHistoryRepository {
     connection: Mutex<Connection>,
     retention: HistoryRetention,
     audit_retention: AuditRetention,
+    /// Registros de auditoría desde la última poda por número; `None` hasta la primera.
+    audit_since_prune: Mutex<Option<u32>>,
 }
 
 impl SqliteHistoryRepository {
@@ -102,6 +112,7 @@ impl SqliteHistoryRepository {
             connection: Mutex::new(connection),
             retention,
             audit_retention: AuditRetention::default(),
+            audit_since_prune: Mutex::new(None),
         })
     }
 
@@ -109,6 +120,24 @@ impl SqliteHistoryRepository {
     pub fn with_audit_retention(mut self, retention: AuditRetention) -> Self {
         self.audit_retention = retention;
         self
+    }
+
+    /// Poda la auditoría: por antigüedad siempre, porque el índice lo hace inmediato; por número,
+    /// en el primer registro tras abrir y después cada [`audit_prune_interval`].
+    fn prune_audit(&self, connection: &Connection, now: Timestamp) -> AppResult<()> {
+        prune_audit_by_age(connection, now, self.audit_retention)?;
+        let mut since = self
+            .audit_since_prune
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let recorded = since.map(|count| count.saturating_add(1));
+        if recorded.is_some_and(|count| count < audit_prune_interval(self.audit_retention)) {
+            *since = recorded;
+            return Ok(());
+        }
+        prune_audit_by_count(connection, self.audit_retention)?;
+        *since = Some(0);
+        Ok(())
     }
 
     fn lock(&self) -> AppResult<MutexGuard<'_, Connection>> {
@@ -581,7 +610,7 @@ impl AuditWriter for SqliteHistoryRepository {
             .transaction()
             .map_err(|error| storage("record-audit", error))?;
         insert_audit(&transaction, entry)?;
-        apply_audit_retention(&transaction, entry.started_at(), self.audit_retention)?;
+        self.prune_audit(&transaction, entry.started_at())?;
         transaction
             .commit()
             .map_err(|error| storage("record-audit", error))
@@ -608,8 +637,8 @@ impl ConnectionHistoryPurger for SqliteHistoryRepository {
     }
 }
 
-/// Poda por antigüedad (relativa a la entrada recién registrada) y por número total (#68).
-fn apply_audit_retention(
+/// Poda por antigüedad, relativa a la entrada recién registrada (#68).
+fn prune_audit_by_age(
     connection: &Connection,
     now: Timestamp,
     retention: AuditRetention,
@@ -620,13 +649,18 @@ fn apply_audit_retention(
             [retention.cutoff(now).as_unix_millis()],
         )
         .map_err(|error| storage("audit-retention", error))?;
+    Ok(())
+}
+
+/// Poda por número total: borra desde la primera entrada que ya no cabe (#68).
+fn prune_audit_by_count(connection: &Connection, retention: AuditRetention) -> AppResult<()> {
     connection
         .execute(
             "DELETE FROM audit_entries
-             WHERE id NOT IN (
-                 SELECT id FROM audit_entries
+             WHERE (started_at, id) <= (
+                 SELECT started_at, id FROM audit_entries
                  ORDER BY started_at DESC, id DESC
-                 LIMIT ?1
+                 LIMIT 1 OFFSET ?1
              )",
             [i64::from(retention.max_entries())],
         )
@@ -667,7 +701,7 @@ impl QueryRecorder for SqliteHistoryRepository {
         insert_history(&transaction, &history)?;
         apply_retention(&transaction, history.connection(), self.retention)?;
         insert_audit(&transaction, &audit)?;
-        apply_audit_retention(&transaction, audit.started_at(), self.audit_retention)?;
+        self.prune_audit(&transaction, audit.started_at())?;
         transaction
             .commit()
             .map_err(|error| storage("record", error))
@@ -929,6 +963,51 @@ mod tests {
             ["a-4", "a-3", "a-2"],
             "solo se conservan las más recientes"
         );
+    }
+
+    #[test]
+    fn f_11_3_audit_is_pruned_by_count_periodically_and_when_opening() {
+        let path = crate::local_store::tests::temp_store("audit-prune");
+        let open = || {
+            SqliteHistoryRepository::open(&path)
+                .expect("almacén")
+                .with_audit_retention(AuditRetention::new(90, 200).expect("retención"))
+        };
+        let total = |repository: &SqliteHistoryRepository| {
+            AuditReader::page(repository, &AuditFilter::new(None, 1, 0))
+                .expect("página")
+                .total()
+        };
+        let record = |repository: &SqliteHistoryRepository, index: i64| {
+            let entry = audit_entry(&format!("a-{index}"), None, DAY + index);
+            AuditWriter::record(repository, &entry).expect("registro");
+        };
+
+        let repository = open();
+        for index in 0..202 {
+            record(&repository, index);
+            assert!(total(&repository) <= 201, "nunca se pasa más de un 1 %");
+        }
+        assert_eq!(total(&repository), 201, "no se cuenta en cada registro");
+        drop(repository);
+
+        let repository = open();
+        record(&repository, 202);
+        assert_eq!(total(&repository), 200, "abrir y registrar pone al día");
+    }
+
+    #[test]
+    fn f_11_3_audit_retention_uses_the_date_index() {
+        let repository = SqliteHistoryRepository::in_memory().expect("almacén");
+        let connection = repository.lock().expect("conexión");
+        let plan: String = connection
+            .query_row(
+                "EXPLAIN QUERY PLAN DELETE FROM audit_entries WHERE started_at < 1",
+                [],
+                |row| row.get(3),
+            )
+            .expect("plan");
+        assert!(plan.contains("idx_audit_entries_started"), "{plan}");
     }
 
     #[test]
