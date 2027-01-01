@@ -34,7 +34,7 @@ jobs:
             os: macos-15
             target: aarch64-apple-darwin
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # Un relanzamiento manual compila la etiqueta pedida, no la rama desde la que se lanza.
           ref: ${{ inputs.tag || github.ref }}
