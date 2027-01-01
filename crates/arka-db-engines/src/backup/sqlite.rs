@@ -19,12 +19,14 @@ use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 
 use crate::backup::process::{
-    cancelled, destination_parent, finalize, move_into_place, prepare_destination, temp_dir,
+    cancelled, destination_parent, finalize, io_error, move_into_place, prepare_destination,
+    temp_dir,
 };
 use crate::backup::settings::{resolve_destination, BackupSettings};
 
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 const BACKUP_STEP_PAGES: i32 = 128;
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Adaptador SQLite para `BackupRunner` y `RestoreRunner`.
 pub struct SqliteBackup {
@@ -98,14 +100,19 @@ impl RestoreRunner for SqliteBackup {
             return Err(source_missing(&source));
         }
 
-        let target = match request.destination() {
+        let own = PathBuf::from(sqlite_path(profile)?);
+        let (target, overwrite) = match request.destination() {
             Some(destination) => {
                 ensure_sqlite_extension(Path::new(destination))?;
-                PathBuf::from(destination)
+                let destination = PathBuf::from(destination);
+                // Restaurar reemplaza la base de la conexión; cualquier otro archivo existente
+                // es de otro y no se pisa sin avisar.
+                let overwrite = same_file(&destination, &own);
+                (destination, overwrite)
             }
-            None => PathBuf::from(sqlite_path(profile)?),
+            None => (own, true),
         };
-        prepare_destination(&target, true)?;
+        prepare_destination(&target, overwrite)?;
 
         let parent = destination_parent(&target);
         let tempdir = temp_dir(parent)?;
@@ -113,9 +120,11 @@ impl RestoreRunner for SqliteBackup {
 
         let source_for_task = source.clone();
         let temp_for_task = temp.clone();
+        let target_for_task = target.clone();
         let task_ctx = ctx.clone();
         tokio::task::spawn_blocking(move || {
-            backup_database(&source_for_task, &temp_for_task, &task_ctx)
+            backup_database(&source_for_task, &temp_for_task, &task_ctx)?;
+            retire_sidecars(&target_for_task, &task_ctx)
         })
         .await
         .map_err(|error| {
@@ -126,7 +135,7 @@ impl RestoreRunner for SqliteBackup {
             .with_detail("cause", error.to_string())
         })??;
 
-        move_into_place(temp, target, true).await?;
+        move_into_place(temp, target, overwrite).await?;
         Ok(())
     }
 }
@@ -142,6 +151,70 @@ fn sqlite_path(profile: &ConnectionProfile) -> AppResult<String> {
                 "La conexión no apunta a un archivo SQLite",
             )
         })
+}
+
+fn same_file(left: &Path, right: &Path) -> bool {
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+/// Deja el archivo que se va a reemplazar sin `-wal`, `-shm` ni `-journal`.
+///
+/// SQLite los asocia por nombre: si sobreviven al cambio de archivo, la siguiente apertura
+/// aplicaría los cambios de la base anterior sobre la restaurada y la corrompería. Primero se
+/// integran en la base anterior, así que si el reemplazo fallara no se pierde nada; si otro
+/// programa la tiene abierta se devuelve `sqlite.busy` sin tocarla.
+fn retire_sidecars(target: &Path, ctx: &Ctx) -> AppResult<()> {
+    if ctx.is_cancelled() {
+        return Err(cancelled());
+    }
+    if target.exists() {
+        match leave_wal_mode(target) {
+            Ok(()) => {}
+            // Una base dañada es justo lo que se quiere reemplazar.
+            Err(error)
+                if matches!(
+                    error.sqlite_error_code(),
+                    Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt)
+                ) => {}
+            Err(error) => {
+                return Err(sqlite_error(
+                    "backup.restore-failed",
+                    "No se pudo preparar la base SQLite que se va a reemplazar",
+                    error,
+                    ctx,
+                ))
+            }
+        }
+    }
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = target.as_os_str().to_owned();
+        sidecar.push(suffix);
+        match std::fs::remove_file(&sidecar) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(io_error(
+                    "backup.restore-failed",
+                    "No se pudo retirar el registro de la base anterior",
+                    error,
+                ))
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Salir del modo WAL integra el registro y exige que nadie más tenga la base abierta.
+fn leave_wal_mode(path: &Path) -> rusqlite::Result<()> {
+    let connection = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    connection.busy_timeout(RELEASE_TIMEOUT)?;
+    connection.query_row("PRAGMA journal_mode = DELETE", [], |_| Ok(()))
 }
 
 fn ensure_format(format: DumpFormat) -> AppResult<()> {
@@ -447,6 +520,119 @@ mod tests {
             .expect("restaurar");
 
         assert_eq!(names(&source), vec!["Ana", "Luis", "Marta"]);
+    }
+
+    async fn restore(
+        database: &Path,
+        source: &Path,
+        destination: Option<&Path>,
+    ) -> arka_db_core::shared::AppResult<()> {
+        let request = RestoreRequest::new(
+            ConnectionId::new("conn-1").expect("id"),
+            source.to_str().expect("ruta utf-8"),
+            DumpFormat::SqliteFile,
+            destination.map(|path| path.to_str().expect("ruta utf-8").to_owned()),
+            None,
+        )
+        .expect("restore");
+        SqliteBackup::new(Arc::new(FixedClock), BackupSettings::default())
+            .restore(
+                &profile(database, Environment::Dev),
+                &ConnectionSecrets::default(),
+                &request,
+                &Ctx::new(),
+            )
+            .await
+    }
+
+    /// Base en modo WAL con cambios que solo están en el `-wal`.
+    fn seed_wal(path: &Path) -> Connection {
+        let connection = Connection::open(path).expect("abrir");
+        connection
+            .execute_batch(
+                "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+                 CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+                 INSERT INTO customers (name) VALUES ('Vieja');",
+            )
+            .expect("datos");
+        connection
+    }
+
+    fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+        PathBuf::from(format!("{}{suffix}", path.display()))
+    }
+
+    #[tokio::test]
+    async fn f_18_2_restore_does_not_replay_the_previous_wal() {
+        let directory = tempfile::tempdir().expect("dir");
+        let (live, crashed, backup) = (
+            directory.path().join("viva.sqlite"),
+            directory.path().join("shop.sqlite"),
+            directory.path().join("copia.sqlite"),
+        );
+        seed(&backup);
+        let connection = seed_wal(&live);
+        // Como tras un cierre brusco: el `-wal` queda en disco sin nadie usándolo.
+        std::fs::copy(&live, &crashed).expect("copia");
+        std::fs::copy(sidecar(&live, "-wal"), sidecar(&crashed, "-wal")).expect("copia wal");
+        drop(connection);
+
+        restore(&crashed, &backup, None).await.expect("restaurar");
+
+        assert!(!sidecar(&crashed, "-wal").exists());
+        assert!(!sidecar(&crashed, "-shm").exists());
+        assert_eq!(names(&crashed), vec!["Ana", "Luis", "Marta"]);
+    }
+
+    #[tokio::test]
+    async fn f_18_2_restore_refuses_a_database_another_program_has_open() {
+        let directory = tempfile::tempdir().expect("dir");
+        let database = directory.path().join("shop.sqlite");
+        let backup = directory.path().join("copia.sqlite");
+        seed(&backup);
+        let connection = seed_wal(&database);
+
+        let error = restore(&database, &backup, None).await.expect_err("en uso");
+
+        assert_eq!(error.code(), "sqlite.busy");
+        drop(connection);
+        assert_eq!(names(&database), vec!["Vieja"], "intacta");
+    }
+
+    #[tokio::test]
+    async fn f_18_2_restore_replaces_a_damaged_database() {
+        let directory = tempfile::tempdir().expect("dir");
+        let database = directory.path().join("shop.sqlite");
+        let backup = directory.path().join("copia.sqlite");
+        seed(&backup);
+        std::fs::write(&database, "esto no es una base de datos ".repeat(200)).expect("dañada");
+
+        restore(&database, &backup, None).await.expect("restaurar");
+
+        assert_eq!(names(&database), vec!["Ana", "Luis", "Marta"]);
+    }
+
+    #[tokio::test]
+    async fn f_18_2_restore_never_overwrites_a_different_file() {
+        let directory = tempfile::tempdir().expect("dir");
+        let database = directory.path().join("shop.sqlite");
+        let other = directory.path().join("otra.sqlite");
+        let backup = directory.path().join("copia.sqlite");
+        seed(&database);
+        seed(&backup);
+        drop(seed_wal(&other));
+
+        let error = restore(&database, &backup, Some(&other))
+            .await
+            .expect_err("ya existe");
+
+        assert_eq!(error.code(), "backup.destination-exists");
+        assert_eq!(names(&other), vec!["Vieja"]);
+        let fresh = directory.path().join("nueva.sqlite");
+        restore(&database, &backup, Some(&fresh))
+            .await
+            .expect("destino nuevo");
+        assert_eq!(names(&fresh), vec!["Ana", "Luis", "Marta"]);
     }
 
     #[tokio::test]

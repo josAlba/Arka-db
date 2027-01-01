@@ -10,8 +10,8 @@
 
 use leptos::prelude::*;
 
-use crate::features::map::Workspace;
-use crate::features::query::QueryPanel;
+use crate::features::map::{PendingSql, Workspace};
+use crate::features::query::{QueryPanel, QuerySessions};
 use crate::features::settings::Shell;
 use crate::features::tree::model::DbRef;
 use crate::i18n::{t, tf};
@@ -144,6 +144,8 @@ pub fn DetachedScreen(query: DetachedQuery) -> impl IntoView {
     provide_context(workspace);
     let shell = Shell::new();
     provide_context(shell);
+    // Igual que en la ventana principal: el SQL sobrevive a cualquier remontaje del panel.
+    provide_context(QuerySessions::new());
 
     let db = DbRef {
         connection: query.connection.clone(),
@@ -152,14 +154,20 @@ pub fn DetachedScreen(query: DetachedQuery) -> impl IntoView {
     workspace.open.set(Some(db.clone()));
 
     // El SQL inicial y el de cada reapertura llegan por IPC, nunca por la URL (#49).
+    let sql_target = db.clone();
     let take_sql = move || {
+        let target = sql_target.clone();
         if !ipc::is_tauri() {
             return;
         }
         wasm_bindgen_futures::spawn_local(async move {
             if let Ok(Some(sql)) = ipc::take_query_window_sql().await {
                 if !sql.trim().is_empty() {
-                    workspace.editor_sql.set(Some(sql));
+                    workspace.editor_sql.set(Some(PendingSql {
+                        connection: Some(target.connection),
+                        database: Some(target.database),
+                        sql,
+                    }));
                 }
             }
         });
@@ -182,45 +190,41 @@ pub fn DetachedScreen(query: DetachedQuery) -> impl IntoView {
         }
     });
 
-    let status = RwSignal::new(Status::Checking);
     let check_connection = query.connection.clone();
     let check_database = query.database.clone();
-    Effect::new(move |_| {
+    // `Memo`: refrescar el catálogo (cualquier DDL) recalcula, pero solo un cambio real remonta el
+    // panel y con él el SQL y los resultados.
+    let status = Memo::new(move |_| {
         if !workspace.loaded.get() {
-            status.set(Status::Checking);
-            return;
+            return Status::Checking;
         }
         if !ipc::is_tauri() {
-            status.set(Status::Failed(t("detached.browser").to_owned()));
-            return;
+            return Status::Failed(t("detached.browser").to_owned());
         }
         let connection_exists = workspace
             .targets
             .with(|targets| targets.contains_key(&check_connection));
         if !connection_exists {
-            status.set(Status::Failed(tf(
+            return Status::Failed(tf(
                 "detached.unknown_connection",
                 &[("name", &check_connection)],
-            )));
-            return;
+            ));
         }
-        let database_exists = workspace
-            .catalogs
-            .with(|catalogs| catalogs.get(&check_connection).cloned())
-            .is_none_or(|catalog| {
+        let database_exists = workspace.catalogs.with(|catalogs| {
+            catalogs.get(&check_connection).is_none_or(|catalog| {
                 catalog
                     .databases
                     .iter()
                     .any(|database| database.name == check_database)
-            });
+            })
+        });
         if !database_exists {
-            status.set(Status::Failed(tf(
+            return Status::Failed(tf(
                 "detached.unknown_database",
                 &[("name", &check_database)],
-            )));
-            return;
+            ));
         }
-        status.set(Status::Ready);
+        Status::Ready
     });
 
     view! {

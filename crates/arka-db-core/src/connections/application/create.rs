@@ -11,7 +11,10 @@ use arka_db_contract::MutationId;
 
 use crate::catalog::application::CatalogReader;
 use crate::connections::application::assemble::{assemble, filled};
-use crate::connections::application::{ConnectionRepository, ConnectionWriter, SecretWriter};
+use crate::connections::application::manage::fill_kept_secrets;
+use crate::connections::application::{
+    ConnectionReader, ConnectionRepository, ConnectionWriter, SecretReader, SecretWriter,
+};
 use crate::connections::domain::{
     Appearance, ConnectionId, ConnectionProfile, ConnectionSecrets, SecretKind,
 };
@@ -65,21 +68,48 @@ impl Handler<CreateConnection> for CreateConnectionHandler {
     }
 }
 
+/// Prueba un borrador sin guardarlo.
+///
+/// Al editar una conexión guardada, los secretos que el formulario no envía son los que
+/// conservaría el guardado: la prueba usa exactamente las credenciales que quedarían (F-01.2).
 pub struct TestConnectionHandler {
     reader: Arc<dyn CatalogReader>,
     clock: Arc<dyn Clock>,
+    repository: Arc<dyn ConnectionReader>,
+    secrets: Arc<dyn SecretReader>,
 }
 
 impl TestConnectionHandler {
-    pub fn new(reader: Arc<dyn CatalogReader>, clock: Arc<dyn Clock>) -> Self {
-        Self { reader, clock }
+    pub fn new(
+        reader: Arc<dyn CatalogReader>,
+        clock: Arc<dyn Clock>,
+        repository: Arc<dyn ConnectionReader>,
+        secrets: Arc<dyn SecretReader>,
+    ) -> Self {
+        Self {
+            reader,
+            clock,
+            repository,
+            secrets,
+        }
     }
 }
 
 #[async_trait::async_trait]
 impl Handler<TestConnection> for TestConnectionHandler {
     async fn handle(&self, message: TestConnection, ctx: &Ctx) -> AppResult<ConnectionTestDto> {
-        let (profile, secrets) = assemble(ConnectionId::new("prueba")?, message.0)?;
+        let TestConnection { draft, connection } = message;
+        let (profile, mut secrets) = assemble(ConnectionId::new("prueba")?, draft.clone())?;
+        if let Some(connection) = connection {
+            let saved = ConnectionId::new(connection)?;
+            if self.repository.find(&saved)?.is_none() {
+                return Err(
+                    DomainError::new("connections.not-found", "La conexión no existe")
+                        .with_detail("connection", saved.as_str()),
+                );
+            }
+            fill_kept_secrets(self.secrets.as_ref(), &saved, &draft, &mut secrets)?;
+        }
         let started = self.clock.now().as_unix_millis();
         let snapshot = self.reader.snapshot(&profile, &secrets, ctx).await?;
         let elapsed = self.clock.now().as_unix_millis().saturating_sub(started);
@@ -120,13 +150,14 @@ mod tests {
     use super::*;
     use crate::catalog::domain::{CatalogSnapshot, CatalogState, Database};
     use crate::connections::application::fakes::{FakeRepository, FakeSecrets};
-    use crate::connections::application::{summary_to_dto, ConnectionReader, SecretReader};
+    use crate::connections::application::summary_to_dto;
     use crate::connections::domain::{
         ConnectionProfile, ConnectionSecrets, Environment, EnvironmentLabel, ReadOnlyPolicy,
     };
     use crate::shared::Timestamp;
     use arka_db_contract::connection::{
-        ConnectionDraft, EngineKindDto, EnvironmentDto, Secret, TlsModeDto,
+        ConnectionDraft, EngineKindDto, EnvironmentDto, Secret, SshAuthDto, SshTunnelDto,
+        TlsModeDto,
     };
     use std::sync::Mutex;
 
@@ -306,10 +337,21 @@ mod tests {
     #[test]
     fn f_01_2_test_uses_the_typed_secrets_and_saves_nothing() {
         let reader = Arc::new(SpyReader::default());
-        let handler = TestConnectionHandler::new(reader.clone(), Arc::new(FixedClock));
+        let handler = TestConnectionHandler::new(
+            reader.clone(),
+            Arc::new(FixedClock),
+            Arc::new(FakeRepository::default()),
+            Arc::new(FakeSecrets::default()),
+        );
 
-        let result = pollster::block_on(handler.handle(TestConnection(draft()), &Ctx::new()))
-            .expect("prueba");
+        let result = pollster::block_on(handler.handle(
+            TestConnection {
+                draft: draft(),
+                connection: None,
+            },
+            &Ctx::new(),
+        ))
+        .expect("prueba");
 
         assert_eq!(
             (result.server_version.as_str(), result.databases),
@@ -317,5 +359,107 @@ mod tests {
         );
         let seen = reader.0.lock().expect("lock").clone().expect("secretos");
         assert_eq!(seen.password.as_deref(), Some("hunter2"));
+    }
+
+    /// Secretos con los que se probó `draft` editando la conexión guardada `conn-1`, que tiene
+    /// los tres tipos de secreto en el llavero.
+    fn tested_while_editing(draft: ConnectionDraft) -> ConnectionSecrets {
+        let repository = Arc::new(FakeRepository::default());
+        let saved = create(&repository, self::draft());
+        let secrets = Arc::new(FakeSecrets::default());
+        for kind in SecretKind::ALL {
+            secrets
+                .set(saved.id(), kind, &format!("guardado-{kind:?}"))
+                .expect("llavero");
+        }
+        let reader = Arc::new(SpyReader::default());
+        let handler =
+            TestConnectionHandler::new(reader.clone(), Arc::new(FixedClock), repository, secrets);
+        pollster::block_on(handler.handle(
+            TestConnection {
+                draft,
+                connection: Some("conn-1".to_owned()),
+            },
+            &Ctx::new(),
+        ))
+        .expect("prueba");
+        let seen = reader.0.lock().expect("lock").clone();
+        seen.expect("secretos")
+    }
+
+    #[test]
+    fn f_01_2_test_while_editing_completes_the_missing_secrets_as_saving_would() {
+        let with_password = |password: Option<&str>| {
+            let mut draft = draft();
+            draft.password = password.map(|text| Secret(text.to_owned()));
+            tested_while_editing(draft)
+        };
+
+        let kept = with_password(None);
+        assert_eq!(kept.password.as_deref(), Some("guardado-Password"));
+        assert_eq!(kept.ssh_password, None, "sin túnel no hay secretos SSH");
+        assert_eq!(kept.ssh_passphrase, None);
+        assert_eq!(
+            with_password(Some("nueva")).password.as_deref(),
+            Some("nueva")
+        );
+        assert_eq!(
+            with_password(Some("")).password,
+            None,
+            "vacía significa borrarla al guardar"
+        );
+    }
+
+    #[test]
+    fn f_01_2_test_while_editing_only_reuses_the_ssh_secret_of_the_chosen_method() {
+        let with_auth = |auth: SshAuthDto| {
+            let mut draft = draft();
+            draft.ssh = Some(SshTunnelDto {
+                host: "bastion".to_owned(),
+                port: 22,
+                user: "ana".to_owned(),
+                auth,
+            });
+            let seen = tested_while_editing(draft);
+            (seen.ssh_password, seen.ssh_passphrase)
+        };
+
+        assert_eq!(
+            with_auth(SshAuthDto::Password {
+                password: Secret(String::new())
+            }),
+            (Some("guardado-SshPassword".to_owned()), None)
+        );
+        assert_eq!(
+            with_auth(SshAuthDto::Key {
+                path: "/k".to_owned(),
+                passphrase: None
+            }),
+            (None, Some("guardado-SshPassphrase".to_owned()))
+        );
+        assert_eq!(with_auth(SshAuthDto::Agent), (None, None));
+    }
+
+    #[test]
+    fn f_01_2_test_of_an_unknown_saved_connection_fails_without_connecting() {
+        let reader = Arc::new(SpyReader::default());
+        let handler = TestConnectionHandler::new(
+            reader.clone(),
+            Arc::new(FixedClock),
+            Arc::new(FakeRepository::default()),
+            Arc::new(FakeSecrets::default()),
+        );
+
+        let error = pollster::block_on(handler.handle(
+            TestConnection {
+                draft: draft(),
+                connection: Some("no-existe".to_owned()),
+            },
+            &Ctx::new(),
+        ))
+        .expect_err("conexión inexistente");
+
+        assert_eq!(error.code(), "connections.not-found");
+        assert!(reader.0.lock().expect("lock").is_none());
     }
 }

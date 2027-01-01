@@ -8,15 +8,38 @@
 
 use arka_db_core::connections::{ConnectionProfile, ConnectionSecrets, ServerTarget, TlsMode};
 use arka_db_core::shared::{AppResult, DomainError};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// URL sin credenciales. El host ya viene validado del dominio (sin `@`, `#`, `?`…) y un
 /// literal IPv6 va entre corchetes (#59).
 fn redis_url(target: &ServerTarget, tls: TlsMode) -> String {
     let (host, port) = (target.url_host(), target.port());
     match tls {
-        TlsMode::Disable | TlsMode::Prefer => format!("redis://{host}:{port}/"),
-        TlsMode::Require => format!("rediss://{host}:{port}/#insecure"),
+        TlsMode::Disable => format!("redis://{host}:{port}/"),
+        TlsMode::Prefer | TlsMode::Require => format!("rediss://{host}:{port}/#insecure"),
         TlsMode::VerifyFull => format!("rediss://{host}:{port}/"),
+    }
+}
+
+/// Modo real de «preferir TLS».
+///
+/// Redis no negocia TLS y un servidor sin TLS se queda callado ante el saludo cifrado, así que
+/// probar y esperar el fallo costaría un plazo completo por operación. Se pregunta antes con un
+/// `PING` sin credenciales: solo un servidor en claro responde en el protocolo de Redis. En
+/// cualquier otro caso se usa TLS y la contraseña nunca viaja en claro.
+async fn preferred_tls(target: &ServerTarget) -> TlsMode {
+    let probe = async {
+        let mut stream = TcpStream::connect((target.host(), target.port())).await?;
+        stream.write_all(b"PING\r\n").await?;
+        stream.read_u8().await
+    };
+    match tokio::time::timeout(PROBE_TIMEOUT, probe).await {
+        Ok(Ok(b'+' | b'-')) => TlsMode::Disable,
+        _ => TlsMode::Require,
     }
 }
 
@@ -31,7 +54,11 @@ pub(crate) async fn connect(
             "La conexión Redis no tiene destino de red",
         )
     })?;
-    let client = redis::Client::open(redis_url(target, profile.tls())).map_err(redis_error)?;
+    let tls = match profile.tls() {
+        TlsMode::Prefer => preferred_tls(target).await,
+        tls => tls,
+    };
+    let client = redis::Client::open(redis_url(target, tls)).map_err(redis_error)?;
     let mut connection = client
         .get_multiplexed_async_connection()
         .await
@@ -108,6 +135,35 @@ mod tests {
     use super::*;
 
     use arka_db_core::connections::ServerTarget;
+
+    /// Servidor de un solo uso que contesta `reply` y cierra.
+    async fn answering(reply: &'static [u8]) -> ServerTarget {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let port = listener.local_addr().expect("puerto").port();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("cliente");
+            let mut greeting = [0u8; 6];
+            stream.read_exact(&mut greeting).await.expect("saludo");
+            assert_eq!(&greeting, b"PING\r\n", "sin credenciales");
+            stream.write_all(reply).await.expect("respuesta");
+        });
+        ServerTarget::new("127.0.0.1", port, None, None).expect("destino")
+    }
+
+    #[tokio::test]
+    async fn f_01_6_prefer_only_uses_plaintext_when_the_server_speaks_it() {
+        for reply in [&b"+PONG\r\n"[..], b"-NOAUTH Authentication required.\r\n"] {
+            let target = answering(reply).await;
+            assert_eq!(preferred_tls(&target).await, TlsMode::Disable);
+        }
+        // Un servidor TLS responde con una alerta (0x15) o cierra.
+        for reply in [&b"\x15\x03\x01\x00\x02\x02\x46"[..], b""] {
+            let target = answering(reply).await;
+            assert_eq!(preferred_tls(&target).await, TlsMode::Require);
+        }
+    }
 
     /// #59 · La URL solo contiene host (validado en el dominio) y puerto; IPv6 entre corchetes.
     #[test]

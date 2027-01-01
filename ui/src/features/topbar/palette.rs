@@ -395,7 +395,7 @@ pub fn CommandPalette() -> impl IntoView {
         active.set(0);
         load_catalogs();
         request_animation_frame(move || {
-            if let Some(input) = input.get_untracked() {
+            if let Some(input) = input.try_get_untracked().flatten() {
                 let _ = input.focus();
             }
         });

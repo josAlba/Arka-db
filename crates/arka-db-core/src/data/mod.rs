@@ -9,4 +9,6 @@ pub use application::{
     apply_result_to_dto, cell_from_dto, change_from_dto, page_to_dto, ApplyDataChangesHandler,
     DataReader, DataWriter, ReadDataPageHandler,
 };
-pub use domain::{CellEdit, DataApplyRequest, DataApplyResult, DataPage, PageRequest, RowPatch};
+pub use domain::{
+    split_offset, CellEdit, DataApplyRequest, DataApplyResult, DataPage, PageRequest, RowPatch,
+};

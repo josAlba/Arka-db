@@ -24,6 +24,7 @@ Si una decisión cambia, se crea una enmienda o un ADR nuevo; no se reescribe la
 | [0016](0016-mapa-de-contextos.md) | Mapa de contextos: connections/catalog upstream | Aceptada |
 | [0017](0017-ejecucion-por-sentencias-y-confirmacion.md) | Ejecución por sentencias y confirmación firmada | Aceptada |
 | [0018](0018-recibos-de-comando.md) | Recibos de comando (`CommandOutput`) | Aceptada |
+| [0019](0019-sesion-de-editor-y-limites.md) | Una sesión del motor por base abierta | Aceptada |
 
 ## Convención
 

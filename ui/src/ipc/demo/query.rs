@@ -5,7 +5,7 @@
 //! El análisis del SQL es deliberadamente mínimo (primer `FROM`, lista de columnas y `LIMIT`):
 //! basta para que el editor, el timeline y la rejilla se comporten como en la app.
 
-use arka_db_contract::connection::EnvironmentDto;
+use arka_db_contract::connection::{EngineKindDto, EnvironmentDto};
 use arka_db_contract::query::{
     CellValueDto, ColumnMetaDto, ExecuteQuery, PreviewQuery, QueryPhaseDto, QueryPhaseDtoKind,
     QueryPhaseStatusDto, QueryPreviewDto, QueryStartedDto, QueryStatementDto,
@@ -119,6 +119,7 @@ enum Resolved {
     Rows {
         columns: Vec<ColumnMetaDto>,
         rows: Vec<Vec<CellValueDto>>,
+        truncated: bool,
     },
     Failed(ErrorDto),
 }
@@ -128,6 +129,30 @@ fn word_after<'a>(lower: &str, text: &'a str, keyword: &str) -> Option<&'a str> 
     text[at..]
         .split(|c: char| c.is_whitespace() || c == ',' || c == ';' || c == ')')
         .find(|word| !word.is_empty())
+}
+
+/// Fallo con la forma del motor real: mensaje genérico y el motivo en `details.cause`.
+fn engine_error(server: &Server, table: &str) -> ErrorDto {
+    let (code, message, cause) = match server.engine {
+        EngineKindDto::Mysql | EngineKindDto::Mariadb => (
+            "mysql.unknown_table",
+            "No existe la tabla o vista solicitada",
+            format!("ERROR 42S02 (1146): Table '{table}' doesn't exist"),
+        ),
+        EngineKindDto::Sqlite => (
+            "sqlite.query-failed",
+            "No se pudo ejecutar la consulta SQLite",
+            format!("no such table: {table}"),
+        ),
+        _ => (
+            "pg.query-failed",
+            "PostgreSQL rechazó la consulta",
+            format!("ERROR: relation \"{table}\" does not exist (SQLSTATE 42P01)"),
+        ),
+    };
+    let mut error = ErrorDto::new(code, message);
+    error.details.insert("cause".to_owned(), cause);
+    error
 }
 
 fn resolve(
@@ -199,6 +224,7 @@ fn resolve(
         return Resolved::Rows {
             columns,
             rows: vec![values],
+            truncated: false,
         };
     };
 
@@ -206,10 +232,7 @@ fn resolve(
     let found = db.and_then(|db| db.table(table_name).map(|t| (db, t)));
     let Some((db, (table, total))) = found else {
         let clean = table_name.trim_matches(|c| c == '"' || c == '`' || c == '[' || c == ']');
-        return Resolved::Failed(ErrorDto::new(
-            "query.execution-failed",
-            format!("ERROR: la relación «{clean}» no existe (SQLSTATE 42P01)"),
-        ));
+        return Resolved::Failed(engine_error(server, clean));
     };
 
     let list_end = lower.find(" from ").unwrap_or(0);
@@ -222,6 +245,7 @@ fn resolve(
                 nullable: false,
             }],
             rows: vec![vec![CellValueDto::Int(*total as i64)]],
+            truncated: false,
         };
     }
     let mut picked: Vec<usize> = list
@@ -242,10 +266,8 @@ fn resolve(
     if picked.is_empty() || list.contains('*') {
         picked = (0..table.columns.len()).collect();
     }
-    let count = limit
-        .unwrap_or(DEFAULT_ROWS)
-        .min(u64::from(max_rows.unwrap_or(u32::MAX)))
-        .min(*total);
+    let wanted = limit.unwrap_or(DEFAULT_ROWS).min(*total);
+    let count = wanted.min(u64::from(max_rows.unwrap_or(u32::MAX)));
     let descending = lower.contains(" desc");
     let ids = (0..count).map(|n| if descending { total - n } else { n + 1 });
     Resolved::Rows {
@@ -261,6 +283,7 @@ fn resolve(
             })
             .collect(),
         rows: rows::rows(db, table, &picked, ids, *total),
+        truncated: count < wanted,
     }
 }
 
@@ -358,6 +381,7 @@ where
         .iter()
         .zip(0..)
         .map(|(s, index)| QueryStatementDto {
+            truncated: false,
             index,
             start: s.start,
             end: s.end,
@@ -410,7 +434,7 @@ where
                     P::Execute,
                     S::Failed,
                     Some(execute_ms),
-                    Some(error.message.clone()),
+                    Some(crate::ipc::error_text(&error)),
                 ));
                 states[index].state = QueryStatementStateDto::Error;
                 states[index].duration_ms = Some(execute_ms);
@@ -423,6 +447,7 @@ where
             Resolved::Rows {
                 columns: meta,
                 rows: data,
+                truncated,
             } => {
                 emit(phases.set(P::Execute, S::Done, Some(execute_ms), None));
                 emit(event(
@@ -465,6 +490,7 @@ where
                 };
                 states[index].duration_ms = Some(execute_ms + stream_ms);
                 states[index].rows = Some(sent);
+                states[index].truncated = truncated && !cancelled;
                 emit(event(QUERY_STATEMENT, &states[index]));
                 columns = meta;
                 total_rows += sent;
@@ -477,6 +503,7 @@ where
 
     emit(phases.set(P::Finish, S::Done, Some(1), None));
     let summary = QuerySummaryDto {
+        truncated: states.iter().any(|statement| statement.truncated),
         columns,
         rows: total_rows,
         affected_rows: affected,

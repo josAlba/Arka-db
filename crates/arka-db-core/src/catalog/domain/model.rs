@@ -29,6 +29,7 @@ pub struct Column {
     nullable: bool,
     is_primary_key: bool,
     default_value: Option<String>,
+    attributes: Option<String>,
 }
 
 impl Column {
@@ -64,7 +65,19 @@ impl Column {
             nullable,
             is_primary_key,
             default_value,
+            attributes: None,
         })
+    }
+
+    /// Atributos propios del motor que van en la definición (`AUTO_INCREMENT`, `ON UPDATE …`,
+    /// `GENERATED ALWAYS AS (…)`), ya en su sintaxis SQL.
+    pub fn with_attributes(mut self, attributes: Option<String>) -> Self {
+        self.attributes = attributes.filter(|value| !value.trim().is_empty());
+        self
+    }
+
+    pub fn attributes(&self) -> Option<&str> {
+        self.attributes.as_deref()
     }
 
     pub fn name(&self) -> &str {
@@ -96,6 +109,7 @@ impl Column {
 pub struct ForeignKey {
     name: Option<String>,
     columns: Vec<String>,
+    referenced_schema: Option<String>,
     referenced_table: String,
     referenced_columns: Vec<String>,
     on_delete: Option<String>,
@@ -136,11 +150,22 @@ impl ForeignKey {
         Ok(Self {
             name,
             columns,
+            referenced_schema: None,
             referenced_table,
             referenced_columns,
             on_delete,
             on_update,
         })
+    }
+
+    /// Esquema de la tabla referenciada, solo si no es el de la propia tabla.
+    pub fn with_referenced_schema(mut self, schema: Option<String>) -> Self {
+        self.referenced_schema = schema.filter(|value| !value.trim().is_empty());
+        self
+    }
+
+    pub fn referenced_schema(&self) -> Option<&str> {
+        self.referenced_schema.as_deref()
     }
 
     pub fn name(&self) -> Option<&str> {

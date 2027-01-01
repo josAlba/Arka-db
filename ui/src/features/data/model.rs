@@ -3,6 +3,7 @@
 //! Lógica pura del explorador de datos (F-08): paginación, orden, formato de celdas, borrador
 //! por fila y mensajes de error. No conoce Tauri, la red, el DOM ni el motor.
 
+use crate::features::data_type::{base_type, is_array};
 use std::collections::BTreeMap;
 
 use arka_db_contract::catalog::TableDto;
@@ -64,6 +65,12 @@ pub fn sort_label(current: Option<&Sort>, column: &str) -> String {
 /// Offset de la página anterior; `None` en la primera página.
 pub fn previous_page_offset(offset: u32) -> Option<u32> {
     (offset > 0).then(|| offset.saturating_sub(PAGE_SIZE))
+}
+
+/// Total que se conoce de la tabla: el motor solo lo cuenta con la primera página, así que al
+/// paginar se conserva el último.
+pub fn known_total(previous: Option<u64>, incoming: Option<u64>) -> Option<u64> {
+    incoming.or(previous)
 }
 
 /// Resumen legible del rango visible y, si se conoce, del total.
@@ -154,8 +161,10 @@ impl CellKind {
 /// Clasifica un tipo de motor (`INTEGER`, `numeric(10,2)`, `timestamp with time zone`…) en el
 /// editor adecuado. Lo desconocido cae a texto: nunca se bloquea una edición válida.
 pub fn cell_kind(data_type: &str) -> CellKind {
-    let tokens: Vec<String> = data_type
-        .to_ascii_lowercase()
+    if is_array(data_type) {
+        return CellKind::Text;
+    }
+    let tokens: Vec<String> = base_type(data_type)
         .split(|character: char| !character.is_ascii_alphanumeric())
         .filter(|token| !token.is_empty())
         .map(str::to_owned)
@@ -171,7 +180,16 @@ pub fn cell_kind(data_type: &str) -> CellKind {
         CellKind::Boolean
     } else if has(&["json", "jsonb"]) {
         CellKind::Json
-    } else if has(&["bytea", "blob", "binary", "varbinary", "image"]) {
+    } else if has(&[
+        "bytea",
+        "blob",
+        "tinyblob",
+        "mediumblob",
+        "longblob",
+        "binary",
+        "varbinary",
+        "image",
+    ]) {
         CellKind::Bytes
     } else if has(&["timestamp", "timestamptz", "datetime"]) {
         CellKind::Timestamp
@@ -200,6 +218,16 @@ pub fn cell_kind(data_type: &str) -> CellKind {
         CellKind::Decimal
     } else {
         CellKind::Text
+    }
+}
+
+/// Editor de una celda concreta: el valor recibido desempata cuando el tipo no basta (un `BIT` o un
+/// `tinyint(1)` de MySQL puede llegar como entero o como booleano).
+pub fn editor_kind(data_type: &str, original: &CellValueDto) -> CellKind {
+    match (cell_kind(data_type), original) {
+        (CellKind::Text | CellKind::Boolean, CellValueDto::Int(_)) => CellKind::Integer,
+        (CellKind::Integer | CellKind::Text, CellValueDto::Bool(_)) => CellKind::Boolean,
+        (kind, _) => kind,
     }
 }
 
@@ -724,6 +752,35 @@ mod tests {
 
     fn pk() -> Vec<String> {
         vec!["id".to_owned()]
+    }
+
+    #[test]
+    fn f_08_3_types_with_arguments_pick_the_editor_of_their_base() {
+        assert_eq!(cell_kind("varchar(50)"), CellKind::Text);
+        assert_eq!(cell_kind("numeric(10,2)"), CellKind::Decimal);
+        assert_eq!(cell_kind("int unsigned"), CellKind::Integer);
+        assert_eq!(cell_kind("integer[]"), CellKind::Text);
+        assert_eq!(cell_kind("enum('date','int')"), CellKind::Text);
+        assert_eq!(cell_kind("longblob"), CellKind::Bytes);
+        assert_eq!(
+            editor_kind("bit(1)", &CellValueDto::Int(1)),
+            CellKind::Integer
+        );
+        assert_eq!(
+            editor_kind("tinyint(1)", &CellValueDto::Bool(true)),
+            CellKind::Boolean
+        );
+        assert_eq!(
+            editor_kind("tinyint(1)", &CellValueDto::Int(1)),
+            CellKind::Integer
+        );
+    }
+
+    #[test]
+    fn f_08_1_paging_keeps_the_last_known_total() {
+        assert_eq!(known_total(Some(500), None), Some(500));
+        assert_eq!(known_total(Some(500), Some(498)), Some(498));
+        assert_eq!(known_total(None, None), None);
     }
 
     #[test]

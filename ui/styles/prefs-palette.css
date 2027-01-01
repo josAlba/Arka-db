@@ -6,11 +6,8 @@
 }
 
 /* La densidad compacta reduce espacios de chrome, nunca la altura de las tablas
-   virtualizadas (el grid SQL mantiene ROW_HEIGHT = 28 px). */
-:root[data-density="compact"] .tree-row {
-  height: 20px;
-}
-
+   virtualizadas (el grid SQL mantiene ROW_HEIGHT = 28 px). El árbol fija su alto por fila en
+   `tree_view::row_height`. */
 :root[data-density="compact"] .side-nav__item,
 :root[data-density="compact"] .column-footer {
   padding-top: var(--space-1);

@@ -3,9 +3,9 @@
 //! Sesiones de consulta por base (F-01/F-06, #55).
 //!
 //! Volver al mapa, pulsar Esc o abrir otra base desmonta el panel, pero el SQL, los resultados
-//! y la ejecución en curso de cada base se conservan aquí. El almacén es puro y acotado: guarda
-//! como mucho [`MAX_QUERY_SESSIONS`] bases y, al superarlo, devuelve la menos usada para que el
-//! panel la libere (cancelando su consulta si sigue viva).
+//! y la ejecución en curso de cada base se conservan aquí. El almacén es puro: al superar
+//! [`MAX_QUERY_SESSIONS`] bases devuelve la menos usada **que se pueda soltar** para que el panel
+//! la libere. Una sesión con SQL escrito o una consulta en marcha nunca se expulsa.
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -39,16 +39,23 @@ impl<K: Clone + Eq + Hash, V: Clone> SessionStore<K, V> {
     }
 
     /// Guarda una sesión nueva y devuelve la expulsada si se supera la capacidad.
-    pub fn insert(&mut self, key: K, session: V) -> Option<(K, V)> {
+    ///
+    /// Solo se expulsan sesiones para las que `evictable` es `true`; si ninguna lo es, el
+    /// almacén crece antes que perder trabajo.
+    pub fn insert(&mut self, key: K, session: V, evictable: impl Fn(&V) -> bool) -> Option<(K, V)> {
         if self.sessions.insert(key.clone(), session).is_some() {
             self.touch(&key);
             return None;
         }
+        let previous = self.order.len();
         self.order.push(key);
         if self.sessions.len() <= self.capacity {
             return None;
         }
-        let oldest = self.order.remove(0);
+        let index = self.order[..previous]
+            .iter()
+            .position(|key| self.sessions.get(key).is_some_and(&evictable))?;
+        let oldest = self.order.remove(index);
         self.sessions
             .remove(&oldest)
             .map(|session| (oldest, session))
@@ -62,7 +69,7 @@ impl<K: Clone + Eq + Hash, V: Clone> SessionStore<K, V> {
             return (session, None);
         }
         let session = make();
-        let evicted = self.insert(key, session.clone());
+        let evicted = self.insert(key, session.clone(), |_| true);
         (session, evicted)
     }
 
@@ -121,6 +128,18 @@ mod tests {
         assert!(store.contains(&"a"));
         assert!(store.contains(&"c"));
         assert_eq!(store.len(), 2);
+    }
+
+    #[test]
+    fn f_06_sessions_with_work_are_never_evicted() {
+        let mut store = SessionStore::new(2);
+        let free = |value: &i32| *value == 0;
+        assert_eq!(store.insert("a", 1, free), None);
+        assert_eq!(store.insert("b", 0, free), None);
+        assert_eq!(store.insert("c", 1, free), Some(("b", 0)));
+        assert_eq!(store.insert("d", 0, free), None, "nadie se puede soltar");
+        assert_eq!(store.len(), 3);
+        assert!(store.contains(&"a") && store.contains(&"c"));
     }
 
     #[test]

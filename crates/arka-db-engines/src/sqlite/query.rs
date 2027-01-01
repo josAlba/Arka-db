@@ -7,7 +7,7 @@
 //! cuando la política de la conexión está bloqueada.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
 use arka_db_core::connections::{ConnectionProfile, ConnectionSecrets};
@@ -23,6 +23,7 @@ use crate::session_cache::{session_key, SessionCache};
 
 const BATCH_SIZE: usize = 256;
 const CANCEL_POLL: Duration = Duration::from_millis(50);
+const TURN_POLL: Duration = Duration::from_millis(5);
 
 /// Una conexión SQLite reutilizable; el mutex serializa el acceso a la misma base.
 type SqliteSession = Arc<Mutex<Connection>>;
@@ -75,17 +76,28 @@ impl QueryExecutor for SqliteQueryExecutor {
             .as_str()
             .to_owned();
         let read_only = profile.read_only().is_locked();
-        let key = session_key(profile);
+        let key = session_key(profile, options.session());
         let sessions = Arc::clone(&self.sessions);
         let sql = statement.text().to_owned();
         let kind = statement.kind();
+        // `sqlite3_changes` conserva el valor de la última escritura: en `BEGIN` o DDL sobra.
+        let counts_rows = statement.is_write() && kind != StatementKind::Ddl;
         let ctx = ctx.clone();
-        let deadline = Arc::new(crate::StatementDeadline::start(&options));
+        let deadline = Arc::new(crate::StatementDeadline::waiting(&options));
         let watched = Arc::clone(&deadline);
 
         let outcome = tokio::task::spawn_blocking(move || {
             run(
-                &sessions, key, &path, read_only, &sql, kind, options, &ctx, watched,
+                &sessions,
+                key,
+                &path,
+                read_only,
+                &sql,
+                kind,
+                counts_rows,
+                options,
+                &ctx,
+                watched,
             )
         })
         .await
@@ -114,6 +126,7 @@ fn run(
     read_only: bool,
     sql: &str,
     kind: StatementKind,
+    counts_rows: bool,
     options: QueryOptions,
     ctx: &Ctx,
     deadline: Arc<crate::StatementDeadline>,
@@ -166,9 +179,20 @@ fn run(
     timeline.done(QueryPhase::Connect, connect_started, Some(detail))?;
 
     // El guard serializa el uso de la conexión y se libera al terminar (sin cerrarla).
-    let connection = session
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let connection = loop {
+        match session.try_lock() {
+            Ok(guard) => break guard,
+            Err(TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
+            // Estamos en un hilo de bloqueo; cancelar no obliga a esperar a la otra consulta.
+            Err(TryLockError::WouldBlock) => {
+                if ctx.is_cancelled() {
+                    return Err(crate::cancelled_waiting());
+                }
+                std::thread::sleep(TURN_POLL);
+            }
+        }
+    };
+    deadline.arm();
 
     timeline.start(QueryPhase::Prepare)?;
     let prepare_started = Instant::now();
@@ -202,7 +226,8 @@ fn run(
         timeline.start(QueryPhase::Execute)?;
         let execute_started = Instant::now();
         let affected_rows = match statement.execute([]) {
-            Ok(rows) => rows,
+            Ok(rows) if counts_rows => rows,
+            Ok(_) => 0,
             Err(error) => {
                 evict_if_connection_failed(sessions, key.as_deref(), &error);
                 let _ = timeline.failed(
@@ -276,6 +301,7 @@ fn run(
     let mut batches: u32 = 0;
     let mut buffer: Vec<Vec<CellValue>> = Vec::with_capacity(BATCH_SIZE);
     let mut cancelled = false;
+    let mut truncated = false;
     let mut failure: Option<DomainError> = None;
     let mut no_rows = false;
 
@@ -314,13 +340,17 @@ fn run(
         }
     }
 
-    while !cancelled && failure.is_none() && !no_rows && rows_count < max_rows {
+    while !cancelled && failure.is_none() && !no_rows {
         if ctx.is_cancelled() {
             cancelled = true;
             break;
         }
 
         match rows.next() {
+            Ok(Some(_)) if rows_count >= max_rows => {
+                truncated = true;
+                break;
+            }
             Ok(Some(row)) => match cells(row, columns.len()) {
                 Ok(values) => {
                     buffer.push(values);
@@ -395,7 +425,8 @@ fn run(
             timeline.done(QueryPhase::Finish, finish_started, None)?;
             Ok(
                 QueryOutcome::new(columns, rows_count, None, 0, cancelled, kind)
-                    .with_phases(timeline.take_phases()),
+                    .with_phases(timeline.take_phases())
+                    .with_truncated(truncated),
             )
         }
     }
@@ -485,7 +516,7 @@ impl InterruptGuard {
                     interrupt.interrupt();
                     break;
                 }
-                std::thread::sleep(CANCEL_POLL);
+                std::thread::park_timeout(CANCEL_POLL);
             }
         });
         Self {
@@ -499,6 +530,7 @@ impl Drop for InterruptGuard {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(handle) = self.handle.take() {
+            handle.thread().unpark();
             let _ = handle.join();
         }
     }

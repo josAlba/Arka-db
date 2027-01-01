@@ -4,6 +4,7 @@ mod dto;
 mod execute;
 mod ports;
 mod preview;
+mod syntax;
 
 pub use dto::{
     cell_to_dto, column_to_dto, error_dto, kind_to_dto, phase_to_dto, preview_to_dto,
@@ -15,3 +16,4 @@ pub use ports::{
     QueryRecorder, QueryRisk, SessionInvalidator,
 };
 pub use preview::{PreviewQueryHandler, CONFIRMATION_TTL_MS};
+pub use syntax::syntax_for;

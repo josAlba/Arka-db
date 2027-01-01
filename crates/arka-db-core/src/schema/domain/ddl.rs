@@ -163,8 +163,18 @@ impl DdlGenerator {
         let name = self.dialect.quote(column.name())?;
         let data_type = validate_type(column.data_type())?;
         let not_null = !column.nullable() || column.is_primary_key();
+        let attributes = column.attributes().map(validate_default).transpose()?;
 
         let mut definition = format!("{name} {data_type}");
+        if let Some(generated) = attributes.filter(|value| value.starts_with("GENERATED ")) {
+            // Una columna generada no admite DEFAULT; MariaDB tampoco admite la nulabilidad.
+            definition.push(' ');
+            definition.push_str(generated);
+            if not_null && self.dialect == SqlDialect::MySql {
+                definition.push_str(" NOT NULL");
+            }
+            return Ok(definition);
+        }
         match self.dialect {
             SqlDialect::Postgres | SqlDialect::Sqlite => {
                 if not_null {
@@ -182,6 +192,10 @@ impl DdlGenerator {
                 definition.push_str(" DEFAULT ");
                 definition.push_str(default);
             }
+        }
+        if let Some(attributes) = attributes {
+            definition.push(' ');
+            definition.push_str(attributes);
         }
 
         Ok(definition)
@@ -354,11 +368,10 @@ impl DdlGenerator {
         clause.push_str("FOREIGN KEY (");
         clause.push_str(&quoted_list(self.dialect, foreign_key.columns())?);
         clause.push_str(") REFERENCES ");
-        clause.push_str(
-            &self
-                .dialect
-                .qualify(schema, foreign_key.referenced_table())?,
-        );
+        clause.push_str(&self.dialect.qualify(
+            foreign_key.referenced_schema().unwrap_or(schema),
+            foreign_key.referenced_table(),
+        )?);
 
         if !foreign_key.referenced_columns().is_empty() {
             clause.push_str(" (");
@@ -382,9 +395,131 @@ impl DdlGenerator {
     }
 }
 
+/// Aplica `outside` a cada carácter que no está entre comillas; lo citado se conserva tal cual.
+/// Devuelve `None` si una comilla queda abierta.
+fn map_unquoted(value: &str, mut outside: impl FnMut(char) -> char) -> Option<String> {
+    let mut quote = None;
+    let mapped = value
+        .chars()
+        .map(|character| match quote {
+            Some(open) => {
+                if character == open {
+                    quote = None;
+                }
+                character
+            }
+            None => {
+                if matches!(character, '\'' | '"' | '`') {
+                    quote = Some(character);
+                }
+                outside(character)
+            }
+        })
+        .collect();
+    quote.is_none().then_some(mapped)
+}
+
+const INTEGER_TYPES: [&str; 6] = [
+    "tinyint",
+    "smallint",
+    "mediumint",
+    "int",
+    "integer",
+    "bigint",
+];
+
 /// Compara tipos sin depender de mayúsculas ni espacios accidentales del catálogo.
+///
+/// Los valores de `enum`/`set` y los nombres citados sí distinguen mayúsculas. El ancho de
+/// presentación de los enteros (`int(11)`) no cambia el tipo y MySQL 8 ya no lo devuelve;
+/// `tinyint(1)` se conserva porque es el booleano de MySQL.
 pub(crate) fn normalized_type(value: &str) -> String {
-    value.trim().to_ascii_lowercase()
+    let value = value.trim();
+    let lower = map_unquoted(value, |character| character.to_ascii_lowercase())
+        .unwrap_or_else(|| value.to_owned());
+    let Some((base, rest)) = lower.split_once('(') else {
+        return lower;
+    };
+    if !INTEGER_TYPES.contains(&base) || lower.contains("zerofill") {
+        return lower;
+    }
+    match rest.split_once(')') {
+        Some((width, _)) if base == "tinyint" && width == "1" => lower,
+        Some((width, suffix)) if width.chars().all(|digit| digit.is_ascii_digit()) => {
+            format!("{base}{suffix}")
+        }
+        _ => lower,
+    }
+}
+
+/// `true` si todo valor de `from` cabe en `to` sin recortes. Ante la duda, `false`.
+pub(crate) fn type_widens(from: &str, to: &str) -> bool {
+    let (from, to) = (normalized_type(from), normalized_type(to));
+    if let (Some(from), Some(to)) = (integer_rank(&from), integer_rank(&to)) {
+        return from.1 == to.1 && from.0 <= to.0;
+    }
+    let (Some((from_base, from_args)), Some((to_base, to_args))) =
+        (sized_type(&from), sized_type(&to))
+    else {
+        return false;
+    };
+    if from_base != to_base {
+        return false;
+    }
+    match (from_base, from_args.as_slice(), to_args.as_slice()) {
+        (_, _, []) => !matches!(from_base, "char" | "character"),
+        ("numeric" | "decimal", from, to) => {
+            let parts = |args: &[u32]| {
+                let scale = args.get(1).copied().unwrap_or(0);
+                Some((args.first()?.checked_sub(scale)?, scale))
+            };
+            match (parts(from), parts(to)) {
+                (Some(from), Some(to)) => from.0 <= to.0 && from.1 <= to.1,
+                _ => false,
+            }
+        }
+        (_, [from], [to]) => from <= to,
+        _ => false,
+    }
+}
+
+/// `(tamaño relativo, signo)` de un entero.
+fn integer_rank(value: &str) -> Option<(usize, &str)> {
+    let (base, sign) = value.split_once(' ').unwrap_or((value, ""));
+    let base = match base {
+        "integer" => "int",
+        "tinyint(1)" => "tinyint",
+        other => other,
+    };
+    let rank = INTEGER_TYPES.iter().position(|name| *name == base)?;
+    Some((rank, sign))
+}
+
+/// Tipos cuyo tamaño se puede comparar: `(nombre, argumentos)`.
+fn sized_type(value: &str) -> Option<(&str, Vec<u32>)> {
+    let (base, args) = match value.split_once('(') {
+        Some((base, rest)) => (base, rest.strip_suffix(')')?),
+        None => (value, ""),
+    };
+    if !matches!(
+        base,
+        "varchar"
+            | "character varying"
+            | "char"
+            | "character"
+            | "varbinary"
+            | "bit varying"
+            | "numeric"
+            | "decimal"
+    ) {
+        return None;
+    }
+    let args = args
+        .split(',')
+        .filter(|part| !part.trim().is_empty())
+        .map(|part| part.trim().parse().ok())
+        .collect::<Option<Vec<_>>>()?;
+    Some((base, args))
 }
 
 fn normalized_default(value: Option<&str>) -> Option<&str> {
@@ -401,7 +536,14 @@ fn quoted_list(dialect: SqlDialect, identifiers: &[String]) -> AppResult<String>
 
 fn validate_type(data_type: &str) -> AppResult<&str> {
     let trimmed = data_type.trim();
-    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.contains(';') {
+    // Un `;` solo es válido dentro de un valor citado, como en `enum('a;b')`.
+    let mut separator = false;
+    let balanced = map_unquoted(trimmed, |character| {
+        separator |= character == ';';
+        character
+    })
+    .is_some();
+    if trimmed.is_empty() || trimmed.contains('\0') || separator || !balanced {
         return Err(DomainError::new(
             "schema.invalid-column-type",
             "El tipo de la columna no es válido para generar DDL",
@@ -611,6 +753,56 @@ mod tests {
             .create_table("public", &table)
             .expect_err("acción inválida");
         assert_eq!(error.code(), "schema.invalid-foreign-key-action");
+    }
+
+    #[test]
+    fn f_09_1_foreign_keys_and_attributes_keep_what_the_catalog_knows() {
+        let table = Table::new(
+            "lines",
+            TableKind::Table,
+            vec![
+                column("id", 1, "int unsigned", false, true)
+                    .with_attributes(Some("AUTO_INCREMENT".to_owned())),
+                column("kind", 2, "enum('a;b','c')", true, false),
+                column("total", 3, "int", false, false)
+                    .with_attributes(Some("GENERATED ALWAYS AS (`id` * 2) STORED".to_owned())),
+            ],
+            vec!["id".to_owned()],
+            vec![ForeignKey::new(
+                None,
+                vec!["id".to_owned()],
+                "orders",
+                vec!["id".to_owned()],
+                None,
+                None,
+            )
+            .expect("fk")
+            .with_referenced_schema(Some("sales".to_owned()))],
+        )
+        .expect("tabla");
+
+        let ddl = DdlGenerator::new(SqlDialect::MySql)
+            .create_table("shop", &table)
+            .expect("ddl");
+        assert!(
+            ddl.contains("`id` int unsigned NOT NULL AUTO_INCREMENT"),
+            "{ddl}"
+        );
+        assert!(ddl.contains("`kind` enum('a;b','c') NULL"), "{ddl}");
+        assert!(
+            ddl.contains("`total` int GENERATED ALWAYS AS (`id` * 2) STORED NOT NULL"),
+            "{ddl}"
+        );
+        assert!(ddl.contains("REFERENCES `sales`.`orders` (`id`)"), "{ddl}");
+
+        let injected = column("x", 1, "int; DROP TABLE t", true, false);
+        assert_eq!(
+            DdlGenerator::new(SqlDialect::MySql)
+                .column_definition(&injected)
+                .expect_err("separador fuera de comillas")
+                .code(),
+            "schema.invalid-column-type"
+        );
     }
 
     #[test]

@@ -514,6 +514,33 @@ pub fn focus_camera(
     Some(camera)
 }
 
+/// Cámara al abrir: toda la placa si se lee; si no, la zona más conectada con los nombres
+/// legibles. «Ajustar» sigue encuadrando todas las tablas.
+pub fn initial_camera(index: &StarIndex, width: f64, height: f64) -> Camera {
+    let all = Camera::fit(index.bounds, width, height);
+    if all.scale >= NAMES_FROM {
+        return all;
+    }
+    // A igualdad de relaciones, la primera: el encuadre no cambia entre aperturas.
+    let hub = (0..index.len())
+        .max_by_key(|table| (index.adjacency[*table].len(), std::cmp::Reverse(*table)));
+    let Some(star) = hub.and_then(|table| index.stars.get(table)) else {
+        return all;
+    };
+    // Sin bandas vacías: el centro se acerca al interior de la placa cuando cabe.
+    let clamp = |value: f64, low: f64, high: f64, half: f64| {
+        if high - low <= 2.0 * half {
+            (low + high) / 2.0
+        } else {
+            value.clamp(low + half, high - half)
+        }
+    };
+    let bounds = index.bounds.expand(48.0, 48.0);
+    let x = clamp(star.x, bounds.x0, bounds.x1, width / 2.0 / NAMES_FROM);
+    let y = clamp(star.y, bounds.y0, bounds.y1, height / 2.0 / NAMES_FROM);
+    all.centered_on(x, y, width, height, NAMES_FROM)
+}
+
 /// Zoom mínimo al enfocar una selección.
 const FOCUS_MIN_SCALE: f64 = 0.12;
 
@@ -914,6 +941,24 @@ mod tests {
         assert!(view.x0 <= index.bounds.x0 && view.x1 >= index.bounds.x1);
         assert!(view.y0 <= index.bounds.y0 && view.y1 >= index.bounds.y1);
         assert!(camera.scale <= 1.0);
+    }
+
+    #[test]
+    fn f_04_a_plate_too_big_to_read_opens_on_its_most_connected_table() {
+        let index = StarIndex::build(&graph(), Layout::Chart);
+        // Con sitio de sobra se ve entera.
+        assert_eq!(
+            initial_camera(&index, 8_000.0, 6_000.0),
+            Camera::fit(index.bounds, 8_000.0, 6_000.0)
+        );
+        // En un hueco mínimo no se encoge por debajo de lo legible y la más conectada se ve.
+        let camera = initial_camera(&index, 100.0, 80.0);
+        assert!(camera.scale >= NAMES_FROM);
+        let hub = (0..index.len())
+            .max_by_key(|table| (index.adjacency[*table].len(), std::cmp::Reverse(*table)))
+            .unwrap();
+        let star = index.stars[hub];
+        assert!(camera.view_rect(100.0, 80.0).contains(star.x, star.y));
     }
 
     #[test]

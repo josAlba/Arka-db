@@ -9,6 +9,7 @@
 use arka_db_contract::connection::EngineKindDto;
 use arka_db_contract::schema::{MigrationPlanDto, SchemaGraphDto};
 use leptos::prelude::*;
+use std::sync::Arc;
 
 use crate::features::data::DataSheet;
 use crate::features::map::Workspace;
@@ -18,6 +19,7 @@ use crate::features::schema::escape::{escape_action, EscapeAction, EscapeContext
 use crate::features::schema::migration_view::{DiffDialog, PlanDialog};
 use crate::features::schema::plate::plate_view;
 use crate::features::settings::Shell;
+use crate::features::tree::model::DbRef;
 use crate::features::tree::model::TableRef;
 use crate::i18n::{t, tf};
 
@@ -35,10 +37,13 @@ enum GraphState<'a> {
     Loading,
     Error(&'a str),
     Empty,
-    Ready(&'a SchemaGraphDto),
+    Ready(&'a Arc<SchemaGraphDto>),
 }
 
-fn graph_state<'a>(graph: Option<&'a SchemaGraphDto>, error: Option<&'a str>) -> GraphState<'a> {
+fn graph_state<'a>(
+    graph: Option<&'a Arc<SchemaGraphDto>>,
+    error: Option<&'a str>,
+) -> GraphState<'a> {
     match (graph, error) {
         // Un fallo al refrescar se muestra aunque quede una copia anterior en caché.
         (_, Some(message)) => GraphState::Error(message),
@@ -74,7 +79,7 @@ fn ErdView() -> impl IntoView {
     let shell = expect_context::<Shell>();
     // Panel de datos de la tabla seleccionada (F-08). Vive en esta vista para limpiar el
     // borrador al cambiar de tabla y desaparecer al volver al mapa.
-    let data_open = RwSignal::new(false);
+    let data_open = workspace.data_open;
     // DDL, diff y plan comparten un único diálogo modal (F-09).
     let schema_dialog = RwSignal::new(None::<SchemaDialog>);
 
@@ -101,12 +106,14 @@ fn ErdView() -> impl IntoView {
             has_selection: workspace.selected.with_untracked(Option::is_some),
         };
         match escape_action(context) {
-            EscapeAction::Ignore => {}
+            EscapeAction::Ignore => return,
             EscapeAction::CloseSchemaDialog => schema_dialog.set(None),
             EscapeAction::Collapse => workspace.schema_expanded.set(false),
-            EscapeAction::ClearSelection => workspace.selected.set(None),
+            EscapeAction::ClearSelection => workspace.deselect(),
             EscapeAction::Leave => workspace.leave(),
         }
+        // Una pulsación hace una sola cosa: la vista de datos también escucha.
+        event.prevent_default();
     });
     on_cleanup(move || escape.remove());
 
@@ -121,14 +128,36 @@ fn ErdView() -> impl IntoView {
     });
 
     // Solo se reconstruye al cambiar de base o llegar el grafo.
-    let content = Memo::new(move |_| {
-        let db = workspace.open.get()?;
-        let graph = workspace.graphs.with(|graphs| graphs.get(&db).cloned());
-        let error = workspace
-            .graph_errors
-            .with(|errors| errors.get(&db).cloned());
-        Some((db, graph, error))
-    });
+    // El grafo se comparte: compararlo es comparar punteros, no todas sus tablas.
+    type Content = Option<(DbRef, Option<Arc<SchemaGraphDto>>, Option<String>)>;
+    fn same(a: &Content, b: &Content) -> bool {
+        match (a, b) {
+            (Some((db_a, graph_a, error_a)), Some((db_b, graph_b, error_b))) => {
+                let same_graph = match (graph_a, graph_b) {
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                };
+                same_graph && db_a == db_b && error_a == error_b
+            }
+            (None, None) => true,
+            _ => false,
+        }
+    }
+    let content = Memo::new_with_compare(
+        move |_| -> Content {
+            let db = workspace.open.get()?;
+            let graph = workspace.graphs.with(|graphs| graphs.get(&db).cloned());
+            let error = workspace
+                .graph_errors
+                .with(|errors| errors.get(&db).cloned());
+            Some((db, graph, error))
+        },
+        |previous: Option<&Content>, next: Option<&Content>| match (previous, next) {
+            (Some(previous), Some(next)) => !same(previous, next),
+            _ => true,
+        },
+    );
 
     let status = move || {
         let Some(db) = workspace.open.get() else {
@@ -192,7 +221,7 @@ fn ErdView() -> impl IntoView {
                         role="tab"
                         class="er-tab"
                         aria-selected=move || (!data_open.get()).to_string()
-                        on:click=move |_| data_open.set(false)
+                        on:click=move |_| workspace.close_data()
                     >
                         {move || t("schema.tab.schema")}
                     </button>
@@ -331,7 +360,7 @@ fn ErdView() -> impl IntoView {
                     GraphState::Ready(graph) => plate_view(
                         workspace,
                         db,
-                        graph.clone(),
+                        Arc::clone(graph),
                         Callback::new(move |_| {
                             // #77: sin consultas (InfluxDB) no hay vista de datos.
                             if workspace.queries_supported() {
@@ -346,7 +375,7 @@ fn ErdView() -> impl IntoView {
         </Show>
         <Show when=move || data_open.get() && workspace.selected.get().is_some()>
             <div class="data-tab">
-                <DataSheet on_close=Callback::new(move |_| data_open.set(false)) />
+                <DataSheet on_close=Callback::new(move |_| workspace.close_data()) />
             </div>
         </Show>
         </div>
@@ -408,6 +437,8 @@ pub fn SchemaView() -> impl IntoView {
 mod tests {
     use arka_db_contract::schema::{GraphNodeDto, SchemaGraphDto};
 
+    use std::sync::Arc;
+
     use super::{freshness_label, graph_state, GraphState};
     use crate::features::fixtures::table;
 
@@ -460,8 +491,8 @@ mod tests {
 
     #[test]
     fn f_04_5_graph_state_covers_loading_error_empty_and_ready() {
-        let empty = graph(Vec::new());
-        let ready = graph(vec![node()]);
+        let empty = Arc::new(graph(Vec::new()));
+        let ready = Arc::new(graph(vec![node()]));
 
         assert!(matches!(graph_state(None, None), GraphState::Loading));
         assert!(matches!(

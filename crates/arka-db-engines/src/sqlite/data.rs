@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arka_db_core::connections::{ConnectionProfile, ConnectionSecrets};
 use arka_db_core::data::{
@@ -21,9 +21,13 @@ use arka_db_core::shared::{AppResult, Ctx, DomainError};
 use rusqlite::types::{Value as SqlValue, ValueRef};
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 
-use crate::data_sql::{ensure_row_matched, guard_write, preview, qualified_name, DataDialect};
+use crate::data_sql::{
+    ensure_row_matched, fetch_limit, guard_write, order_clause, preview, qualified_name,
+    take_next_offset, DataDialect,
+};
 
 const CANCEL_POLL: Duration = Duration::from_millis(50);
+const COUNT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Adaptador de datos SQLite.
 pub struct SqliteData;
@@ -95,11 +99,11 @@ fn page_blocking(
     let shape = read_shape(&connection, &schema, request.table())?;
     let select = select_sql(&schema, request, &shape)?;
 
-    let _interrupt = InterruptGuard::start(connection.get_interrupt_handle(), ctx.clone());
+    let _interrupt = InterruptGuard::start(connection.get_interrupt_handle(), ctx.clone(), None);
     let mut statement = connection
         .prepare(&select)
         .map_err(|error| sqlite_error(error, ctx))?;
-    let limit = i64::from(request.limit());
+    let limit = fetch_limit(request);
     let offset = i64::from(request.offset());
     let mut rows = statement
         .query(rusqlite::params![limit, offset])
@@ -128,16 +132,15 @@ fn page_blocking(
     drop(rows);
     drop(statement);
 
-    let total = if ctx.is_cancelled() {
-        return Err(cancelled());
-    } else {
-        match count_rows(&connection, &schema, request.table(), ctx) {
-            Ok(total) => Some(total),
-            Err(error) if error.code() == "data.cancelled" => return Err(error),
-            Err(_) => None,
-        }
+    let next_offset = take_next_offset(&mut data, request);
+    let total = match (request.offset(), next_offset) {
+        (0, None) => u64::try_from(data.len()).ok(),
+        (0, Some(_)) => count_rows(&connection, &schema, request.table(), ctx, COUNT_TIMEOUT),
+        _ => None,
     };
-    let next_offset = next_offset(request.offset(), request.limit(), data.len(), total);
+    if ctx.is_cancelled() {
+        return Err(cancelled());
+    }
 
     let columns = shape
         .columns
@@ -180,7 +183,7 @@ fn apply_blocking(path: &str, request: &DataApplyRequest, ctx: &Ctx) -> AppResul
         request.patches(),
     )?;
 
-    let _interrupt = InterruptGuard::start(connection.get_interrupt_handle(), ctx.clone());
+    let _interrupt = InterruptGuard::start(connection.get_interrupt_handle(), ctx.clone(), None);
     let transaction = connection
         .transaction()
         .map_err(|error| sqlite_error(error, ctx))?;
@@ -340,36 +343,38 @@ fn select_sql(schema: &str, request: &PageRequest, shape: &TableShape) -> AppRes
         .collect::<AppResult<Vec<_>>>()?
         .join(", ");
 
-    let order = match request.order_by() {
-        Some(column) => {
-            if !shape.has_column(column) {
-                return Err(unknown_column(column));
-            }
-            format!(
-                " ORDER BY {} {}",
-                dialect.quote(column)?,
-                if request.descending() { "DESC" } else { "ASC" }
-            )
+    if let Some(column) = request.order_by() {
+        if !shape.has_column(column) {
+            return Err(unknown_column(column));
         }
-        None => String::new(),
-    };
+    }
+    let order = order_clause(request, &shape.primary_key, |column| dialect.quote(column))?;
 
     Ok(format!(
         "SELECT {columns} FROM {target}{order} LIMIT ? OFFSET ?"
     ))
 }
 
-fn count_rows(connection: &Connection, schema: &str, table: &str, ctx: &Ctx) -> AppResult<u64> {
+/// Total de la tabla, o `None` si no se pudo contar dentro de `budget`.
+fn count_rows(
+    connection: &Connection,
+    schema: &str,
+    table: &str,
+    ctx: &Ctx,
+    budget: Duration,
+) -> Option<u64> {
     if ctx.is_cancelled() {
-        return Err(cancelled());
+        return None;
     }
-    let target = qualified_name(DataDialect::Sqlite, schema, table)?;
+    let target = qualified_name(DataDialect::Sqlite, schema, table).ok()?;
+    let _deadline =
+        InterruptGuard::start(connection.get_interrupt_handle(), ctx.clone(), Some(budget));
     connection
         .query_row(&format!("SELECT COUNT(*) FROM {target}"), [], |row| {
             row.get::<_, i64>(0)
         })
-        .map(|total| u64::try_from(total).unwrap_or(0))
-        .map_err(|error| sqlite_error(error, ctx))
+        .ok()
+        .and_then(|total| u64::try_from(total).ok())
 }
 
 fn validate_patch(patch: &RowPatch, shape: &TableShape, table: &str) -> AppResult<()> {
@@ -496,10 +501,10 @@ fn cell_from_sqlite(value: ValueRef<'_>, data_type: &str) -> CellValue {
     match value {
         ValueRef::Null => CellValue::Null,
         ValueRef::Integer(number) => {
-            if upper.contains("BOOL") {
-                CellValue::Bool(number != 0)
-            } else {
-                CellValue::Int(number)
+            // SQLite no limita una columna BOOLEAN a 0 y 1.
+            match (upper.contains("BOOL"), number) {
+                (true, 0 | 1) => CellValue::Bool(number == 1),
+                _ => CellValue::Int(number),
             }
         }
         ValueRef::Real(number) => CellValue::Float(number),
@@ -534,17 +539,6 @@ fn to_hex(bytes: &[u8]) -> String {
     output
 }
 
-fn next_offset(offset: u32, limit: u32, rows: usize, total: Option<u64>) -> Option<u32> {
-    if rows < limit as usize {
-        return None;
-    }
-    let next = offset.saturating_add(limit);
-    match total {
-        Some(total) if u64::from(next) >= total => None,
-        _ => Some(next),
-    }
-}
-
 fn unknown_column(column: &str) -> DomainError {
     DomainError::new("data.invalid-column", "La columna no existe en la tabla")
         .with_detail("column", column)
@@ -575,23 +569,25 @@ fn sqlite_error(error: rusqlite::Error, ctx: &Ctx) -> DomainError {
     )
 }
 
-/// Hilo que llama a `sqlite3_interrupt` mientras el contexto siga cancelado.
+/// Hilo que llama a `sqlite3_interrupt` al cancelarse el contexto o vencer el plazo.
 struct InterruptGuard {
     stop: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl InterruptGuard {
-    fn start(interrupt: rusqlite::InterruptHandle, ctx: Ctx) -> Self {
+    fn start(interrupt: rusqlite::InterruptHandle, ctx: Ctx, budget: Option<Duration>) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
+        let started = Instant::now();
         let handle = std::thread::spawn(move || {
             while !thread_stop.load(Ordering::SeqCst) {
-                if ctx.is_cancelled() {
+                let expired = budget.is_some_and(|budget| started.elapsed() >= budget);
+                if ctx.is_cancelled() || expired {
                     interrupt.interrupt();
                     break;
                 }
-                std::thread::sleep(CANCEL_POLL);
+                std::thread::park_timeout(CANCEL_POLL);
             }
         });
         Self {
@@ -605,6 +601,7 @@ impl Drop for InterruptGuard {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(handle) = self.handle.take() {
+            handle.thread().unpark();
             let _ = handle.join();
         }
     }
@@ -910,6 +907,91 @@ mod tests {
             .await
             .expect_err("solo lectura");
         assert_eq!(error.code(), "data.read-only");
+    }
+
+    #[tokio::test]
+    async fn f_08_1_sqlite_counts_once_and_pages_in_primary_key_order() {
+        let directory = tempfile::tempdir().expect("dir");
+        let path = directory.path().join("data.db");
+        Connection::open(&path)
+            .expect("abrir")
+            .execute_batch(
+                "CREATE TABLE t (id TEXT, same INT, PRIMARY KEY (id));
+                 INSERT INTO t VALUES ('c', 0), ('a', 0), ('d', 0), ('b', 0);",
+            )
+            .expect("datos");
+        let adapter = SqliteData::new();
+        let profile = profile(&path, Environment::Dev);
+        let secrets = ConnectionSecrets::default();
+        let mut seen = Vec::new();
+        for (offset, total, next) in [(0, Some(4), Some(2)), (2, None, None)] {
+            let request =
+                PageRequest::new("", "main", "t", 2, offset, Some("same".to_owned()), false)
+                    .expect("página");
+            let page = adapter
+                .page(&profile, &secrets, &request, &Ctx::new())
+                .await
+                .expect("página");
+            assert_eq!((page.total(), page.next_offset()), (total, next));
+            seen.extend(page.rows().iter().map(|row| row[0].clone()));
+        }
+        let text = |value: &str| CellValue::Text(value.to_owned());
+        assert_eq!(seen, [text("a"), text("b"), text("c"), text("d")]);
+    }
+
+    #[test]
+    fn f_08_1_sqlite_count_stops_when_its_budget_expires() {
+        let connection = Connection::open_in_memory().expect("memoria");
+        connection
+            .execute_batch(
+                "CREATE VIEW slow AS WITH RECURSIVE n (i) AS
+                     (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n;",
+            )
+            .expect("vista infinita");
+        let started = Instant::now();
+        let budget = Duration::from_millis(100);
+        assert_eq!(
+            count_rows(&connection, "main", "slow", &Ctx::new(), budget),
+            None
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn f_08_4_sqlite_free_form_values_round_trip() {
+        let directory = tempfile::tempdir().expect("dir");
+        let path = directory.path().join("data.db");
+        Connection::open(&path)
+            .expect("abrir")
+            .execute_batch(
+                "CREATE TABLE t (at TIMESTAMP PRIMARY KEY, d DATE, n DECIMAL, j JSON, b BLOB, ok BOOLEAN);
+                 INSERT INTO t VALUES ('2026-12-31T10:00:00Z', '31/12/2026', 'N/A', '', x'', 5);",
+            )
+            .expect("datos");
+        let adapter = SqliteData::new();
+        let profile = profile(&path, Environment::Dev);
+        let secrets = ConnectionSecrets::default();
+        let request = PageRequest::new("", "main", "t", 10, 0, None, false).expect("página");
+        let page = adapter
+            .page(&profile, &secrets, &request, &Ctx::new())
+            .await
+            .expect("página");
+        let edits: Vec<CellEdit> = page
+            .columns()
+            .iter()
+            .zip(&page.rows()[0])
+            .map(|(column, value)| CellEdit::new(column.name(), value.clone()).expect("celda"))
+            .collect();
+        let patch = RowPatch::new(vec![edits[0].clone()], edits[1..].to_vec())
+            .expect("fila")
+            .with_expected(edits[1..].to_vec())
+            .expect("originales");
+        let request = DataApplyRequest::new("", "main", "t", vec![patch], None).expect("petición");
+        let result = adapter
+            .apply(&profile, &secrets, &request, &Ctx::new())
+            .await
+            .expect("sin conflicto");
+        assert_eq!(result.affected(), 1);
     }
 
     #[tokio::test]

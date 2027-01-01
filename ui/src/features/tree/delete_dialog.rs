@@ -24,7 +24,7 @@ pub fn DeleteConnectionDialog(connection: String, name: String) -> impl IntoView
     // El foco empieza en «Cancelar»: la acción destructiva nunca es la opción por defecto.
     Effect::new(move |_| {
         request_animation_frame(move || {
-            if let Some(button) = cancel_ref.get_untracked() {
+            if let Some(button) = cancel_ref.try_get_untracked().flatten() {
                 let _ = button.focus();
             }
         });

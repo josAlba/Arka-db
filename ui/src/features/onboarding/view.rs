@@ -4,13 +4,13 @@ use crate::features::map::glyphs;
 use arka_db_contract::assistant::{AiModelDto, CompleteOnboarding, ListModels, SettingsDto};
 use arka_db_contract::connection::Secret;
 use leptos::prelude::*;
-use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
 use super::model::{AiChoice, ConnectionChoice, Draft, PersistPlan, Step};
 use crate::features::map::{Dialog, Workspace};
 use crate::features::settings::prefs::{Density, Preferences, Theme};
 use crate::features::settings::Shell;
+use crate::features::wizard::dialog::trap_tab;
 use crate::i18n::{t, tf, Language};
 use crate::ipc;
 
@@ -103,18 +103,6 @@ fn persist(
     });
 }
 
-fn focusable_elements(root: &web_sys::Element) -> Vec<web_sys::HtmlElement> {
-    const SELECTOR: &str = "button:not([disabled]),a[href],input:not([disabled]),\
-        select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex='-1'])";
-    let Ok(list) = root.query_selector_all(SELECTOR) else {
-        return Vec::new();
-    };
-    (0..list.length())
-        .filter_map(|index| list.get(index))
-        .filter_map(|node| node.dyn_into::<web_sys::HtmlElement>().ok())
-        .collect()
-}
-
 /// Asistente de primera ejecución (F-13.1): perfil, apariencia, IA opcional, primera conexión
 /// y resumen. Se muestra solo cuando `SettingsDto.onboarded` es `false`.
 #[component]
@@ -181,7 +169,7 @@ pub fn Onboarding() -> impl IntoView {
     // Foco inicial y en cada cambio de paso, dentro del diálogo modal.
     Effect::new(move |_| {
         step.track();
-        let dialog = dialog_ref.get_untracked();
+        let dialog = dialog_ref.try_get_untracked().flatten();
         request_animation_frame(move || {
             if let Some(dialog) = dialog {
                 let _ = dialog.focus();
@@ -273,36 +261,15 @@ pub fn Onboarding() -> impl IntoView {
     let trap = move |event: leptos::ev::KeyboardEvent| match event.key().as_str() {
         "Escape" => {
             event.prevent_default();
+            event.stop_propagation();
             if !saving.get_untracked() {
                 finish.run(false);
             }
         }
         "Tab" => {
-            let Some(root) = dialog_ref.get_untracked() else {
-                return;
-            };
-            let elements = focusable_elements(root.as_ref());
-            if elements.is_empty() {
-                event.prevent_default();
-                return;
+            if let Some(root) = dialog_ref.try_get_untracked().flatten() {
+                trap_tab(root.as_ref(), &event);
             }
-            event.prevent_default();
-            let active = web_sys::window()
-                .and_then(|window| window.document())
-                .and_then(|document| document.active_element());
-            let current = active
-                .and_then(|active| {
-                    elements
-                        .iter()
-                        .position(|element| active.is_same_node(Some(element.as_ref())))
-                })
-                .map_or(0, |index| index + 1);
-            let index = if event.shift_key() {
-                current.checked_sub(1).unwrap_or(elements.len() - 1)
-            } else {
-                current % elements.len()
-            };
-            let _ = elements[index].focus();
         }
         _ => {}
     };

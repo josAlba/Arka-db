@@ -59,6 +59,23 @@ fn default_port(engine: EngineKindDto) -> u16 {
     }
 }
 
+/// Motores cuyo protocolo negocia el cifrado: solo ahí tiene sentido «Si se puede».
+pub fn negotiates_tls(engine: EngineKindDto) -> bool {
+    matches!(
+        engine,
+        EngineKindDto::Mysql | EngineKindDto::Mariadb | EngineKindDto::Postgres
+    )
+}
+
+/// Una conexión nueva cifra si el servidor lo admite, sin fallar si no.
+fn default_tls(engine: EngineKindDto) -> TlsModeDto {
+    if negotiates_tls(engine) {
+        TlsModeDto::Prefer
+    } else {
+        TlsModeDto::Disable
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Form {
     pub engine: EngineKindDto,
@@ -79,6 +96,8 @@ pub struct Form {
     /// El llavero ya guarda la contraseña del motor; editar sin escribirla la conserva.
     pub has_password: bool,
     pub tls: TlsModeDto,
+    /// `true` si la persona eligió el modo TLS; así no se pisa al cambiar de motor.
+    pub tls_touched: bool,
     pub ssh: bool,
     pub ssh_host: String,
     pub ssh_port: String,
@@ -110,7 +129,8 @@ impl Default for Form {
             username: String::new(),
             password: Secret::default(),
             has_password: false,
-            tls: TlsModeDto::Disable,
+            tls: default_tls(EngineKindDto::Mysql),
+            tls_touched: false,
             ssh: false,
             ssh_host: String::new(),
             ssh_port: "22".to_owned(),
@@ -149,6 +169,9 @@ impl Form {
     /// Un motor de archivo (SQLite) no toca el puerto: el paso de conexión pide una ruta.
     pub fn choose_with_port(&mut self, engine: EngineKindDto, port: Option<u16>) {
         self.engine = engine;
+        if !self.tls_touched || (self.tls == TlsModeDto::Prefer && !negotiates_tls(engine)) {
+            self.tls = default_tls(engine);
+        }
         if self.is_file() {
             return;
         }
@@ -204,6 +227,7 @@ impl Form {
             password: Secret::default(),
             has_password: detail.has_password,
             tls: detail.tls,
+            tls_touched: true,
             ssh: ssh.is_some(),
             ssh_host: ssh.map(|ssh| ssh.host.clone()).unwrap_or_default(),
             ssh_port: ssh
@@ -219,6 +243,11 @@ impl Form {
             group: detail.group.clone().unwrap_or_default(),
             favorite: detail.favorite,
         }
+    }
+
+    pub fn set_tls(&mut self, tls: TlsModeDto) {
+        self.tls = tls;
+        self.tls_touched = true;
     }
 
     pub fn is_file(&self) -> bool {
@@ -314,6 +343,24 @@ mod tests {
         assert_eq!(form.port, "6379");
         form.choose(EngineKindDto::Mariadb);
         assert_eq!(form.port, "3306");
+    }
+
+    #[test]
+    fn f_01_1_new_connections_encrypt_when_the_server_allows_it() {
+        let mut form = Form::default();
+        assert_eq!(form.tls, TlsModeDto::Prefer);
+        form.choose(EngineKindDto::Redis);
+        assert_eq!(form.tls, TlsModeDto::Disable, "Redis no negocia");
+        form.choose(EngineKindDto::Postgres);
+        assert_eq!(form.tls, TlsModeDto::Prefer);
+
+        // La elección de la persona se respeta al cambiar de motor.
+        form.set_tls(TlsModeDto::Require);
+        form.choose(EngineKindDto::Mariadb);
+        assert_eq!(form.tls, TlsModeDto::Require);
+        form.set_tls(TlsModeDto::Prefer);
+        form.choose(EngineKindDto::Redis);
+        assert_eq!(form.tls, TlsModeDto::Disable);
     }
 
     #[test]

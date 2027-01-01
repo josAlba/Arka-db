@@ -181,7 +181,7 @@ pub(super) fn dispatch(request: &DispatchRequest) -> Result<Value, IpcError> {
             &parse::<ReadConnection>(request)?.connection,
         )?),
         TestConnection::TYPE => {
-            let TestConnection(draft) = parse(request)?;
+            let TestConnection { draft, .. } = parse(request)?;
             let version = match draft.engine {
                 EngineKindDto::Postgres => "PostgreSQL 16.4",
                 EngineKindDto::Mysql => "MySQL 8.0.39",
@@ -718,14 +718,14 @@ mod tests {
         use arka_db_contract::query::{QuerySummaryDto, QUERY_FINISHED, QUERY_ROWS};
         use std::rc::Rc;
 
-        let run = |sql: &str| {
+        let run_with = |sql: &str, max_rows: Option<u32>| {
             let events = Rc::new(RefCell::new(Vec::new()));
             let sink = Rc::clone(&events);
             let message = ExecuteQuery {
                 connection: "pg-shop-local".to_owned(),
                 database: Some("shop".to_owned()),
                 sql: sql.to_owned(),
-                max_rows: None,
+                max_rows,
                 statement_timeout_ms: None,
                 continue_on_error: false,
                 confirmation: None,
@@ -736,6 +736,15 @@ mod tests {
             futures_lite_block_on(future).expect("stream");
             Rc::try_unwrap(events).unwrap().into_inner()
         };
+
+        let run = |sql: &str| run_with(sql, None);
+
+        // F-07.1: el límite de filas corta y se avisa.
+        let events = run_with("SELECT * FROM orders", Some(30));
+        let summary: QuerySummaryDto =
+            serde_json::from_value(events.last().expect("fin").payload.clone()).unwrap();
+        assert_eq!((summary.rows, summary.truncated), (30, true));
+        assert!(summary.statements[0].truncated);
 
         let events = run("SELECT * FROM orders ORDER BY placed_at DESC");
         assert!(events.iter().filter(|e| e.kind == QUERY_ROWS).count() >= 4);
@@ -752,7 +761,10 @@ mod tests {
             .find(|e| e.kind == QUERY_FINISHED)
             .expect("fin");
         let summary: QuerySummaryDto = serde_json::from_value(finished.payload.clone()).unwrap();
-        assert!(summary.statements[0].error.is_some());
+        // La demo falla como el motor: mensaje genérico y el motivo en `details.cause`.
+        let error = summary.statements[0].error.as_ref().expect("error");
+        assert!(!error.message.contains("order_lines"));
+        assert!(crate::ipc::error_text(error).contains("order_lines"));
     }
 
     /// Ejecutor mínimo: en host `sleep` no espera, así que el futuro termina en un `poll`.

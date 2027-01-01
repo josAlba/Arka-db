@@ -25,7 +25,8 @@ Una app de escritorio local, escrita en Rust.
 </div>
 
 > [!NOTE]
-> Arka DB está **en desarrollo**. La versión 0.7.0 estrena el rediseño **«Atlas estelar»**: inicio como carta
+> Arka DB está **en desarrollo**. La versión 0.8.0 corrige transacciones, sesiones, datos y copias en todos los motores,
+> y acelera las consultas cortas. La 0.7.0 estrenó el rediseño **«Atlas estelar»**: inicio como carta
 > celeste, ERD en canvas, panel SQL acoplable al lado, maximizado al centro o en ventana, tema oscuro «carta nocturna»
 > y claro «carta diurna». Incluye además editor SQL con streaming, edición de datos, DDL/diff/migraciones,
 > salud/optimizador, dumps, Redis, historial, IA inline, paleta de comandos, onboarding de primera ejecución e i18n

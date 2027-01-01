@@ -12,4 +12,4 @@ mod state;
 
 pub use map_screen::MapScreen;
 pub use server_status::ServerStatus;
-pub use state::{sidebar_label_key, Dialog, QueryPlacement, Workspace};
+pub use state::{sidebar_label_key, Dialog, PendingSql, QueryPlacement, Workspace};
