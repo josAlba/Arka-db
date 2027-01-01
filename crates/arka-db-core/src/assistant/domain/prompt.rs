@@ -34,8 +34,12 @@ fn table_line(schema: &str, table: &Table) -> String {
         .collect();
     let mut line = format!("{schema}.{}({})", table.name(), columns.join(", "));
     for key in table.foreign_keys() {
+        let referenced_schema = key
+            .referenced_schema()
+            .map(|schema| format!("{schema}."))
+            .unwrap_or_default();
         line.push_str(&format!(
-            " FK {} -> {}({})",
+            " FK {} -> {referenced_schema}{}({})",
             key.columns().join(", "),
             key.referenced_table(),
             key.referenced_columns().join(", ")

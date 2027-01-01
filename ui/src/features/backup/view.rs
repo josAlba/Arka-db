@@ -5,6 +5,7 @@
 //! Solo pinta y pide por IPC: no ejecuta dumps ni restores en el cliente, no toca disco ni red.
 //! El progreso se sigue con `ReadBackupJob` cada ~700 ms hasta un estado terminal.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::features::map::glyphs;
@@ -60,7 +61,7 @@ impl BackupTab {
 
 /// Señales del trabajo en curso y del historial. Es `Copy`, así que puede viajar por closures.
 #[derive(Clone, Copy)]
-struct BackupRuntime {
+pub struct BackupRuntime {
     engine: EngineKindDto,
     seq: RwSignal<u64>,
     job: RwSignal<Option<BackupJobDto>>,
@@ -149,12 +150,12 @@ impl BackupRuntime {
 
     fn tick(self, id: String, connection: String, sequence: u64) {
         spawn_local(async move {
-            if self.seq.get_untracked() != sequence {
+            if self.seq.try_get_untracked() != Some(sequence) {
                 return;
             }
             match ipc::read_backup_job(id).await {
                 Ok(next) => {
-                    if self.seq.get_untracked() != sequence {
+                    if self.seq.try_get_untracked() != Some(sequence) {
                         return;
                     }
                     if next.state == JobStateDto::Failed
@@ -162,6 +163,14 @@ impl BackupRuntime {
                     {
                         self.job_help
                             .set(Some(tool_missing_help(self.engine).to_owned()));
+                    }
+                    if next
+                        .error
+                        .as_deref()
+                        .is_some_and(|error| error.contains("destination-exists"))
+                    {
+                        self.job_help
+                            .set(Some(t("backup.destination_exists_hint").to_owned()));
                     }
                     let terminal = job_is_terminal(next.state);
                     self.job.set(Some(next));
@@ -173,7 +182,7 @@ impl BackupRuntime {
                     }
                 }
                 Err(error) => {
-                    if self.seq.get_untracked() != sequence {
+                    if self.seq.try_get_untracked() != Some(sequence) {
                         return;
                     }
                     self.job_busy.set(false);
@@ -273,6 +282,43 @@ impl BackupRuntime {
     }
 }
 
+/// Trabajos de copia de la sesión, uno por conexión. Vive con la pantalla, no con el diálogo:
+/// cerrarlo no pierde el trabajo en curso y al reabrirlo se ve por dónde va.
+#[derive(Clone)]
+pub struct BackupJobs {
+    owner: Owner,
+    runtimes: StoredValue<HashMap<String, BackupRuntime>>,
+}
+
+impl BackupJobs {
+    /// Se crea en el dueño que debe conservar los trabajos.
+    pub fn new() -> Self {
+        Self {
+            owner: Owner::current().unwrap_or_default(),
+            runtimes: StoredValue::new(HashMap::new()),
+        }
+    }
+
+    fn runtime(&self, connection: &str, engine: EngineKindDto) -> BackupRuntime {
+        let known = self
+            .runtimes
+            .with_value(|runtimes| runtimes.get(connection).copied());
+        known.unwrap_or_else(|| {
+            let runtime = self.owner.with(|| BackupRuntime::new(engine));
+            self.runtimes.update_value(|runtimes| {
+                runtimes.insert(connection.to_owned(), runtime);
+            });
+            runtime
+        })
+    }
+}
+
+impl Default for BackupJobs {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 fn copy(text: &str) {
     if let Some(window) = web_sys::window() {
         let _ = window.navigator().clipboard().write_text(text);
@@ -292,13 +338,13 @@ fn submit_dump(runtime: BackupRuntime, request: DumpRequestDto) {
     spawn_local(async move {
         match ipc::start_dump(request).await {
             Ok(id) => {
-                if runtime.seq.get_untracked() != sequence {
+                if runtime.seq.try_get_untracked() != Some(sequence) {
                     return;
                 }
                 runtime.poll(id.as_str().to_owned(), connection);
             }
             Err(error) => {
-                if runtime.seq.get_untracked() != sequence {
+                if runtime.seq.try_get_untracked() != Some(sequence) {
                     return;
                 }
                 runtime.job_busy.set(false);
@@ -307,7 +353,12 @@ fn submit_dump(runtime: BackupRuntime, request: DumpRequestDto) {
                         .job_help
                         .set(Some(tool_missing_help(runtime.engine).to_owned()));
                 }
-                runtime.job_error.set(Some(error.message().to_owned()));
+                let mut message = error.message().to_owned();
+                if error.code() == "backup.destination-exists" {
+                    message.push('\n');
+                    message.push_str(t("backup.destination_exists_hint"));
+                }
+                runtime.job_error.set(Some(message));
             }
         }
     });
@@ -326,13 +377,13 @@ fn submit_restore(runtime: BackupRuntime, request: RestoreRequestDto) {
     spawn_local(async move {
         match ipc::start_restore(request).await {
             Ok(id) => {
-                if runtime.seq.get_untracked() != sequence {
+                if runtime.seq.try_get_untracked() != Some(sequence) {
                     return;
                 }
                 runtime.poll(id.as_str().to_owned(), connection);
             }
             Err(error) => {
-                if runtime.seq.get_untracked() != sequence {
+                if runtime.seq.try_get_untracked() != Some(sequence) {
                     return;
                 }
                 runtime.job_busy.set(false);
@@ -341,7 +392,12 @@ fn submit_restore(runtime: BackupRuntime, request: RestoreRequestDto) {
                         .job_help
                         .set(Some(tool_missing_help(runtime.engine).to_owned()));
                 }
-                runtime.job_error.set(Some(error.message().to_owned()));
+                let mut message = error.message().to_owned();
+                if error.code() == "backup.destination-exists" {
+                    message.push('\n');
+                    message.push_str(t("backup.destination_exists_hint"));
+                }
+                runtime.job_error.set(Some(message));
             }
         }
     });
@@ -390,8 +446,17 @@ pub fn BackupDialog(
     let now = js_sys::Date::now() as i64;
     let engine_label = crate::features::icons::engine(engine).1;
 
-    let runtime = BackupRuntime::new(engine);
-    let tab = RwSignal::new(BackupTab::Create);
+    let runtime = expect_context::<BackupJobs>().runtime(&connection, engine);
+    // Al reabrir con una restauración en marcha se vuelve a su pestaña.
+    let restoring = runtime.job.with_untracked(|job| {
+        job.as_ref()
+            .is_some_and(|job| job.kind == BackupJobKindDto::Restore)
+    });
+    let tab = RwSignal::new(if restoring {
+        BackupTab::Restore
+    } else {
+        BackupTab::Create
+    });
     let dialog_ref = NodeRef::<Div>::new();
 
     // Formulario de creación.
@@ -445,14 +510,11 @@ pub fn BackupDialog(
     // El historial se pide al abrir el diálogo.
     Effect::new(move |_| runtime.load_history(initial_connection.clone()));
 
-    let close = move || {
-        runtime.stop();
-        workspace.dialog.set(None);
-    };
+    let close = move || workspace.dialog.set(None);
 
     Effect::new(move |_| {
         request_animation_frame(move || {
-            if let Some(dialog) = dialog_ref.get_untracked() {
+            if let Some(dialog) = dialog_ref.try_get_untracked().flatten() {
                 let _ = dialog.focus();
             }
         });
@@ -465,10 +527,7 @@ pub fn BackupDialog(
             close();
         }
     });
-    on_cleanup(move || {
-        escape.remove();
-        runtime.stop();
-    });
+    on_cleanup(move || escape.remove());
 
     let target_tab = move |key: &str| -> Option<BackupTab> {
         let current = tab.get_untracked();
@@ -975,6 +1034,8 @@ pub fn BackupDialog(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     /// F-18: el título del diálogo se traduce; antes salía el literal `t("backup.title_prefix")`.
     #[test]
     fn f_18_backup_title_is_translated_not_literal() {
@@ -984,5 +1045,30 @@ mod tests {
             !production.contains("\n                            t(\"backup.title_prefix\") <span")
         );
         assert!(production.contains("{move || t(\"backup.title_prefix\")}"));
+    }
+
+    /// F-18: cerrar el diálogo desmonta su dueño; el trabajo sigue ahí al reabrirlo.
+    #[test]
+    fn f_18_a_job_survives_the_dialog_that_started_it() {
+        let screen = Owner::new();
+        let jobs = screen.with(BackupJobs::new);
+        let dialog = screen.child();
+        dialog.with(|| {
+            jobs.runtime("c1", EngineKindDto::Postgres)
+                .job_busy
+                .set(true)
+        });
+        dialog.cleanup();
+        drop(dialog);
+        screen.with(|| {
+            assert!(jobs
+                .runtime("c1", EngineKindDto::Postgres)
+                .job_busy
+                .get_untracked());
+            assert!(!jobs
+                .runtime("c2", EngineKindDto::Postgres)
+                .job_busy
+                .get_untracked());
+        });
     }
 }

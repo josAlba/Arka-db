@@ -92,7 +92,8 @@ impl KeyValueReader for RedisKeyValueReader {
         command.arg("COUNT").arg(scan.count());
 
         let reply: Value = timeout(command.query_async(&mut connection)).await?;
-        let (cursor, scanned, mut names) = parse_scan_reply(&reply)?;
+        let (cursor, scanned, _) = parse_scan_reply(&reply)?;
+        let mut names = raw_key_names(&reply);
         // `SCAN` puede repetir una clave entre páginas (y dentro de una); no se duplica la fila.
         let mut seen = HashSet::new();
         names.retain(|name| seen.insert(name.clone()));
@@ -103,7 +104,7 @@ impl KeyValueReader for RedisKeyValueReader {
             let mut pipeline = redis::pipe();
             for name in &names {
                 pipeline.cmd("TYPE").arg(name);
-                pipeline.cmd("TTL").arg(name);
+                pipeline.cmd("PTTL").arg(name);
                 pipeline.cmd("MEMORY").arg("USAGE").arg(name);
                 pipeline.cmd("OBJECT").arg("ENCODING").arg(name);
             }
@@ -123,7 +124,7 @@ impl KeyValueReader for RedisKeyValueReader {
                     // La clave desapareció entre SCAN y TYPE: no se inventa una fila.
                     continue;
                 }
-                let key = RedisKey::new(name.clone(), kind)
+                let key = RedisKey::new(displayed_key(name), kind)
                     .with_ttl_ms(chunk.get(1).and_then(value_to_i64))
                     .with_size_bytes(
                         chunk
@@ -150,31 +151,35 @@ impl KeyValueReader for RedisKeyValueReader {
         let (mut connection, _) = connect_with_timeout(profile, secrets).await?;
         Self::ensure_active(ctx)?;
 
-        let kind_label: Value =
-            timeout(redis::cmd("TYPE").arg(key).query_async(&mut connection)).await?;
-        let kind = value_to_string(&kind_label)
-            .map(|label| KeyKind::from_type_label(&label))
-            .unwrap_or(KeyKind::None);
+        let name = key;
+        let mut key = name.as_bytes().to_vec();
+        let mut kind = read_kind(&mut connection, &key).await?;
+        // El nombre literal manda; si no existe, puede ser una clave binaria mostrada escapada.
+        if let (KeyKind::None, Some(binary)) = (kind, binary_key(name)) {
+            kind = read_kind(&mut connection, &binary).await?;
+            key = binary;
+        }
+        let key = key.as_slice();
         if kind == KeyKind::None {
-            return Err(key_not_found(key));
+            return Err(key_not_found(name));
         }
 
-        let ttl: Value = timeout(redis::cmd("TTL").arg(key).query_async(&mut connection)).await?;
+        let ttl: Value = timeout(redis::cmd("PTTL").arg(key).query_async(&mut connection)).await?;
         Self::ensure_active(ctx)?;
 
         // Memoria y encoding son metadatos opcionales: si el servidor no los da, se omiten.
-        let size = optional_metadata(&mut connection, &["MEMORY", "USAGE", key])
+        let size = optional_metadata(&mut connection, &[b"MEMORY", b"USAGE", key])
             .await
             .and_then(|value| value_to_i64(&value))
             .and_then(|bytes| u64::try_from(bytes).ok());
-        let encoding = optional_metadata(&mut connection, &["OBJECT", "ENCODING", key])
+        let encoding = optional_metadata(&mut connection, &[b"OBJECT", b"ENCODING", key])
             .await
             .and_then(|value| value_to_string(&value));
 
         let value = read_value(&mut connection, key, kind, ctx).await?;
         Self::ensure_active(ctx)?;
 
-        let summary = RedisKey::new(key, kind)
+        let summary = RedisKey::new(name, kind)
             .with_ttl_ms(value_to_i64(&ttl))
             .with_size_bytes(size)
             .with_encoding(encoding);
@@ -265,18 +270,88 @@ async fn timeout_command<T>(
 
 async fn optional_metadata(
     connection: &mut redis::aio::MultiplexedConnection,
-    parts: &[&str],
+    parts: &[&[u8]],
 ) -> Option<Value> {
-    let mut command = redis::cmd(parts.first()?);
-    for part in &parts[1..] {
-        command.arg(part);
+    let mut command = redis::Cmd::new();
+    for part in parts {
+        command.arg(*part);
     }
     command.query_async(connection).await.ok()
 }
 
+async fn read_kind(
+    connection: &mut redis::aio::MultiplexedConnection,
+    key: &[u8],
+) -> AppResult<KeyKind> {
+    let label: Value = timeout(redis::cmd("TYPE").arg(key).query_async(connection)).await?;
+    Ok(value_to_string(&label)
+        .map(|label| KeyKind::from_type_label(&label))
+        .unwrap_or(KeyKind::None))
+}
+
+/// Nombre visible de una clave. Los nombres son binarios: si no es texto se muestra como
+/// `redis-cli`, con `\\xNN` y las barras duplicadas, y [`binary_key`] lo deshace.
+fn displayed_key(name: &[u8]) -> String {
+    match std::str::from_utf8(name) {
+        Ok(text) if !text.contains('\0') => text.to_owned(),
+        _ => name
+            .iter()
+            .map(|byte| match byte {
+                b'\\' => "\\\\".to_owned(),
+                0x20..=0x7e => char::from(*byte).to_string(),
+                _ => format!("\\x{byte:02x}"),
+            })
+            .collect(),
+    }
+}
+
+/// Bytes de un nombre escapado por [`displayed_key`]; `None` si no es uno.
+fn binary_key(name: &str) -> Option<Vec<u8>> {
+    if !name.contains("\\x") || !name.is_ascii() {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(name.len());
+    let mut rest = name.as_bytes();
+    while let Some((first, tail)) = rest.split_first() {
+        rest = match (first, tail) {
+            (b'\\', [b'\\', tail @ ..]) => {
+                bytes.push(b'\\');
+                tail
+            }
+            (b'\\', [b'x', high, low, tail @ ..]) => {
+                let hex = [*high, *low];
+                bytes.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
+                tail
+            }
+            (b'\\', _) => return None,
+            (byte, tail) => {
+                bytes.push(*byte);
+                tail
+            }
+        };
+    }
+    Some(bytes)
+}
+
+fn raw_key_names(reply: &Value) -> Vec<Vec<u8>> {
+    let Value::Array(parts) = reply else {
+        return Vec::new();
+    };
+    match parts.get(1) {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| match item {
+                Value::BulkString(bytes) => Some(bytes.clone()),
+                other => value_to_string(other).map(String::into_bytes),
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 async fn read_value(
     connection: &mut redis::aio::MultiplexedConnection,
-    key: &str,
+    key: &[u8],
     kind: KeyKind,
     ctx: &Ctx,
 ) -> AppResult<KeyValue> {
@@ -284,7 +359,7 @@ async fn read_value(
         KeyKind::String => {
             let reply: Value = timeout(redis::cmd("GET").arg(key).query_async(connection)).await?;
             match &reply {
-                Value::Nil => return Err(key_not_found(key)),
+                Value::Nil => return Err(key_not_found(&displayed_key(key))),
                 other => KeyValue::String(value_to_string(other).unwrap_or_default()),
             }
         }
@@ -326,13 +401,13 @@ async fn read_value(
             .await?;
             KeyValue::Stream(stream_entries(&reply))
         }
-        KeyKind::None => return Err(key_not_found(key)),
+        KeyKind::None => return Err(key_not_found(&displayed_key(key))),
     };
     Ok(value)
 }
 
 /// Rango de lista o zset ya limitado en el servidor (#62): nunca `0 -1`.
-fn collection_range_command(kind: KeyKind, key: &str, limit: usize) -> redis::Cmd {
+fn collection_range_command(kind: KeyKind, key: &[u8], limit: usize) -> redis::Cmd {
     let last = i64::try_from(limit.saturating_sub(1)).unwrap_or(i64::MAX);
     let mut command = match kind {
         KeyKind::ZSet => redis::cmd("ZRANGE"),
@@ -346,7 +421,7 @@ fn collection_range_command(kind: KeyKind, key: &str, limit: usize) -> redis::Cm
 }
 
 /// Página `HSCAN`/`SSCAN` de una colección sin orden (#62).
-fn collection_scan_command(kind: KeyKind, key: &str, cursor: u64, count: usize) -> redis::Cmd {
+fn collection_scan_command(kind: KeyKind, key: &[u8], cursor: u64, count: usize) -> redis::Cmd {
     let mut command = match kind {
         KeyKind::Hash => redis::cmd("HSCAN"),
         _ => redis::cmd("SSCAN"),
@@ -359,7 +434,7 @@ fn collection_scan_command(kind: KeyKind, key: &str, cursor: u64, count: usize) 
 /// proceso nunca materializa la colección entera.
 async fn scan_collection(
     connection: &mut redis::aio::MultiplexedConnection,
-    key: &str,
+    key: &[u8],
     kind: KeyKind,
     ctx: &Ctx,
 ) -> AppResult<Vec<String>> {
@@ -664,7 +739,7 @@ mod tests {
 
     #[test]
     fn f_10_2_issue_62_zset_and_list_are_limited_on_the_server() {
-        let zset = packed(&collection_range_command(KeyKind::ZSet, "z", 3));
+        let zset = packed(&collection_range_command(KeyKind::ZSet, b"z", 3));
         assert!(zset.contains("ZRANGE"), "{zset}");
         assert!(
             zset.contains("\r\n0\r\n") && zset.contains("\r\n2\r\n"),
@@ -675,7 +750,7 @@ mod tests {
             "nunca pide la colección entera: {zset}"
         );
 
-        let list = packed(&collection_range_command(KeyKind::List, "l", 3));
+        let list = packed(&collection_range_command(KeyKind::List, b"l", 3));
         assert!(
             list.contains("LRANGE") && list.contains("\r\n2\r\n"),
             "{list}"
@@ -684,9 +759,9 @@ mod tests {
 
     #[test]
     fn f_10_2_issue_62_hash_and_set_are_paged_with_a_cursor() {
-        let hash = packed(&collection_scan_command(KeyKind::Hash, "h", 0, 10));
+        let hash = packed(&collection_scan_command(KeyKind::Hash, b"h", 0, 10));
         assert!(hash.contains("HSCAN") && hash.contains("COUNT"), "{hash}");
-        let set = packed(&collection_scan_command(KeyKind::Set, "s", 7, 10));
+        let set = packed(&collection_scan_command(KeyKind::Set, b"s", 7, 10));
         assert!(set.contains("SSCAN") && set.contains("\r\n7\r\n"), "{set}");
     }
 
@@ -732,6 +807,18 @@ mod tests {
         assert_eq!(cursor, 42);
         assert_eq!(scanned, 2);
         assert_eq!(names, vec!["user:1".to_owned(), "user:2".to_owned()]);
+    }
+
+    #[test]
+    fn f_10_1_binary_key_names_are_shown_escaped_and_can_be_opened() {
+        for name in [&b"rt:\xff\\x\n"[..], b"a\0b", b"\xc3"] {
+            let shown = displayed_key(name);
+            assert!(shown.is_ascii() && !shown.contains('\0'), "{shown}");
+            assert_eq!(binary_key(&shown).as_deref(), Some(name), "{shown}");
+        }
+        assert_eq!(displayed_key("niño:\\x".as_bytes()), "niño:\\x");
+        assert_eq!(binary_key("user:1"), None);
+        assert_eq!(binary_key("mal\\xZZ"), None);
     }
 
     #[test]

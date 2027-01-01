@@ -6,11 +6,15 @@
 //! como una permutación de índices para que el grid virtualizado siga montando solo el
 //! viewport y la exportación conserve el orden del motor.
 
+use crate::features::data_type::{base_type, is_array};
 use std::cmp::Ordering;
 
-use arka_db_contract::query::{CellValueDto, QueryStatementDto, QueryStatementStateDto};
+use arka_db_contract::query::{
+    CellValueDto, QueryStatementDto, QueryStatementStateDto, QuerySummaryDto,
+};
 
 use crate::i18n::{t, tf};
+use crate::ipc::error_text;
 
 /// Sentido del orden de una columna.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,7 +146,10 @@ pub fn move_cell(
 
 /// ¿El tipo de columna es numérico? Alinea la cabecera a la derecha, como sus cifras.
 pub fn is_numeric_type(data_type: &str) -> bool {
-    let data_type = data_type.to_ascii_lowercase();
+    if is_array(data_type) {
+        return false;
+    }
+    let data_type = base_type(data_type);
     [
         "int", "serial", "numeric", "decimal", "float", "double", "real", "money", "number",
     ]
@@ -280,6 +287,7 @@ pub struct ResultTab {
     pub rows: Option<u64>,
     pub affected: Option<u64>,
     pub duration_ms: Option<u64>,
+    pub truncated: bool,
 }
 
 impl ResultTab {
@@ -302,6 +310,7 @@ pub fn result_tabs(statements: &[QueryStatementDto]) -> Vec<ResultTab> {
             rows: statement.rows,
             affected: statement.affected_rows,
             duration_ms: statement.duration_ms,
+            truncated: statement.truncated,
         })
         .collect();
     tabs.sort_by_key(|tab| tab.index);
@@ -318,6 +327,39 @@ pub fn grid_statement(tabs: &[ResultTab]) -> Option<u32> {
         .map(|tab| tab.index)
 }
 
+/// Filas del conjunto que muestra el grid si se cortó en el límite (F-07.1); `None` si está completo.
+pub fn truncated_rows(
+    summary: Option<&QuerySummaryDto>,
+    statements: &[QueryStatementDto],
+) -> Option<u64> {
+    let shown = statements
+        .iter()
+        .filter(|statement| statement.rows.is_some())
+        .max_by_key(|statement| statement.index);
+    match shown {
+        Some(statement) => statement.truncated.then_some(statement.rows).flatten(),
+        None => summary
+            .filter(|summary| summary.truncated)
+            .map(|summary| summary.rows),
+    }
+}
+
+/// Fila en TSV para el portapapeles: `NULL` va vacío y los saltos internos no rompen la fila.
+pub fn row_tsv(row: &[CellValueDto]) -> String {
+    row.iter()
+        .map(|cell| copy_text(cell).replace(['\t', '\n', '\r'], " "))
+        .collect::<Vec<_>>()
+        .join("\t")
+}
+
+/// Celda para el portapapeles, tal cual.
+pub fn copy_text(cell: &CellValueDto) -> String {
+    match cell {
+        CellValueDto::Null => String::new(),
+        cell => super::model::cell_text(cell),
+    }
+}
+
 /// Primera sentencia fallida del script, con su número humano y el mensaje del motor.
 ///
 /// Con «continuar en error» el motor cierra la consulta con un resumen aunque una sentencia
@@ -329,7 +371,7 @@ pub fn statement_failure(statements: &[QueryStatementDto]) -> Option<String> {
     let message = failed
         .error
         .as_ref()
-        .map(|error| error.message.clone())
+        .map(error_text)
         .unwrap_or_else(|| t("grid.no_detail").to_owned());
     Some(tf(
         "grid.statement_error",
@@ -351,6 +393,7 @@ mod tests {
         error: Option<&str>,
     ) -> QueryStatementDto {
         QueryStatementDto {
+            truncated: false,
             index,
             start: 0,
             end: 1,
@@ -497,6 +540,51 @@ mod tests {
             statement(1, QueryStatementStateDto::Ok, None),
         ]);
         assert_eq!(grid_statement(&tabs), Some(1));
+    }
+
+    #[test]
+    fn f_07_4_rows_are_copied_as_tsv() {
+        assert_eq!(
+            row_tsv(&[
+                CellValueDto::Int(1),
+                CellValueDto::Null,
+                CellValueDto::Text("a\tb\nc".to_owned()),
+            ]),
+            "1\t\ta b c"
+        );
+        assert_eq!(copy_text(&CellValueDto::Text("a\tb".to_owned())), "a\tb");
+    }
+
+    #[test]
+    fn f_07_1_truncation_is_reported_for_the_statement_in_the_grid() {
+        let mut first = statement(0, QueryStatementStateDto::Ok, None);
+        first.rows = Some(500);
+        first.truncated = true;
+        assert_eq!(
+            truncated_rows(None, std::slice::from_ref(&first)),
+            Some(500)
+        );
+
+        // El grid enseña la segunda, que está completa: el aviso no le corresponde.
+        let mut second = statement(1, QueryStatementStateDto::Ok, None);
+        second.rows = Some(3);
+        assert_eq!(truncated_rows(None, &[first.clone(), second]), None);
+        assert!(result_tabs(&[first.clone(), first])[0].truncated);
+        assert_eq!(truncated_rows(None, &[]), None);
+    }
+
+    #[test]
+    fn f_07_3_statement_failure_includes_the_engine_cause() {
+        let mut failed = statement(0, QueryStatementStateDto::Error, Some("Falló"));
+        if let Some(error) = failed.error.as_mut() {
+            error
+                .details
+                .insert("cause".to_owned(), "no such column: b".to_owned());
+        }
+        assert_eq!(
+            statement_failure(&[failed]).as_deref(),
+            Some("Sentencia 1: Falló: no such column: b")
+        );
     }
 
     #[test]

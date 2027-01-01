@@ -196,6 +196,7 @@ pub struct QueryOutcome {
     cancelled: bool,
     kind: StatementKind,
     phases: Vec<PhaseTiming>,
+    truncated: bool,
 }
 
 impl QueryOutcome {
@@ -215,6 +216,7 @@ impl QueryOutcome {
             cancelled,
             kind,
             phases: Vec::new(),
+            truncated: false,
         }
     }
 
@@ -228,6 +230,16 @@ impl QueryOutcome {
     pub fn with_phases(mut self, phases: Vec<PhaseTiming>) -> Self {
         self.phases = phases;
         self
+    }
+
+    /// Marca que había más filas y se cortó en el límite (F-07.1).
+    pub fn with_truncated(mut self, truncated: bool) -> Self {
+        self.truncated = truncated;
+        self
+    }
+
+    pub fn truncated(&self) -> bool {
+        self.truncated
     }
 
     pub fn columns(&self) -> &[ColumnMeta] {
@@ -259,6 +271,19 @@ impl QueryOutcome {
     }
 }
 
+/// Sesión del motor en la que corre una sentencia (ADR-0019).
+///
+/// Todas las sentencias con el mismo ámbito, conexión y base comparten **una** conexión del
+/// motor: así `BEGIN`, `USE`, las variables y las tablas temporales significan lo que dicen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SessionScope {
+    /// Sesión del editor SQL de una base abierta.
+    #[default]
+    Editor,
+    /// Sesión aparte para migraciones: el editor no puede intercalar sentencias.
+    Migration,
+}
+
 /// Opciones de ejecución por sentencia (F-07.2, #46).
 ///
 /// Las dos se acotan aquí y no en la UI: un cliente IPC no puede pedir más de
@@ -268,6 +293,8 @@ pub struct QueryOptions {
     pub max_rows: u32,
     /// Tiempo máximo de una sentencia en milisegundos; `0` = sin límite.
     statement_timeout_ms: u32,
+    session: SessionScope,
+    starts_script: bool,
 }
 
 impl QueryOptions {
@@ -301,6 +328,27 @@ impl QueryOptions {
         }
     }
 
+    pub fn with_session(self, session: SessionScope) -> Self {
+        Self { session, ..self }
+    }
+
+    pub fn session(&self) -> SessionScope {
+        self.session
+    }
+
+    /// Primera sentencia de un script: el adaptador vuelve a la base del espacio de trabajo si
+    /// una ejecución anterior la cambió con `USE`.
+    pub fn with_script_start(self, starts_script: bool) -> Self {
+        Self {
+            starts_script,
+            ..self
+        }
+    }
+
+    pub fn starts_script(&self) -> bool {
+        self.starts_script
+    }
+
     /// Tiempo máximo de la sentencia, si hay límite.
     pub fn statement_timeout(&self) -> Option<Duration> {
         (self.statement_timeout_ms > 0)
@@ -322,6 +370,8 @@ impl Default for QueryOptions {
         Self {
             max_rows: Self::DEFAULT_MAX_ROWS,
             statement_timeout_ms: 0,
+            session: SessionScope::Editor,
+            starts_script: false,
         }
     }
 }

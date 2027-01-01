@@ -18,13 +18,13 @@ use arka_db_contract::query::{
     ExecuteQuery, QueryStatementDto, QueryStatementStateDto, QUERY_FAILED, QUERY_FINISHED,
     QUERY_STATEMENT,
 };
-use arka_db_contract::{MutationId, StreamEvent};
+use arka_db_contract::{ErrorDto, MutationId, StreamEvent};
 
 use crate::connections::application::{ConnectionReader, SecretReader, SessionUnlocks};
 use crate::connections::domain::{ConnectionId, ConnectionProfile, EngineKind};
 use crate::query::application::{
-    error_dto, statement_to_dto, summary_to_dto, ConfirmationSigner, QueryExecutor, QueryRecord,
-    QueryRecordState, QueryRecorder, QueryRisk,
+    error_dto, statement_to_dto, summary_to_dto, syntax_for, ConfirmationSigner, QueryExecutor,
+    QueryRecord, QueryRecordState, QueryRecorder, QueryRisk,
 };
 use crate::query::domain::{ColumnMeta, QueryOptions, QueryOutcome, SqlScript, StatementKind};
 use crate::shared::{redact_secrets, AppResult, Clock, Ctx, DomainError, Handler, IdGenerator};
@@ -70,14 +70,17 @@ impl ExecuteQueryHandler {
             DomainError::new("connections.not-found", "La conexión no existe")
                 .with_detail("connection", connection.as_str())
         })?;
-        let script = SqlScript::parse(message.sql.clone())?;
+        let script = SqlScript::parse_with(message.sql.clone(), syntax_for(profile.engine()))?;
 
         // La comprobación semántica es un error temprano; el motor también abre en solo
         // lectura cuando la sesión está bloqueada (garantía de última línea).
-        if profile.read_only().is_locked() && script.is_write() {
+        //
+        // Una sesión desbloqueada lo está para todo el script, también para `BEGIN` o `SELECT`:
+        // si no, `BEGIN` y el `UPDATE` siguiente caerían en sesiones distintas (ADR-0019).
+        if profile.read_only().is_locked() {
             if self.session.is_unlocked(profile.id()) {
                 profile = profile.with_session_unlock();
-            } else {
+            } else if script.is_write() {
                 return Err(DomainError::new(
                     "query.read-only",
                     "La conexión está en solo lectura: desbloquea la sesión para ejecutar escrituras",
@@ -135,7 +138,13 @@ impl ExecuteQueryHandler {
             let statement_started = self.clock.now().as_unix_millis();
             let outcome = self
                 .executor
-                .execute(&profile, &secrets, statement, options, ctx)
+                .execute(
+                    &profile,
+                    &secrets,
+                    statement,
+                    options.with_script_start(index == 0),
+                    ctx,
+                )
                 .await;
             let elapsed = self
                 .clock
@@ -148,6 +157,7 @@ impl ExecuteQueryHandler {
                 Ok(outcome) => {
                     states[index].rows = Some(outcome.rows());
                     states[index].affected_rows = outcome.affected_rows();
+                    states[index].truncated = outcome.truncated();
                     if outcome.cancelled() || ctx.is_cancelled() {
                         states[index].state = QueryStatementStateDto::Cancelled;
                         aggregate.cancelled = true;
@@ -204,7 +214,7 @@ impl ExecuteQueryHandler {
                 statement
                     .error
                     .as_ref()
-                    .map(|error| redact_secrets(&error.message))
+                    .map(|error| redact_secrets(&error_text(error)))
             }),
             kind,
             risk: record_risk(&script),
@@ -280,6 +290,15 @@ impl Handler<ExecuteQuery> for ExecuteQueryHandler {
                 Err(error)
             }
         }
+    }
+}
+
+/// Mensaje de la aplicación más la causa que dio el motor: «columna desconocida» sirve, «no se
+/// pudo consultar» no (F-07.3).
+fn error_text(error: &ErrorDto) -> String {
+    match error.details.get("cause") {
+        Some(cause) => format!("{}: {cause}", error.message),
+        None => error.message.clone(),
     }
 }
 

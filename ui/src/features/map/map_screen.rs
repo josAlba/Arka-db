@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use arka_db_contract::connection::EngineKindDto;
 use leptos::prelude::*;
 
 use super::constellation::Constellation;
-use super::glyphs::{self, EXTERNAL, PLUS};
+use super::glyphs::{self, PLUS};
 use crate::brand;
 use crate::features::advisor::OptimizeDialog;
 use crate::features::assistant::AssistantPanel;
-use crate::features::backup::BackupDialog;
+use crate::features::backup::{BackupDialog, BackupJobs};
 use crate::features::health::HealthDialog;
 use crate::features::history::HistoryDialog;
 use crate::features::map::{Dialog, QueryPlacement, Workspace};
@@ -19,6 +18,7 @@ use crate::features::schema::SchemaView;
 use crate::features::settings::{SettingsDialog, Shell};
 use crate::features::topbar::{CommandPalette, TopBar};
 use crate::features::tree::{DeleteConnectionDialog, TreeView};
+use crate::features::wizard::dialog::ConfirmDialog;
 use crate::features::wizard::ConnectionDialog;
 use crate::i18n::t;
 
@@ -62,6 +62,7 @@ fn narrow_viewport() -> bool {
 pub fn MapScreen() -> impl IntoView {
     let workspace = Workspace::new();
     provide_context(workspace);
+    provide_context(BackupJobs::new());
     let shell = Shell::new();
     provide_context(shell);
     Effect::new(move |_| {
@@ -235,29 +236,22 @@ pub fn MapScreen() -> impl IntoView {
                     </div>
                 </Show>
                 {move || workspace.error.get().map(|message| view! {
-                    <p class="stage__error" role="alert">{message}</p>
+                    <div class="stage__error" role="alert">
+                        <p>{message}</p>
+                        <button type="button" class="button button--ghost" on:click=move |_| workspace.retry()>
+                            {move || t("common.retry")}
+                        </button>
+                        <button
+                            type="button"
+                            class="icon-button"
+                            aria-label=move || t("common.dismiss")
+                            title=move || t("common.dismiss")
+                            on:click=move |_| workspace.error.set(None)
+                        >
+                            {glyphs::stroke(glyphs::CLOSE, 14)}
+                        </button>
+                    </div>
                 })}
-                // El ERD lleva su propio «Mostrar consulta» en la cabecera; este, anclado abajo a
-                // la derecha del escenario, solo cubre las vistas sin esa cabecera (Redis).
-                <Show when=move || {
-                    is_open.get()
-                        && !workspace.query_visible.get()
-                        && workspace.queries_supported()
-                        && workspace
-                            .open
-                            .get()
-                            .and_then(|db| workspace.engine_of(&db.connection))
-                            == Some(EngineKindDto::Redis)
-                }>
-                    <button
-                        type="button"
-                        class="query-reopen"
-                        on:click=move |_| workspace.query_visible.set(true)
-                    >
-                        {glyphs::stroke(EXTERNAL, 14)}
-                        {move || t("query.show")}
-                    </button>
-                </Show>
             </main>
             <Show when=move || query_open.get()>
                 <QueryPanel />
@@ -291,6 +285,17 @@ pub fn MapScreen() -> impl IntoView {
                 <OptimizeDialog />
             </Show>
             <CommandPalette />
+            // Ediciones de datos sin aplicar: la navegación espera a esta respuesta (F-08).
+            <Show when=move || workspace.leaving.with(Option::is_some)>
+                <ConfirmDialog
+                    title="data.leave.title"
+                    body="data.leave.body"
+                    confirm="data.leave.discard"
+                    keep="data.leave.keep"
+                    on_confirm=Callback::new(move |_| workspace.discard_and_leave())
+                    on_keep=Callback::new(move |_| workspace.keep_editing())
+                />
+            </Show>
             {move || workspace.dialog.get().map(|dialog| match dialog {
                 Dialog::Backup(connection) => {
                     let summary = workspace

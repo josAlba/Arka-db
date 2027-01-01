@@ -6,6 +6,8 @@ use std::ops::Range;
 
 use crate::shared::{AppResult, DomainError};
 
+use super::syntax::{is_word_start, word_end, SqlSyntax};
+
 /// Clase de una sentencia SQL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StatementKind {
@@ -38,6 +40,13 @@ impl StatementKind {
     }
 }
 
+/// Efecto de una sentencia sobre la transacción de la sesión (ADR-0019).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TransactionControl {
+    Opens,
+    Closes,
+}
+
 /// Sentencia SQL ya validada y clasificada.
 ///
 /// `range` son offsets de **bytes UTF-8** sobre el texto original del script. La UI debe usar el
@@ -46,7 +55,10 @@ impl StatementKind {
 pub struct SqlStatement {
     text: String,
     kind: StatementKind,
+    write: bool,
     destructive: bool,
+    transaction: Option<TransactionControl>,
+    switches_database: bool,
     range: Range<usize>,
 }
 
@@ -57,11 +69,15 @@ impl SqlStatement {
         let trimmed = raw.trim();
         let start = raw.len() - raw.trim_start().len();
         let range = start..start + trimmed.len();
-        Self::with_range(trimmed.to_owned(), range)
+        Self::with_range(trimmed.to_owned(), range, SqlSyntax::Generic)
     }
 
     /// Construye una sentencia que ya vive dentro de un script, conservando su rango original.
-    pub(crate) fn with_range(text: String, range: Range<usize>) -> AppResult<Self> {
+    pub(crate) fn with_range(
+        text: String,
+        range: Range<usize>,
+        syntax: SqlSyntax,
+    ) -> AppResult<Self> {
         if text.trim().is_empty() {
             return Err(DomainError::new(
                 "query.empty",
@@ -69,18 +85,24 @@ impl SqlStatement {
             ));
         }
 
-        let tokens = tokenize(&text);
+        let tokens = tokenize(&text, syntax);
         let keyword = tokens
             .first()
             .map(|token| token.word.clone())
             .unwrap_or_default();
         let kind = classify(&keyword);
+        let write = kind.is_write() || has_write_keyword(&tokens);
         let destructive = is_destructive(&tokens);
+        let transaction = transaction_control(&tokens);
+        let switches_database = keyword == "USE";
 
         Ok(Self {
             text,
             kind,
+            write,
             destructive,
+            transaction,
+            switches_database,
             range,
         })
     }
@@ -105,9 +127,17 @@ impl SqlStatement {
     /// `SELECT … INTO`, `REPLACE`, `LOAD DATA` y `EXECUTE`. `EXPLAIN ANALYZE SELECT` es lectura:
     /// dentro de un `EXPLAIN`, `ANALYZE` es una opción del plan y no la sentencia `ANALYZE`.
     pub fn is_write(&self) -> bool {
-        let tokens = tokenize(&self.text);
-        let explain = tokens.first().is_some_and(|token| token.word == "EXPLAIN");
-        self.kind.is_write() || has_write_keyword(&tokens, !explain)
+        self.write
+    }
+
+    /// `BEGIN`/`START TRANSACTION` abren; `COMMIT`/`ROLLBACK`/`END`/`ABORT` cierran.
+    pub fn transaction_control(&self) -> Option<TransactionControl> {
+        self.transaction
+    }
+
+    /// `USE otra_base` (MySQL/MariaDB).
+    pub fn switches_database(&self) -> bool {
+        self.switches_database
     }
 
     /// Detección conservadora: ante duda, se pide confirmación.
@@ -120,11 +150,15 @@ impl SqlStatement {
 struct Token {
     word: String,
     depth: u32,
+    /// Primera palabra de una sentencia (también tras un `;` interno).
+    leading: bool,
+    /// Va detrás de un punto: `t.update` nombra una columna, no una sentencia.
+    qualified: bool,
 }
 
 /// `true` si el texto contiene al menos una palabra SQL (ignora comentarios y literales).
-pub(crate) fn has_sql_tokens(sql: &str) -> bool {
-    !tokenize(sql).is_empty()
+pub(crate) fn has_sql_tokens(sql: &str, syntax: SqlSyntax) -> bool {
+    !tokenize(sql, syntax).is_empty()
 }
 
 fn classify(keyword: &str) -> StatementKind {
@@ -138,18 +172,14 @@ fn classify(keyword: &str) -> StatementKind {
     }
 }
 
-/// Keywords que mutan datos, esquema, configuración o el servidor.
-///
-/// `ANALYZE` se puede excluir para no confundir `EXPLAIN ANALYZE SELECT` con una escritura.
-const WRITE_KEYWORDS: &[&str] = &[
-    "INSERT",
-    "UPDATE",
-    "DELETE",
-    "MERGE",
-    "CREATE",
-    "ALTER",
-    "DROP",
-    "TRUNCATE",
+/// Keywords que mutan datos o esquema aparezcan donde aparezcan (CTE, `EXPLAIN ANALYZE`…).
+const WRITE_ANYWHERE: &[&str] = &[
+    "INSERT", "UPDATE", "DELETE", "MERGE", "CREATE", "ALTER", "DROP", "TRUNCATE",
+];
+
+/// Sentencias que mutan datos, configuración o el servidor. Solo cuentan al principio: `copy`,
+/// `do` o `config` son nombres de columna habituales en una lectura.
+const WRITE_LEADING: &[&str] = &[
     "GRANT",
     "REVOKE",
     "CALL",
@@ -162,161 +192,173 @@ const WRITE_KEYWORDS: &[&str] = &[
     "FLUSHALL",
     "FLUSHDB",
     "CONFIG",
+    "REPLACE",
+    "LOAD",
+    "EXECUTE",
+    "EXEC",
+    "REFRESH",
+    "COMMENT",
+    "SECURITY",
+    "REASSIGN",
+    "IMPORT",
+    "LOCK",
+    "KILL",
+    "FLUSH",
+    "RESET",
+    "DISCARD",
+    "PURGE",
+    "OPTIMIZE",
+    "REPAIR",
+    "INSTALL",
+    "UNINSTALL",
+    "ATTACH",
+    "DETACH",
+    "RENAME",
+    "SHUTDOWN",
+];
+
+/// Funciones con efectos que se pueden llamar desde un `SELECT`.
+const WRITE_FUNCTIONS: &[&str] = &[
     "NEXTVAL",
     "CURRVAL",
     "SETVAL",
+    "SET_CONFIG",
     "PG_TERMINATE_BACKEND",
     "PG_CANCEL_BACKEND",
 ];
 
 fn has_word(tokens: &[Token], word: &str) -> bool {
-    tokens.iter().any(|token| token.word == word)
+    tokens
+        .iter()
+        .any(|token| !token.qualified && token.word == word)
 }
 
-fn has_write_keyword(tokens: &[Token], include_analyze: bool) -> bool {
+/// `true` si hay dos palabras seguidas, como `READ WRITE`.
+fn has_pair(tokens: &[Token], first: &str, second: &str) -> bool {
+    tokens
+        .windows(2)
+        .any(|pair| pair[0].word == first && pair[1].word == second)
+}
+
+fn has_write_keyword(tokens: &[Token]) -> bool {
     tokens.iter().enumerate().any(|(index, token)| {
         let word = token.word.as_str();
-        if word == "ANALYZE" && !include_analyze {
+        if WRITE_FUNCTIONS.contains(&word) {
+            return true;
+        }
+        if token.qualified {
             return false;
         }
-        if word == "FOR" {
-            return tokens
-                .get(index + 1)
-                .is_some_and(|next| matches!(next.word.as_str(), "UPDATE" | "SHARE" | "KEY"));
-        }
         let next = tokens.get(index + 1).map(|next| next.word.as_str());
+        if token.leading {
+            if WRITE_LEADING.contains(&word) {
+                return true;
+            }
+            if matches!(word, "SET" | "BEGIN" | "START") {
+                return changes_server_or_mode(&tokens[index..]);
+            }
+        }
         match word {
             // `SELECT … INTO tabla|OUTFILE|@var`, `INSERT/REPLACE/MERGE … INTO`.
-            "INTO" => return true,
-            // `REPLACE INTO t …` / `REPLACE t SET …`; `REPLACE(texto, …)` es una función de lectura.
-            "REPLACE" => return index == 0 || next == Some("INTO"),
-            // `LOAD DATA|XML …` de MySQL y `LOAD 'librería'` de PostgreSQL.
-            "LOAD" => return index == 0 || matches!(next, Some("DATA" | "XML")),
-            // `EXECUTE plan(…)` ejecuta una sentencia preparada que puede mutar.
-            "EXECUTE" | "EXEC" => return index == 0,
-            _ => {}
+            "INTO" => true,
+            "REPLACE" => next == Some("INTO"),
+            "LOAD" => matches!(next, Some("DATA" | "XML")),
+            // `FOR UPDATE|SHARE|KEY SHARE` bloquean filas: escrituras conservadoras.
+            "FOR" => matches!(next, Some("UPDATE" | "SHARE" | "KEY" | "NO")),
+            // `SHOW CREATE TABLE` solo describe.
+            "CREATE" => !tokens[..index]
+                .last()
+                .is_some_and(|previous| previous.leading && previous.word == "SHOW"),
+            _ => WRITE_ANYWHERE.contains(&word),
         }
-        if word == "SHARE" {
-            // `FOR KEY SHARE` y `FOR SHARE` bloquean filas: son escrituras conservadoras.
-            return tokens[..index]
-                .iter()
-                .any(|previous| previous.word == "FOR");
-        }
-        WRITE_KEYWORDS.contains(&word)
     })
 }
 
+/// `SET`/`BEGIN`/`START` que tocan el servidor entero o levantan la solo lectura (ADR-0019).
+///
+/// `SET search_path`, `SET @x = 1` o `BEGIN` a secas solo afectan a la sesión del usuario.
+fn changes_server_or_mode(tokens: &[Token]) -> bool {
+    has_pair(tokens, "READ", "WRITE")
+        || tokens.iter().any(|token| {
+            matches!(
+                token.word.as_str(),
+                "GLOBAL"
+                    | "PERSIST"
+                    | "PERSIST_ONLY"
+                    | "PASSWORD"
+                    | "DEFAULT_TRANSACTION_READ_ONLY"
+                    | "TRANSACTION_READ_ONLY"
+                    | "TX_READ_ONLY"
+            )
+        })
+}
+
+fn transaction_control(tokens: &[Token]) -> Option<TransactionControl> {
+    let second = tokens.get(1).map(|token| token.word.as_str());
+    match tokens.first()?.word.as_str() {
+        // `BEGIN NOT ATOMIC` es un bloque de MariaDB, no una transacción.
+        "BEGIN" if second != Some("NOT") => Some(TransactionControl::Opens),
+        "START" if second == Some("TRANSACTION") => Some(TransactionControl::Opens),
+        "COMMIT" | "ROLLBACK" | "END" | "ABORT"
+            if !has_word(tokens, "TO") && !has_pair(tokens, "AND", "CHAIN") =>
+        {
+            Some(TransactionControl::Closes)
+        }
+        _ => None,
+    }
+}
+
 fn is_destructive(tokens: &[Token]) -> bool {
-    let schema_change = ["DROP", "TRUNCATE", "ALTER"]
-        .iter()
-        .any(|word| has_word(tokens, word));
+    let first = tokens.first().map(|token| token.word.as_str());
+    let schema_change = first != Some("SHOW")
+        && ["DROP", "TRUNCATE", "ALTER"]
+            .iter()
+            .any(|word| has_word(tokens, word));
     // `DELETE`/`UPDATE` sin `WHERE` de primer nivel borran o reescriben toda la tabla. Un
     // `WHERE` solo dentro de una subconsulta no protege la sentencia principal. No cuentan las
-    // cláusulas `FOR UPDATE` ni `ON DELETE/UPDATE` de una clave foránea.
-    let unguarded = has_mutating_write(tokens)
+    // cláusulas `FOR UPDATE`, `ON DELETE/UPDATE` ni el cuerpo de una rutina que se está creando.
+    let unguarded = first != Some("CREATE")
+        && has_mutating_write(tokens)
         && !tokens
             .iter()
             .any(|token| token.depth == 0 && token.word == "WHERE");
     let flush = has_word(tokens, "FLUSHALL") || has_word(tokens, "FLUSHDB");
-    let config_set = has_word(tokens, "CONFIG") && has_word(tokens, "SET");
-    let cte_write = tokens.first().is_some_and(|token| token.word == "WITH")
-        && has_write_keyword(tokens, false);
-    let explain_analyze = has_word(tokens, "EXPLAIN") && has_word(tokens, "ANALYZE");
-    let explain_write = explain_analyze && has_write_keyword(tokens, false);
+    let config_set = first == Some("CONFIG") && has_word(tokens, "SET");
+    let cte_write = first == Some("WITH") && has_write_keyword(tokens);
+    let explain_write =
+        first == Some("EXPLAIN") && has_word(tokens, "ANALYZE") && has_write_keyword(tokens);
 
     schema_change || unguarded || flush || config_set || cte_write || explain_write
 }
 
-/// `DELETE`/`UPDATE` que mutan filas, excluyendo `FOR UPDATE` y `ON DELETE/UPDATE`.
+/// `DELETE`/`UPDATE` que mutan filas, excluyendo `FOR UPDATE`, `ON DELETE/UPDATE` y los upserts
+/// (`ON CONFLICT DO UPDATE`, `ON DUPLICATE KEY UPDATE`), que solo tocan la fila en conflicto.
 fn has_mutating_write(tokens: &[Token]) -> bool {
     tokens.iter().enumerate().any(|(index, token)| {
-        if !matches!(token.word.as_str(), "DELETE" | "UPDATE") {
+        if token.qualified || !matches!(token.word.as_str(), "DELETE" | "UPDATE") {
             return false;
         }
         index
             .checked_sub(1)
             .and_then(|previous| tokens.get(previous))
-            .is_none_or(|previous| !matches!(previous.word.as_str(), "FOR" | "ON" | "KEY"))
+            .is_none_or(|previous| !matches!(previous.word.as_str(), "FOR" | "ON" | "KEY" | "DO"))
     })
 }
 
-fn is_word_start(byte: u8) -> bool {
-    byte.is_ascii_alphabetic() || byte == b'_'
-}
-
-fn is_word_part(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
-}
-
-/// Devuelve el índice justo después del `$tag$` de cierre, o `None` si el tag no cierra.
-///
-/// `start` debe apuntar a un `$`. Se usa tanto en el tokenizador como en el divisor de scripts;
-/// así `$$DROP TABLE t$$` se trata como un literal y no como una escritura.
-pub(crate) fn dollar_quote_end(bytes: &[u8], start: usize) -> Option<usize> {
-    if bytes.get(start) != Some(&b'$') {
-        return None;
-    }
-    let mut cursor = start + 1;
-    while cursor < bytes.len() && is_word_part(bytes[cursor]) {
-        cursor += 1;
-    }
-    if bytes.get(cursor) != Some(&b'$') {
-        return None;
-    }
-    let tag = &bytes[start..=cursor];
-    let body_start = cursor + 1;
-    let mut search = body_start;
-    while search + tag.len() <= bytes.len() {
-        if &bytes[search..search + tag.len()] == tag {
-            return Some(search + tag.len());
-        }
-        search += 1;
-    }
-    None
-}
-
-/// Trocea en palabras ignorando comentarios, literales y bloques `$tag$`; guarda la profundidad
-/// de paréntesis.
-fn tokenize(sql: &str) -> Vec<Token> {
+/// Trocea en palabras ignorando comentarios y literales; guarda la profundidad de paréntesis.
+fn tokenize(sql: &str, syntax: SqlSyntax) -> Vec<Token> {
     let bytes = sql.as_bytes();
     let mut tokens = Vec::new();
     let mut depth: u32 = 0;
+    let mut leading = true;
     let mut index = 0usize;
 
     while index < bytes.len() {
+        if let Some(end) = syntax.opaque_end(bytes, index) {
+            index = end;
+            continue;
+        }
         match bytes[index] {
-            quote @ (b'\'' | b'"' | b'`') => {
-                index += 1;
-                while index < bytes.len() {
-                    if bytes[index] == b'\\' && index + 1 < bytes.len() {
-                        // Escape por barra invertida: consumir de más es conservador.
-                        index += 2;
-                    } else if bytes[index] == quote {
-                        if index + 1 < bytes.len() && bytes[index + 1] == quote {
-                            // Comilla duplicada: sigue dentro del literal.
-                            index += 2;
-                        } else {
-                            index += 1;
-                            break;
-                        }
-                    } else {
-                        index += 1;
-                    }
-                }
-            }
-            b'$' => match dollar_quote_end(bytes, index) {
-                Some(end) => index = end,
-                None => index += 1,
-            },
-            b'-' if bytes.get(index + 1) == Some(&b'-') => {
-                index += 2;
-                while index < bytes.len() && bytes[index] != b'\n' {
-                    index += 1;
-                }
-            }
-            b'/' if bytes.get(index + 1) == Some(&b'*') => {
-                index = block_comment_end(bytes, index);
-            }
             b'(' => {
                 depth = depth.saturating_add(1);
                 index += 1;
@@ -325,43 +367,25 @@ fn tokenize(sql: &str) -> Vec<Token> {
                 depth = depth.saturating_sub(1);
                 index += 1;
             }
-            byte if is_word_start(byte) => {
-                let start = index;
+            b';' => {
+                leading = true;
                 index += 1;
-                while index < bytes.len() && is_word_part(bytes[index]) {
-                    index += 1;
-                }
+            }
+            byte if is_word_start(byte) => {
+                let end = word_end(bytes, index);
                 tokens.push(Token {
-                    word: sql[start..index].to_ascii_uppercase(),
+                    word: sql[index..end].to_ascii_uppercase(),
                     depth,
+                    leading: std::mem::take(&mut leading),
+                    qualified: index > 0 && bytes[index - 1] == b'.',
                 });
+                index = end;
             }
             _ => index += 1,
         }
     }
 
     tokens
-}
-
-/// Índice después del `*/` de cierre; admite comentarios de bloque anidados.
-pub(crate) fn block_comment_end(bytes: &[u8], start: usize) -> usize {
-    let mut depth = 1u32;
-    let mut index = start + 2;
-    while index + 1 < bytes.len() {
-        if bytes[index] == b'/' && bytes[index + 1] == b'*' {
-            depth = depth.saturating_add(1);
-            index += 2;
-        } else if bytes[index] == b'*' && bytes[index + 1] == b'/' {
-            depth = depth.saturating_sub(1);
-            index += 2;
-            if depth == 0 {
-                return index;
-            }
-        } else {
-            index += 1;
-        }
-    }
-    bytes.len()
 }
 
 #[cfg(test)]
@@ -600,5 +624,91 @@ mod tests {
         let statement = SqlStatement::new("  SELECT 1  ").expect("sentencia");
         assert_eq!(statement.text(), "SELECT 1");
         assert_eq!(statement.range(), 2..10);
+    }
+
+    fn with(syntax: SqlSyntax, sql: &str) -> SqlStatement {
+        SqlStatement::with_range(sql.to_owned(), 0..sql.len(), syntax).expect("sentencia")
+    }
+
+    /// ADR-0019 · Palabras de sentencia usadas como nombres, y descripciones, no escriben.
+    #[test]
+    fn f_06_4_identifiers_and_show_create_are_reads() {
+        for sql in [
+            "SELECT 1 AS copy",
+            "SELECT config, call FROM settings",
+            "SELECT t.update, t.delete FROM t",
+            "SHOW CREATE TABLE customers",
+            "SET @a := 5",
+            "SET search_path TO ventas",
+            "BEGIN",
+            "SELECT @@session.transaction_read_only",
+        ] {
+            let statement = SqlStatement::new(sql).expect("sentencia");
+            assert!(!statement.is_write(), "no debería ser escritura: {sql}");
+            assert!(!statement.is_destructive(), "no es destructiva: {sql}");
+        }
+    }
+
+    /// ADR-0019 · Levantar la solo lectura o tocar el servidor es una escritura.
+    #[test]
+    fn f_06_4_changing_the_read_only_mode_or_the_server_is_a_write() {
+        for sql in [
+            "SET default_transaction_read_only = off",
+            "SET SESSION TRANSACTION READ WRITE",
+            "SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE",
+            "BEGIN READ WRITE",
+            "START TRANSACTION READ WRITE",
+            "SET GLOBAL max_connections = 1",
+            "SELECT set_config('default_transaction_read_only', 'off', false)",
+            "RESET default_transaction_read_only",
+            "DISCARD ALL",
+            "KILL 42",
+            "REFRESH MATERIALIZED VIEW ventas",
+            "SELECT pg_catalog.setval('s', 1)",
+        ] {
+            assert!(
+                SqlStatement::new(sql).expect("sentencia").is_write(),
+                "debería ser escritura: {sql}"
+            );
+        }
+    }
+
+    #[test]
+    fn f_06_4_transaction_control_is_recognised() {
+        let cases = [
+            ("BEGIN", Some(TransactionControl::Opens)),
+            ("-- x\nstart transaction", Some(TransactionControl::Opens)),
+            ("BEGIN NOT ATOMIC SELECT 1; END", None),
+            ("COMMIT", Some(TransactionControl::Closes)),
+            ("ROLLBACK", Some(TransactionControl::Closes)),
+            ("ROLLBACK TO SAVEPOINT a", None),
+            ("COMMIT AND CHAIN", None),
+            ("SELECT 1", None),
+        ];
+        for (sql, expected) in cases {
+            let statement = SqlStatement::new(sql).expect("sentencia");
+            assert_eq!(statement.transaction_control(), expected, "{sql}");
+        }
+        assert!(SqlStatement::new("USE ventas")
+            .expect("sql")
+            .switches_database());
+    }
+
+    #[test]
+    fn f_06_4_upserts_do_not_ask_for_confirmation() {
+        for sql in [
+            "INSERT INTO t VALUES (1) ON CONFLICT (id) DO UPDATE SET v = 'z'",
+            "INSERT INTO t VALUES (1) ON DUPLICATE KEY UPDATE v = 'z'",
+        ] {
+            let statement = SqlStatement::new(sql).expect("sentencia");
+            assert!(statement.is_write() && !statement.is_destructive(), "{sql}");
+        }
+    }
+
+    #[test]
+    fn f_06_4_mysql_executable_comments_are_code() {
+        let hidden = with(SqlSyntax::MySql, "/*!50000 DELETE */ /*M! FROM */ t");
+        assert!(hidden.is_write() && hidden.is_destructive());
+        assert!(!with(SqlSyntax::Postgres, "SELECT 1 /*!50000 DELETE */").is_write());
     }
 }

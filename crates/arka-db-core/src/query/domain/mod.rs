@@ -5,10 +5,12 @@
 mod result;
 mod script;
 mod statement;
+mod syntax;
 
 pub use result::{
     CellValue, ColumnMeta, PhaseStatus, PhaseTiming, QueryOptions, QueryOutcome, QueryPhase,
-    RowBatch,
+    RowBatch, SessionScope,
 };
 pub use script::SqlScript;
-pub use statement::{SqlStatement, StatementKind};
+pub use statement::{SqlStatement, StatementKind, TransactionControl};
+pub use syntax::SqlSyntax;

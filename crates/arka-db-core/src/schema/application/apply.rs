@@ -19,8 +19,10 @@ use crate::connections::application::{ConnectionReader, SecretReader, SessionUnl
 use crate::connections::domain::{ConnectionId, ConnectionProfile, EngineKind, ServerTarget};
 use crate::history::application::AuditWriter;
 use crate::history::domain::{AuditEntry, AuditOutcome, AuditRisk};
-use crate::query::application::{ConfirmationSigner, QueryExecutor};
-use crate::query::domain::{QueryOptions, SqlScript, SqlStatement, StatementKind};
+use crate::query::application::{syntax_for, ConfirmationSigner, QueryExecutor};
+use crate::query::domain::{
+    QueryOptions, SessionScope, SqlScript, SqlStatement, SqlSyntax, StatementKind,
+};
 use crate::schema::application::plan_from_dto;
 use crate::schema::domain::{MigrationPlan, SqlDialect};
 use crate::shared::{redact_secrets, AppResult, Clock, Ctx, DomainError, Handler, IdGenerator};
@@ -88,7 +90,7 @@ impl ApplyMigrationHandler {
         let PreparedPlan {
             steps: prepared,
             destructive,
-        } = prepare_steps(&plan)?;
+        } = prepare_steps(&plan, syntax_for(profile.engine()))?;
         if prepared.is_empty() {
             return Ok(MigrationOutcomeDto {
                 applied: true,
@@ -149,7 +151,7 @@ impl ApplyMigrationHandler {
             let statement = &script.statements()[0];
             match self
                 .executor
-                .execute(&profile, &secrets, statement, QueryOptions::default(), ctx)
+                .execute(&profile, &secrets, statement, migration_options(), ctx)
                 .await
             {
                 Ok(outcome) if outcome.cancelled() => {
@@ -246,13 +248,7 @@ impl ApplyMigrationHandler {
         let control = Ctx::new();
         let outcome = self
             .executor
-            .execute(
-                profile,
-                secrets,
-                &statement,
-                QueryOptions::default(),
-                &control,
-            )
+            .execute(profile, secrets, &statement, migration_options(), &control)
             .await?;
         if outcome.cancelled() {
             return Err(cancelled_error());
@@ -360,6 +356,12 @@ impl Handler<ApplyMigration> for ApplyMigrationHandler {
     }
 }
 
+/// Las migraciones usan su propia sesión del motor (ADR-0019): una consulta del editor no puede
+/// colarse entre `BEGIN` y `COMMIT`, ni la migración cerrar una transacción abierta en el editor.
+fn migration_options() -> QueryOptions {
+    QueryOptions::default().with_session(SessionScope::Migration)
+}
+
 /// Pasos listos para ejecutar y destructividad **recalculada** a partir del SQL.
 struct PreparedPlan {
     steps: Vec<(u32, SqlScript)>,
@@ -368,7 +370,7 @@ struct PreparedPlan {
 
 /// Valida que cada paso sea **una** sentencia DDL y revalida su riesgo (#41): un paso con
 /// `DROP`/`TRUNCATE`/`ALTER` es destructivo aunque el DTO diga `safe`.
-fn prepare_steps(plan: &MigrationPlan) -> AppResult<PreparedPlan> {
+fn prepare_steps(plan: &MigrationPlan, syntax: SqlSyntax) -> AppResult<PreparedPlan> {
     let mut prepared = Vec::with_capacity(plan.steps().len());
     let mut destructive = plan.destructive();
     for step in plan.steps() {
@@ -380,7 +382,7 @@ fn prepare_steps(plan: &MigrationPlan) -> AppResult<PreparedPlan> {
             .with_detail("step", step.order().to_string()));
         };
 
-        let script = SqlScript::parse(sql)?;
+        let script = SqlScript::parse_with(sql, syntax)?;
         if script.statements().len() != 1 {
             return Err(DomainError::new(
                 "schema.invalid-plan",

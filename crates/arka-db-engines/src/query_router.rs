@@ -2,13 +2,19 @@
 
 //! Router de ejecución SQL: elige el adaptador por motor y abre el túnel SSH si hace falta.
 
+use std::sync::Arc;
+
 use arka_db_core::connections::domain::{ConnectionProfile, EngineKind};
 use arka_db_core::connections::{ConnectionSecrets, ServerTarget, TlsMode};
 use arka_db_core::query::{QueryExecutor, QueryOptions, QueryOutcome, SqlStatement};
 use arka_db_core::shared::{AppResult, Ctx, DomainError};
 
+use crate::session_cache::{tunnel_key, SessionCache};
 use crate::tunnel::{Tunnel, TunnelSettings};
 use crate::{MySqlQueryExecutor, PostgresQueryExecutor, SqliteQueryExecutor};
+
+/// Plazo para abrir el túnel: `ssh` negocia y se autentica antes de reenviar.
+const TUNNEL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
 
 /// Selecciona el adaptador de ejecución según el motor y redirige por el túnel SSH.
 pub struct QueryExecutorRouter {
@@ -16,6 +22,10 @@ pub struct QueryExecutorRouter {
     mysql: MySqlQueryExecutor,
     postgres: PostgresQueryExecutor,
     tunnels: TunnelSettings,
+    /// Túnel vivo por conexión: lo comparten todas las sentencias de su sesión (ADR-0019).
+    open_tunnels: SessionCache<Arc<Tunnel>>,
+    /// Serializa la apertura para no abrir dos túneles a la vez.
+    opening: tokio::sync::Mutex<()>,
 }
 
 impl QueryExecutorRouter {
@@ -25,6 +35,8 @@ impl QueryExecutorRouter {
             mysql: MySqlQueryExecutor::new(),
             postgres: PostgresQueryExecutor::new(),
             tunnels: TunnelSettings::default(),
+            open_tunnels: SessionCache::new(),
+            opening: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -72,6 +84,7 @@ impl arka_db_core::query::application::SessionInvalidator for QueryExecutorRoute
         self.sqlite.invalidate(connection);
         self.mysql.invalidate(connection);
         self.postgres.invalidate(connection);
+        self.open_tunnels.remove_connection(connection.as_str());
     }
 }
 
@@ -100,8 +113,39 @@ impl QueryExecutor for QueryExecutorRouter {
                 "«Verificar certificado» no funciona aún con túnel SSH: usa «Obligatorio»",
             ));
         }
-        let tunnel =
-            Tunnel::open(ssh, target.host(), target.port(), secrets, &self.tunnels).await?;
+        let tunnel = {
+            let _opening = crate::lock_session(&self.opening, ctx).await?;
+            let key = tunnel_key(profile);
+            let open = key.as_deref().and_then(|key| self.open_tunnels.get(key));
+            if open.as_ref().is_some_and(|tunnel| !tunnel.is_alive()) {
+                // Con el túnel caen sus sesiones y las transacciones que tuvieran abiertas.
+                let connection = profile.id().as_str();
+                self.open_tunnels.remove_connection(connection);
+                let lost_mysql = self.mysql.close_sessions(connection);
+                let lost_postgres = self.postgres.close_sessions(connection);
+                if lost_mysql || lost_postgres {
+                    return Err(crate::transaction_lost());
+                }
+            }
+            match open.filter(|tunnel| tunnel.is_alive()) {
+                Some(tunnel) => tunnel,
+                None => {
+                    let tunnel = Arc::new(
+                        crate::connect_guard::bounded_connect(
+                            "ssh",
+                            Tunnel::open(ssh, target.host(), target.port(), secrets, &self.tunnels),
+                            ctx,
+                            TUNNEL_TIMEOUT,
+                        )
+                        .await?,
+                    );
+                    if let Some(key) = key {
+                        self.open_tunnels.insert(key, Arc::clone(&tunnel));
+                    }
+                    tunnel
+                }
+            }
+        };
         let local = ServerTarget::new(
             "127.0.0.1",
             tunnel.local_port,
@@ -109,7 +153,7 @@ impl QueryExecutor for QueryExecutorRouter {
             target.username().map(str::to_owned),
         )?;
         self.direct(
-            &profile.clone().redirected(local),
+            &profile.clone().through_open_tunnel(local),
             secrets,
             statement,
             options,

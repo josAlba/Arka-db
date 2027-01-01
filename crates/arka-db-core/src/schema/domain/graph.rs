@@ -7,7 +7,7 @@
 //! y no forma parte del dominio por ahora: el dominio garantiza aristas, cardinalidad y layout.
 //!
 //! Reglas de resolución:
-//! - La FK solo trae el nombre de la tabla referenciada: se resuelve primero en el mismo esquema y
+//! - Si la FK trae el esquema referenciado, se resuelve ahí; si no, primero en el mismo esquema y
 //!   después en cualquier esquema de la base de datos.
 //! - Una FK cuyas columnas son exactamente la PK del hijo es `1:1`; en otro caso es `1:N`.
 //! - Una tabla puente (PK compuesta por exactamente dos FKs) añade una arista `N:M` entre sus dos
@@ -15,7 +15,7 @@
 
 use std::collections::HashSet;
 
-use crate::catalog::domain::{Database, Table};
+use crate::catalog::domain::{Database, ForeignKey, Table};
 use crate::shared::{AppResult, DomainError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -119,8 +119,7 @@ impl SchemaGraph {
             let mut parents: Vec<(usize, HashSet<&str>)> = Vec::new();
 
             for foreign_key in table.foreign_keys() {
-                let Some(parent) = resolve(&nodes, node.schema(), foreign_key.referenced_table())
-                else {
+                let Some(parent) = resolve(&nodes, node.schema(), foreign_key) else {
                     continue;
                 };
 
@@ -196,11 +195,17 @@ impl SchemaGraph {
     }
 }
 
-fn resolve(nodes: &[GraphNode], schema: &str, table: &str) -> Option<usize> {
-    nodes
-        .iter()
-        .position(|node| node.schema() == schema && node.table().name() == table)
-        .or_else(|| nodes.iter().position(|node| node.table().name() == table))
+fn resolve(nodes: &[GraphNode], schema: &str, foreign_key: &ForeignKey) -> Option<usize> {
+    let table = foreign_key.referenced_table();
+    let exact = |schema: &str| {
+        nodes
+            .iter()
+            .position(|node| node.schema() == schema && node.table().name() == table)
+    };
+    if let Some(referenced) = foreign_key.referenced_schema() {
+        return exact(referenced);
+    }
+    exact(schema).or_else(|| nodes.iter().position(|node| node.table().name() == table))
 }
 
 #[cfg(test)]

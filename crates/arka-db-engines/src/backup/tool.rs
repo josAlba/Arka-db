@@ -49,6 +49,35 @@ pub(crate) async fn resolve_tool(
     ))
 }
 
+/// Familia del cliente instalado: `mysqldump` puede ser el de Oracle o el de MariaDB, y no
+/// aceptan las mismas opciones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MySqlFlavor {
+    MySql,
+    MariaDb,
+}
+
+impl MySqlFlavor {
+    pub(crate) async fn detect(program: &Path) -> Self {
+        let output = Command::new(program)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .map(|output| output.stdout)
+            .unwrap_or_default();
+        Self::from_version(&String::from_utf8_lossy(&output))
+    }
+
+    fn from_version(version: &str) -> Self {
+        if version.to_ascii_lowercase().contains("mariadb") {
+            Self::MariaDb
+        } else {
+            Self::MySql
+        }
+    }
+}
+
 async fn works(program: &Path) -> bool {
     Command::new(program)
         .arg("--version")
@@ -92,6 +121,20 @@ mod tests {
             .details()
             .get("install")
             .is_some_and(|hint| hint.contains("postgresql-client")));
+    }
+
+    #[test]
+    fn f_18_1_the_client_family_comes_from_its_version() {
+        for version in [
+            "mariadb-dump from 13.1.2-MariaDB, client 10.20 for debian-linux-gnu (x86_64)",
+            "mysqldump  Ver 10.19 Distrib 10.11.20-MariaDB, for debian-linux-gnu (x86_64)",
+        ] {
+            assert_eq!(MySqlFlavor::from_version(version), MySqlFlavor::MariaDb);
+        }
+        assert_eq!(
+            MySqlFlavor::from_version("mysqldump  Ver 8.4.6 for Linux on x86_64 (MySQL Community)"),
+            MySqlFlavor::MySql
+        );
     }
 
     #[tokio::test]

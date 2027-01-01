@@ -261,7 +261,13 @@ pub(crate) fn pg_restore_args(
 ) -> AppResult<Vec<String>> {
     let mut args = vec!["--no-password".to_owned()];
     match request.format() {
-        DumpFormat::Sql => args.push("--set=ON_ERROR_STOP=1".to_owned()),
+        // Todo o nada: un fallo a mitad no deja la base a medias. Y sin `.psqlrc`, que podría
+        // cambiar el comportamiento o abrir su propia transacción.
+        DumpFormat::Sql => args.extend([
+            "--no-psqlrc".to_owned(),
+            "--single-transaction".to_owned(),
+            "--set=ON_ERROR_STOP=1".to_owned(),
+        ]),
         DumpFormat::PostgresCustom => args.push("--exit-on-error".to_owned()),
         DumpFormat::SqliteFile => return Err(unsupported_restore_format(request.format())),
     }
@@ -475,6 +481,8 @@ mod tests {
         let args = pg_restore_args(&sql, &target(), "shop_restore", Path::new("/tmp/shop.sql"))
             .expect("argumentos");
         assert!(args.contains(&"--set=ON_ERROR_STOP=1".to_owned()));
+        assert!(args.contains(&"--single-transaction".to_owned()));
+        assert!(args.contains(&"--no-psqlrc".to_owned()));
         assert!(args.contains(&"--file=/tmp/shop.sql".to_owned()));
         assert!(args.contains(&"--dbname=shop_restore".to_owned()));
 
