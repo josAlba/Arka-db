@@ -121,7 +121,8 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
     // Una sola caché de catálogo: el mapa la usa en lote y leer/refrescar invalida su entrada.
     let catalog_reader: Arc<dyn CatalogReader> = Arc::new(MapCatalogCache::new(catalog_router));
     let query_router = Arc::new(QueryExecutorRouter::new());
-    // El restore descarta las sesiones que cachea el ejecutor SQL (#69): misma instancia.
+    // Restaurar, editar o borrar una conexión descarta las sesiones que cachea el ejecutor SQL
+    // (#69): misma instancia.
     let query_sessions: Arc<dyn SessionInvalidator> = query_router.clone();
     let query_executor: Arc<dyn QueryExecutor> = query_router;
     let data_router = Arc::new(DataRouter::new());
@@ -176,18 +177,22 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
         Arc::clone(&connections_reader),
         Arc::clone(&secrets_reader),
     ))?;
-    bus.register_command::<UpdateConnection, _>(UpdateConnectionHandler::new(
-        Arc::clone(&repository),
-        Arc::clone(&secrets),
-        Arc::clone(&session),
-    ))?;
+    bus.register_command::<UpdateConnection, _>(
+        UpdateConnectionHandler::new(
+            Arc::clone(&repository),
+            Arc::clone(&secrets),
+            Arc::clone(&session),
+        )
+        .with_session_invalidator(Arc::clone(&query_sessions)),
+    )?;
     bus.register_command::<DeleteConnection, _>(
         DeleteConnectionHandler::new(
             Arc::clone(&repository),
             Arc::clone(&secrets),
             Arc::clone(&session),
         )
-        .with_history_purge(history_purger),
+        .with_history_purge(history_purger)
+        .with_session_invalidator(Arc::clone(&query_sessions)),
     )?;
     bus.register_command::<DuplicateConnection, _>(DuplicateConnectionHandler::new(
         Arc::clone(&repository),
@@ -205,6 +210,8 @@ pub fn build_bus(store: &Path) -> AppResult<Bus> {
     bus.register_query::<TestConnection, _>(TestConnectionHandler::new(
         Arc::clone(&catalog_reader),
         Arc::clone(&clock),
+        Arc::clone(&connections_reader),
+        Arc::clone(&secrets_reader),
     ))?;
     bus.register_query::<ListConnections, _>(ListConnectionsHandler::new(Arc::clone(
         &connections_reader,

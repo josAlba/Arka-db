@@ -2,6 +2,7 @@
 
 //! Página de datos ya leída del motor (F-08.1).
 
+use super::cell_edit::cell_as_read;
 use crate::query::{CellValue, ColumnMeta};
 use crate::shared::{AppResult, DomainError};
 
@@ -15,6 +16,8 @@ pub struct DataPage {
 }
 
 impl DataPage {
+    /// Cada celda queda en una forma que [`super::CellEdit`] acepta: lo leído siempre se puede
+    /// devolver como clave primaria o valor original.
     pub fn new(
         columns: Vec<ColumnMeta>,
         rows: Vec<Vec<CellValue>>,
@@ -33,6 +36,10 @@ impl DataPage {
             }
         }
 
+        let rows = rows
+            .into_iter()
+            .map(|row| row.into_iter().map(cell_as_read).collect())
+            .collect();
         Ok(Self {
             columns,
             rows,

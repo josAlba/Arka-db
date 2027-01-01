@@ -111,6 +111,7 @@ pub fn summary_to_dto(
         cancelled: outcome.cancelled(),
         kind: kind_to_dto(outcome.kind()),
         phases: outcome.phases().iter().map(phase_to_dto).collect(),
+        truncated: statements.iter().any(|statement| statement.truncated),
         statements,
     }
 }
@@ -131,6 +132,7 @@ pub fn statement_to_dto(
         rows: None,
         affected_rows: None,
         error: None,
+        truncated: false,
     }
 }
 

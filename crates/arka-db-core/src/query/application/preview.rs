@@ -10,7 +10,7 @@ use std::sync::Arc;
 use arka_db_contract::query::{PreviewQuery, QueryPreviewDto};
 
 use crate::connections::domain::ConnectionId;
-use crate::query::application::{preview_to_dto, ConfirmationSigner, ConnectionReader};
+use crate::query::application::{preview_to_dto, syntax_for, ConfirmationSigner, ConnectionReader};
 use crate::query::domain::SqlScript;
 use crate::shared::{AppResult, Clock, Ctx, DomainError, Handler};
 
@@ -44,7 +44,7 @@ impl PreviewQueryHandler {
             DomainError::new("connections.not-found", "La conexión no existe")
                 .with_detail("connection", connection.as_str())
         })?;
-        let script = SqlScript::parse(message.sql.clone())?;
+        let script = SqlScript::parse_with(message.sql.clone(), syntax_for(profile.engine()))?;
 
         let destructive = script.is_destructive();
         let requires_typed_confirmation = destructive && profile.environment().is_production();

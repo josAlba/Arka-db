@@ -6,6 +6,44 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
 > **En desarrollo.** `v0.1.0` se etiquetó pero no llegó a publicarse. El changelog registra la documentación, las
 > decisiones y el código que ya compila y pasa CI.
 
+## [Unreleased]
+
+## [0.8.0] - 2027-01-01
+
+Revisión completa de consultas, datos, copias e interfaz.
+
+### Fixed
+- **Transacciones** (ADR-0019): cada base abierta usa una sola sesión del motor, también por SSH. `BEGIN`/`COMMIT`/
+  `ROLLBACK`, `USE`, variables y tablas temporales funcionan en MySQL y MariaDB. Si se pierde la conexión con una
+  transacción abierta se avisa (`query.transaction-lost`).
+- El límite de filas ya no aborta la transacción ni deshace un `INSERT … RETURNING`, y se avisa del resultado cortado.
+- La solo lectura no caduca tras varias consultas ni se elude con `SET` o `/*! … */`.
+- El divisor SQL sigue las reglas de cada motor: escapes con `\`, `#`, `DELIMITER`, triggers y procedimientos.
+- Los errores muestran la causa que da el motor.
+- El DDL conserva longitud, precisión, `unsigned`, `AUTO_INCREMENT`, valores por defecto y reglas de las claves
+  foráneas; el comparador detecta cambios de longitud.
+- Datos: orden por el tipo real y páginas estables en todos los motores; edición de `timestamptz`, `BIT`, enums y
+  valores especiales.
+- Salud de MySQL/MariaDB con vistas; TTL y claves binarias de Redis; Redis con TLS «Si se puede» ya no va en claro si
+  el servidor ofrece TLS.
+- Copias: clientes de MariaDB, restauración SQL atómica en PostgreSQL y SQLite sin mezclar el `-wal` anterior. SQLite
+  no sobrescribe otro archivo existente.
+- «Probar» al editar una conexión usa la contraseña guardada; volver a solo lectura revoca el desbloqueo.
+- Interfaz: no se pierden ediciones de datos ni el SQL al navegar; Esc cancela la confirmación o la consulta antes de
+  salir; la ventana separada conserva su contenido tras un DDL; no se mezclan datos de dos conexiones.
+
+### Changed
+- Un `BEGIN` sin cerrar mantiene sus bloqueos hasta `COMMIT` o `ROLLBACK`.
+- Los upserts y `SHOW CREATE` ya no piden confirmación.
+- TLS «Si se puede» por defecto en conexiones nuevas de PostgreSQL, MySQL y MariaDB.
+- «Abrir en el editor» añade el SQL al final en vez de reemplazarlo.
+- El límite de tiempo de las copias pasa de 30 minutos a 24 horas.
+- Datos: `F2`/Enter edita la celda. Resultados: Ctrl+C copia la celda y Ctrl+Mayús+C la fila.
+
+### Performance
+- Las consultas cortas ya no esperan ~50 ms al sondeo de cancelación; PostgreSQL no relee los certificados en cada una.
+- El total de filas se cuenta solo en la primera página. Árbol y claves de Redis virtualizados.
+
 ## [0.7.1] - 2026-12-10
 
 Arreglos sobre 0.7.0 y documentación al día.

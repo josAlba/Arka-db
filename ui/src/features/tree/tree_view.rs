@@ -2,6 +2,9 @@
 
 //! Columna izquierda: navegador en árbol de conexiones, bases y tablas.
 
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
 use arka_db_contract::connection::EngineKindDto;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
@@ -12,10 +15,19 @@ use crate::features::logos::{self, Logo};
 use crate::features::map::glyphs::{self, CHEVRON, CLOSE, COPY, LOCK, PENCIL, STAR};
 use crate::features::map::sky_link::{set_sky_focus, sky_focus, SkyFocus};
 use crate::features::map::Workspace;
+use crate::features::settings::prefs::{Density, Preferences};
+use crate::features::settings::Shell;
 use crate::features::tree::keyboard::{self, Nav, NavRow};
 use crate::features::tree::model::{self, Row, RowKind};
+use crate::features::virtual_rows;
 use crate::i18n::{t, tf};
 use crate::ipc;
+
+/// Relleno vertical de la columna (`.column-scroll.tree`, arriba y abajo).
+const SCROLL_PADDING: f64 = 8.0;
+
+/// Pausa al escribir antes de filtrar el árbol.
+const FILTER_DELAY: Duration = Duration::from_millis(120);
 
 fn icon(kind: &RowKind) -> &'static str {
     match kind {
@@ -253,14 +265,61 @@ fn row_aria_label(row: &Row) -> String {
     parts.join(", ")
 }
 
-/// Enfoca la fila `index` entre las visibles (orden del DOM = orden de `rows`).
+/// Alto de una fila: única fuente para el estilo y para la lista virtualizada.
+fn row_height(kind: &RowKind, compact: bool) -> f64 {
+    match kind {
+        _ if compact => 20.0,
+        RowKind::Connection(_) => 28.0,
+        _ => 24.0,
+    }
+}
+
+/// Lugar de una fila en la lista completa, aunque no todas estén montadas.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Place {
+    index: usize,
+    top: f64,
+    height: f64,
+    /// Posición entre sus hermanas y cuántas son (`aria-posinset`, `aria-setsize`).
+    position: usize,
+    siblings: usize,
+}
+
+/// Posición de cada fila entre sus hermanas (mismo padre), contando desde 1.
+fn sibling_positions(depths: &[u8]) -> Vec<(usize, usize)> {
+    let mut result = vec![(0, 0); depths.len()];
+    // Un grupo de hermanas abierto por nivel de profundidad.
+    let mut open: Vec<Vec<usize>> = Vec::new();
+    let close = |group: Vec<usize>, result: &mut Vec<(usize, usize)>| {
+        let size = group.len();
+        for (position, index) in group.into_iter().enumerate() {
+            result[index] = (position + 1, size);
+        }
+    };
+    for (index, depth) in depths.iter().enumerate() {
+        let depth = usize::from(*depth);
+        while open.len() > depth + 1 {
+            if let Some(group) = open.pop() {
+                close(group, &mut result);
+            }
+        }
+        open.resize_with(open.len().max(depth + 1), Vec::new);
+        open[depth].push(index);
+    }
+    for group in open {
+        close(group, &mut result);
+    }
+    result
+}
+
+/// Enfoca la fila `index`; quien llama ya la ha llevado a la vista, así que está montada.
 fn focus_row(scroller: NodeRef<leptos::html::Div>, index: usize) {
     request_animation_frame(move || {
-        let Some(item) = scroller
-            .get_untracked()
-            .and_then(|root| root.query_selector_all("[role=treeitem]").ok())
-            .and_then(|items| items.item(index as u32))
-        else {
+        let Some(item) = scroller.try_get_untracked().flatten().and_then(|root| {
+            root.query_selector(&format!("[data-row='{index}']"))
+                .ok()
+                .flatten()
+        }) else {
             return;
         };
         if let Ok(element) = item.dyn_into::<web_sys::HtmlElement>() {
@@ -287,8 +346,10 @@ fn focus_is_lost() -> bool {
 struct Roving {
     /// Fila tabulable (roving tabindex).
     tab_key: Memo<Option<String>>,
+    /// Lugar de cada fila por clave.
+    places: Memo<HashMap<String, Place>>,
     /// Filas abiertas ahora mismo.
-    open: Memo<std::collections::HashSet<String>>,
+    open: Memo<HashSet<String>>,
     /// Fila activa elegida por el usuario.
     active: RwSignal<Option<String>>,
     /// El foco estaba dentro del árbol: si su fila se recrea, el foco vuelve a ella.
@@ -330,6 +391,13 @@ fn row_view(workspace: Workspace, roving: Roving, row: Row) -> impl IntoView {
             .with(|tab| key.with_value(|key| tab.as_deref() == Some(key.as_str())))
     });
 
+    let place = move || {
+        roving
+            .places
+            .with(|places| key.with_value(|key| places.get(key).copied()))
+    };
+
+    let level = (row.depth + 1).to_string();
     let node = NodeRef::<leptos::html::Div>::new();
     // Si la fila activa se recrea (p. ej. cambia su tamaño o su favorito) y el foco se había
     // quedado en el árbol, vuelve a ella en lugar de caer en `body`.
@@ -337,6 +405,8 @@ fn row_view(workspace: Workspace, roving: Roving, row: Row) -> impl IntoView {
         let Some(element) = node.get() else {
             return;
         };
+        // Leptos no conoce `aria-level`: en `view!` salía como atributo literal `attr:aria-level`.
+        let _ = element.set_attribute("aria-level", &level);
         if tabbable.get_untracked() && roving.inside.get_value() && focus_is_lost() {
             let _ = element.focus();
         }
@@ -372,11 +442,16 @@ fn row_view(workspace: Workspace, roving: Roving, row: Row) -> impl IntoView {
             role="treeitem"
             node_ref=node
             tabindex=move || if tabbable.get() { "0" } else { "-1" }
-            attr:aria-level=row.depth + 1
             aria-label=aria_label
             aria-selected=move || is_selected().to_string()
             aria-expanded=move || expandable.then(|| expanded().to_string())
-            style=format!("--depth:{}", row.depth)
+            data-row=move || place().map(|place| place.index.to_string())
+            aria-posinset=move || place().map(|place| place.position.to_string())
+            aria-setsize=move || place().map(|place| place.siblings.to_string())
+            style=move || {
+                let (top, height) = place().map_or((0.0, 0.0), |place| (place.top, place.height));
+                format!("--depth:{};top:{top}px;height:{height}px", row.depth)
+            }
             on:focusin=move |_| {
                 let current = key.get_value();
                 if roving.active.with_untracked(|active| active.as_deref() != Some(current.as_str())) {
@@ -479,7 +554,30 @@ fn row_view(workspace: Workspace, roving: Roving, row: Row) -> impl IntoView {
 #[component]
 pub fn TreeView() -> impl IntoView {
     let workspace = expect_context::<Workspace>();
+    let shell = expect_context::<Shell>();
+    let typed = RwSignal::new(String::new());
+    // El filtro recorre todas las tablas: espera a que se deje de escribir.
     let filter = RwSignal::new(String::new());
+    let filter_timer = StoredValue::new(None::<TimeoutHandle>);
+    let cancel_filter = move || {
+        if let Some(timer) = filter_timer.try_get_value().flatten() {
+            timer.clear();
+        }
+    };
+    let type_filter = move |text: String| {
+        typed.set(text);
+        cancel_filter();
+        let timer = set_timeout_with_handle(
+            move || {
+                if let Some(text) = typed.try_get_untracked() {
+                    filter.set(text);
+                }
+            },
+            FILTER_DELAY,
+        );
+        filter_timer.set_value(timer.ok());
+    };
+    on_cleanup(cancel_filter);
     let scroller = NodeRef::<leptos::html::Div>::new();
 
     let rows = Memo::new(move |_| {
@@ -519,8 +617,85 @@ pub fn TreeView() -> impl IntoView {
                 .collect()
         })
     });
+
+    /* Filas montadas: las visibles y la tabulable ---------------------------- */
+
+    let compact = Memo::new(move |_| {
+        shell
+            .settings
+            .with(|settings| Preferences::from_settings(settings).density == Density::Compact)
+    });
+    let offsets = Memo::new(move |_| {
+        let compact = compact.get();
+        rows.with(|rows| {
+            virtual_rows::offsets(rows.iter().map(|row| row_height(&row.kind, compact)))
+        })
+    });
+    let places = Memo::new(move |_| {
+        rows.with(|rows| {
+            let depths: Vec<u8> = rows.iter().map(|row| row.depth).collect();
+            let positions = sibling_positions(&depths);
+            offsets.with(|offsets| {
+                rows.iter()
+                    .enumerate()
+                    .map(|(index, row)| {
+                        let (position, siblings) = positions[index];
+                        let place = Place {
+                            index,
+                            top: offsets[index],
+                            height: offsets[index + 1] - offsets[index],
+                            position,
+                            siblings,
+                        };
+                        (row.key.clone(), place)
+                    })
+                    .collect::<HashMap<_, _>>()
+            })
+        })
+    });
+    let viewport = RwSignal::new((0.0_f64, 900.0_f64));
+    let measure = move || {
+        if let Some(element) = scroller.try_get_untracked().flatten() {
+            let next = (
+                f64::from(element.scroll_top()),
+                (f64::from(element.client_height()) - SCROLL_PADDING).max(24.0),
+            );
+            if viewport.get_untracked() != next {
+                viewport.set(next);
+            }
+        }
+    };
+    let resized = window_event_listener(leptos::ev::resize, move |_| measure());
+    on_cleanup(move || resized.remove());
+    // Al filtrar o plegar, el navegador puede recortar el desplazamiento.
+    Effect::new(move |_| {
+        rows.track();
+        request_animation_frame(measure);
+    });
+    let mounted = Memo::new(move |_| {
+        let (top, height) = viewport.get();
+        let keep = tab_key.with(|tab| {
+            tab.as_ref()
+                .and_then(|key| places.with(|places| places.get(key).map(|place| place.index)))
+        });
+        offsets.with(|offsets| {
+            virtual_rows::mounted(virtual_rows::visible(offsets, top, height), keep)
+        })
+    });
+    let reveal_row = move |index: usize| {
+        measure();
+        let (top, height) = viewport.get_untracked();
+        let target =
+            offsets.with_untracked(|offsets| virtual_rows::scroll_to(offsets, index, top, height));
+        if let (Some(target), Some(element)) = (target, scroller.try_get_untracked().flatten()) {
+            element.set_scroll_top(target.round() as i32);
+            measure();
+        }
+    };
+
     let roving = Roving {
         tab_key,
+        places,
         open,
         active,
         inside: StoredValue::new(false),
@@ -563,6 +738,7 @@ pub fn TreeView() -> impl IntoView {
             Nav::Focus(index) => {
                 if let Some(row) = target_row(index) {
                     active.set(Some(row.key));
+                    reveal_row(index);
                     focus_row(scroller, index);
                 }
             }
@@ -593,6 +769,7 @@ pub fn TreeView() -> impl IntoView {
         });
         if let Some(index) = index {
             event.prevent_default();
+            reveal_row(index);
             focus_row(scroller, index);
         }
     };
@@ -603,7 +780,7 @@ pub fn TreeView() -> impl IntoView {
             return;
         }
         request_animation_frame(move || {
-            let Some(root) = scroller.get_untracked() else {
+            let Some(root) = scroller.try_get_untracked().flatten() else {
                 return;
             };
             let focused_here = web_sys::window()
@@ -613,32 +790,49 @@ pub fn TreeView() -> impl IntoView {
             if focused_here {
                 return;
             }
-            if let Some(element) = root.query_selector(".tree-row--sky").ok().flatten() {
-                let options = web_sys::ScrollIntoViewOptions::new();
-                options.set_block(web_sys::ScrollLogicalPosition::Nearest);
-                element.scroll_into_view_with_scroll_into_view_options(&options);
+            let index = sky_focus().with_untracked(|focus| {
+                rows.with_untracked(|rows| {
+                    rows.iter()
+                        .position(|row| sky_matches(sky_target(&row.kind).as_ref(), focus.as_ref()))
+                })
+            });
+            if let Some(index) = index {
+                reveal_row(index);
             }
         });
     });
 
     // La tabla seleccionada en el grafo se lleva a la vista en la columna.
     Effect::new(move |_| {
-        if workspace.selected.get().is_none() {
+        // También al quitar el filtro: la selección vuelve a tener su sitio en la lista entera.
+        filter.track();
+        let Some(selected) = workspace.selected.get() else {
             return;
-        }
+        };
         request_animation_frame(move || {
-            let Some(element) = scroller
-                .get_untracked()
-                .and_then(|root| root.query_selector(".tree-row--selected").ok().flatten())
-            else {
-                return;
-            };
-            let options = web_sys::ScrollIntoViewOptions::new();
-            options.set_block(web_sys::ScrollLogicalPosition::Nearest);
-            if let Ok(element) = element.dyn_into::<web_sys::Element>() {
-                element.scroll_into_view_with_scroll_into_view_options(&options);
+            let index = rows.try_with_untracked(|rows| {
+                rows.iter().position(|row| {
+                    matches!(&row.kind, RowKind::Table(table) | RowKind::View(table) if *table == selected)
+                })
+            });
+            if let Some(index) = index.flatten() {
+                reveal_row(index);
             }
         });
+    });
+
+    // Conexiones que el filtro no puede ver porque su catálogo aún no se ha leído.
+    let unloaded = Memo::new(move |_| {
+        workspace.map.with(|map| {
+            map.as_ref().map_or(0, |map| {
+                workspace.catalogs.with(|catalogs| {
+                    map.servers
+                        .iter()
+                        .filter(|server| !catalogs.contains_key(&server.id))
+                        .count()
+                })
+            })
+        })
     });
 
     view! {
@@ -648,12 +842,20 @@ pub fn TreeView() -> impl IntoView {
                 id="tree-filter"
                 class="field"
                 type="search"
-                prop:value=move || filter.get()
-                on:input=move |event| filter.set(event_target_value(&event))
+                prop:value=move || typed.get()
+                on:input=move |event| type_filter(event_target_value(&event))
+                aria-describedby="tree-filter-scope"
                 on:keydown=filter_keydown
                 placeholder=move || t("sidebar.filter_placeholder")
                 autocomplete="off"
             />
+            <p class="column-search__scope" id="tree-filter-scope" role="status">
+                {move || {
+                    let count = unloaded.get();
+                    (count > 0 && typed.with(|text| !text.trim().is_empty()))
+                        .then(|| tf("sidebar.filter_scope", &[("count", &count.to_string())]))
+                }}
+            </p>
         </div>
         <div
             class="column-scroll tree"
@@ -661,6 +863,7 @@ pub fn TreeView() -> impl IntoView {
             aria-label=move || t("sidebar.connections")
             node_ref=scroller
             on:keydown=on_keydown
+            on:scroll=move |_| measure()
             on:focusin=move |_| roving.inside.set_value(true)
             on:focusout=move |event: web_sys::FocusEvent| {
                 // Si el foco sale a otro elemento fuera del árbol, se olvida. Si se queda en
@@ -686,11 +889,28 @@ pub fn TreeView() -> impl IntoView {
                     </div>
                 })
             }}
-            <For
-                each=move || rows.get()
-                key=identity_key
-                children=move |row| row_view(workspace, roving, row)
-            />
+            <div
+                class="tree-canvas"
+                role="presentation"
+                style=move || format!(
+                    "height:{}px",
+                    offsets.with(|offsets| offsets.last().copied().unwrap_or_default())
+                )
+            >
+                <For
+                    each=move || {
+                        let mounted = mounted.get();
+                        rows.with(|rows| {
+                            mounted
+                                .into_iter()
+                                .filter_map(|index| rows.get(index).cloned())
+                                .collect::<Vec<_>>()
+                        })
+                    }
+                    key=identity_key
+                    children=move |row| row_view(workspace, roving, row)
+                />
+            </div>
         </div>
     }
 }
@@ -728,6 +948,17 @@ mod tests {
         let mut renamed = row(false);
         renamed.label = "blog".to_owned();
         assert_ne!(identity_key(&renamed), identity_key(&row(false)));
+    }
+
+    /// Con la lista virtualizada el DOM no tiene todas las filas: la posición se declara.
+    #[test]
+    fn f_03_2_rows_know_their_position_among_siblings() {
+        // Dos grupos: el primero con dos conexiones (la primera con dos tablas); el segundo con una.
+        assert_eq!(
+            sibling_positions(&[0, 1, 2, 2, 1, 0, 1]),
+            [(1, 2), (1, 2), (1, 2), (2, 2), (2, 2), (2, 2), (1, 1)]
+        );
+        assert!(sibling_positions(&[]).is_empty());
     }
 
     /// Issue #76: la fila es el elemento enfocable (roving tabindex) y su nombre accesible no

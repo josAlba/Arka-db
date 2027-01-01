@@ -34,7 +34,8 @@ pub struct DataPageQuery {
     pub limit: u32,
     #[serde(default)]
     pub offset: u32,
-    /// Columna de orden; si falta, el motor no impone un orden.
+    /// Columna de orden; si falta, se ordena por la clave primaria. La clave primaria también
+    /// desempata, para que las páginas sean estables. Sin clave primaria no hay orden garantizado.
     #[serde(default)]
     pub order_by: Option<String>,
     #[serde(default)]
@@ -55,7 +56,9 @@ impl QueryMessage for DataPageQuery {}
 pub struct DataPageDto {
     pub columns: Vec<ColumnMetaDto>,
     pub rows: Vec<Vec<CellValueDto>>,
-    /// Total de filas si el motor pudo contarlo dentro del presupuesto de tiempo.
+    /// Total de filas, solo en la primera página (`offset == 0`) y si el motor pudo contarlo
+    /// dentro del presupuesto de tiempo. En las demás páginas es siempre `None`: la UI conserva
+    /// el total de la primera mientras no cambie de tabla o recargue.
     #[serde(default)]
     pub total: Option<u64>,
     /// Offset de la página siguiente; `None` cuando ya no quedan filas.

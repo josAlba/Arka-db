@@ -38,7 +38,7 @@ fn forward_spec(local_port: u16, host: &str, port: u16) -> String {
 /// Túnel abierto; al soltarlo se cierra `ssh`.
 pub struct Tunnel {
     pub local_port: u16,
-    _process: Child,
+    process: std::sync::Mutex<Child>,
 }
 
 fn failed(cause: impl Into<String>) -> DomainError {
@@ -47,6 +47,15 @@ fn failed(cause: impl Into<String>) -> DomainError {
 }
 
 impl Tunnel {
+    /// `false` si `ssh` terminó: el puerto local ya no lleva a ninguna parte.
+    pub(crate) fn is_alive(&self) -> bool {
+        let mut process = self
+            .process
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        matches!(process.try_wait(), Ok(None))
+    }
+
     pub async fn open(
         ssh: &SshTunnel,
         host: &str,
@@ -136,7 +145,7 @@ impl Tunnel {
             {
                 return Ok(Self {
                     local_port,
-                    _process: process,
+                    process: std::sync::Mutex::new(process),
                 });
             }
             tokio::time::sleep(Duration::from_millis(100)).await;

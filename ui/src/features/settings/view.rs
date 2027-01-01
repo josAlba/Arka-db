@@ -606,7 +606,7 @@ pub fn SettingsDialog() -> impl IntoView {
     // Foco inicial dentro del diálogo; las pestañas se recorren con flechas.
     Effect::new(move |_| {
         request_animation_frame(move || {
-            if let Some(dialog) = dialog_ref.get_untracked() {
+            if let Some(dialog) = dialog_ref.try_get_untracked().flatten() {
                 let _ = dialog.focus();
             }
         });

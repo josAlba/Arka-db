@@ -6,11 +6,17 @@
   padding: var(--space-1) var(--space-2);
 }
 
-.tree-row {
+.tree-canvas {
   position: relative;
+}
+
+/* Alto y posición los fija la lista virtualizada (`row_height`). */
+.tree-row {
+  position: absolute;
+  right: 0;
+  left: 0;
   display: flex;
   align-items: center;
-  height: 24px;
   padding-left: calc(2px + var(--depth) * 12px);
   border-radius: var(--radius-8);
   color: var(--fg-2);
@@ -106,10 +112,6 @@
 }
 
 /* Servidores: nombre de objeto en la sans de UI semibold. */
-.tree-row--connection {
-  height: 28px;
-}
-
 .tree-row--connection .tree-row__label {
   color: var(--fg-1);
   font-family: var(--font-ui);

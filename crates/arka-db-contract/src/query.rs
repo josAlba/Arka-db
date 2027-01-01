@@ -40,8 +40,10 @@ pub enum StatementKindDto {
 pub enum CellValueDto {
     Null,
     Bool(bool),
-    Int(i64),
-    Float(f64),
+    /// Fuera de ±(2^53 − 1) viaja como texto: JavaScript no puede representarlo (F-07.4).
+    Int(#[serde(with = "safe_int")] i64),
+    /// `NaN` e infinitos viajan como texto: JSON no los admite como número.
+    Float(#[serde(with = "safe_float")] f64),
     Decimal(String),
     Text(String),
     Bytes(String),
@@ -49,6 +51,62 @@ pub enum CellValueDto {
     Date(String),
     Time(String),
     Timestamp(String),
+}
+
+/// Enteros que sobreviven a JSON/JavaScript sin perder precisión.
+mod safe_int {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    const MAX_SAFE: i64 = 9_007_199_254_740_991;
+
+    pub fn serialize<S: Serializer>(value: &i64, serializer: S) -> Result<S::Ok, S::Error> {
+        if (-MAX_SAFE..=MAX_SAFE).contains(value) {
+            serializer.serialize_i64(*value)
+        } else {
+            serializer.serialize_str(&value.to_string())
+        }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Wire {
+        Number(i64),
+        Text(String),
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+        match Wire::deserialize(deserializer)? {
+            Wire::Number(value) => Ok(value),
+            Wire::Text(text) => text.parse().map_err(serde::de::Error::custom),
+        }
+    }
+}
+
+/// Flotantes con sus valores especiales (`NaN`, `inf`, `-inf`).
+mod safe_float {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+        if value.is_finite() {
+            serializer.serialize_f64(*value)
+        } else {
+            serializer.serialize_str(&value.to_string())
+        }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Wire {
+        Number(f64),
+        Text(String),
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+        match Wire::deserialize(deserializer)? {
+            Wire::Number(value) => Ok(value),
+            Wire::Text(text) => text.parse().map_err(serde::de::Error::custom),
+        }
+    }
 }
 
 /// Metadato de una columna del resultado.
@@ -133,6 +191,9 @@ pub struct QueryStatementDto {
     pub affected_rows: Option<u64>,
     #[serde(default)]
     pub error: Option<ErrorDto>,
+    /// `true` si había más filas y se cortó en el límite (F-07.1).
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 /// Resumen final de una consulta.
@@ -151,6 +212,9 @@ pub struct QuerySummaryDto {
     /// Estado final de cada sentencia del script (F-07.8).
     #[serde(default)]
     pub statements: Vec<QueryStatementDto>,
+    /// `true` si alguna sentencia se cortó en el límite de filas (F-07.1).
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 /// Cabecera de la consulta cuando empieza: columnas y clase de sentencia.
@@ -266,6 +330,31 @@ mod tests {
             "kind": "select",
             "phases": phases,
         })
+    }
+
+    #[test]
+    fn f_07_4_integers_beyond_javascript_precision_travel_as_text() {
+        let safe = serde_json::to_value(CellValueDto::Int(9_007_199_254_740_991)).expect("json");
+        assert_eq!(safe["value"], serde_json::json!(9_007_199_254_740_991_i64));
+
+        for value in [1_234_567_890_123_456_789, i64::MIN, i64::MAX] {
+            let wire = serde_json::to_value(CellValueDto::Int(value)).expect("json");
+            assert_eq!(wire["value"], serde_json::json!(value.to_string()));
+            let back: CellValueDto = serde_json::from_value(wire).expect("vuelta");
+            assert_eq!(back, CellValueDto::Int(value));
+        }
+    }
+
+    #[test]
+    fn f_07_4_special_floats_survive_the_wire() {
+        let wire = serde_json::to_value(CellValueDto::Float(f64::NAN)).expect("json");
+        let back: CellValueDto = serde_json::from_value(wire).expect("NaN");
+        assert!(matches!(back, CellValueDto::Float(value) if value.is_nan()));
+        for value in [f64::INFINITY, f64::NEG_INFINITY, 1.0, 2.5] {
+            let wire = serde_json::to_value(CellValueDto::Float(value)).expect("json");
+            let back: CellValueDto = serde_json::from_value(wire).expect("vuelta");
+            assert_eq!(back, CellValueDto::Float(value));
+        }
     }
 
     #[test]

@@ -219,23 +219,111 @@ fn elapsed_ms(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
+/// Cada cuánto se mira si el usuario canceló.
+const CANCEL_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Espera el turno de una sesión compartida; cancelar no obliga a esperar a la otra consulta.
+pub(crate) async fn lock_session<'a, T>(
+    session: &'a tokio::sync::Mutex<T>,
+    ctx: &Ctx,
+) -> AppResult<tokio::sync::MutexGuard<'a, T>> {
+    let lock = session.lock();
+    tokio::pin!(lock);
+    loop {
+        tokio::select! {
+            guard = &mut lock => return Ok(guard),
+            () = tokio::time::sleep(CANCEL_POLL) => {
+                if ctx.is_cancelled() {
+                    return Err(cancelled_waiting());
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn cancelled_waiting() -> DomainError {
+    DomainError::new(
+        "query.cancelled",
+        "La consulta se canceló mientras esperaba su turno en la sesión",
+    )
+}
+
+/// La sesión se cerró con una transacción abierta: seguir en otra guardaría cada sentencia por
+/// separado sin que nadie lo haya pedido (ADR-0019).
+pub(crate) fn transaction_lost() -> DomainError {
+    DomainError::new(
+        "query.transaction-lost",
+        "Se perdió la conexión con una transacción abierta: el servidor la deshizo. Vuelve a empezarla con BEGIN",
+    )
+}
+
+/// Vigila la cancelación y el tiempo máximo de una sentencia y ejecuta `cut` si hay que cortarla.
+///
+/// Terminar el vigilante es inmediato: no espera al siguiente sondeo.
+pub(crate) struct CancelWatcher {
+    stop: std::sync::Arc<tokio::sync::Notify>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl CancelWatcher {
+    pub(crate) fn spawn<F>(ctx: Ctx, deadline: std::sync::Arc<StatementDeadline>, cut: F) -> Self
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let stop = std::sync::Arc::new(tokio::sync::Notify::new());
+        let stopped = std::sync::Arc::clone(&stop);
+        let task = tokio::spawn(async move {
+            loop {
+                if ctx.is_cancelled() || deadline.expired() {
+                    cut.await;
+                    return;
+                }
+                tokio::select! {
+                    () = stopped.notified() => return,
+                    () = tokio::time::sleep(CANCEL_POLL) => {}
+                }
+            }
+        });
+        Self { stop, task }
+    }
+
+    /// Termina y, si ya estaba cortando la sentencia, espera a que acabe.
+    pub(crate) async fn finish(self) {
+        self.stop.notify_one();
+        let _ = self.task.await;
+    }
+}
+
 /// Tiempo máximo de una sentencia (F-07.2, #46).
 ///
 /// El vigilante de cancelación de cada adaptador lo consulta junto al `Ctx`: al vencer, pide al
 /// motor que corte la sentencia (`pg_cancel`, `KILL QUERY`, `sqlite3_interrupt`) y deja marcado
 /// que el corte fue por tiempo, para devolver `query.timeout` y no un error genérico del driver.
 pub(crate) struct StatementDeadline {
-    deadline: Option<Instant>,
+    timeout: Option<std::time::Duration>,
+    deadline: std::sync::OnceLock<Instant>,
     fired: std::sync::atomic::AtomicBool,
 }
 
 impl StatementDeadline {
     pub(crate) fn start(options: &arka_db_core::query::QueryOptions) -> Self {
+        let deadline = Self::waiting(options);
+        deadline.arm();
+        deadline
+    }
+
+    /// Sin arrancar: esperar turno en la sesión no consume el tiempo de la sentencia.
+    pub(crate) fn waiting(options: &arka_db_core::query::QueryOptions) -> Self {
         Self {
-            deadline: options
-                .statement_timeout()
-                .map(|timeout| Instant::now() + timeout),
+            timeout: options.statement_timeout(),
+            deadline: std::sync::OnceLock::new(),
             fired: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn arm(&self) {
+        if let Some(timeout) = self.timeout {
+            let _ = self.deadline.set(Instant::now() + timeout);
         }
     }
 
@@ -243,7 +331,8 @@ impl StatementDeadline {
     pub(crate) fn expired(&self) -> bool {
         let expired = self
             .deadline
-            .is_some_and(|deadline| Instant::now() >= deadline);
+            .get()
+            .is_some_and(|deadline| Instant::now() >= *deadline);
         if expired {
             self.fired.store(true, std::sync::atomic::Ordering::SeqCst);
         }

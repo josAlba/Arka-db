@@ -8,6 +8,9 @@
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
+use crate::features::keys::on_document_keydown;
+use crate::i18n::t;
+
 /// Elementos que reciben foco con Tab, en orden de documento.
 const FOCUSABLE: &str = "button:not([disabled]),a[href],input:not([disabled]),\
     select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex='-1'])";
@@ -67,6 +70,83 @@ pub fn tab_trap(
         if let Some(root) = dialog.get_untracked() {
             trap_tab(root.as_ref(), &event);
         }
+    }
+}
+
+/// Confirmación con el diálogo propio de la app: `window.confirm` no funciona en el webview.
+///
+/// El foco empieza en la salida segura; `Esc` y el fondo equivalen a ella.
+#[component]
+pub fn ConfirmDialog(
+    /// Clave i18n del título.
+    title: &'static str,
+    /// Clave i18n del texto.
+    body: &'static str,
+    /// Clave i18n de la acción que pierde algo.
+    confirm: &'static str,
+    /// Clave i18n de la salida segura.
+    keep: &'static str,
+    on_confirm: Callback<()>,
+    on_keep: Callback<()>,
+) -> impl IntoView {
+    let dialog_ref = NodeRef::<leptos::html::Div>::new();
+    let keep_ref = NodeRef::<leptos::html::Button>::new();
+    Effect::new(move |_| {
+        request_animation_frame(move || {
+            if let Some(button) = keep_ref.try_get_untracked().flatten() {
+                let _ = button.focus();
+            }
+        });
+    });
+    on_document_keydown(move |event| {
+        if event.key() == "Escape" && !event.default_prevented() {
+            event.prevent_default();
+            event.stop_propagation();
+            on_keep.run(());
+        }
+    });
+
+    view! {
+        <div class="wz-backdrop wz-backdrop--confirm" on:click=move |event| {
+            event.stop_propagation();
+            on_keep.run(());
+        }>
+            <div
+                class="wz delete-dialog"
+                role="alertdialog"
+                aria-modal="true"
+                aria-labelledby="confirm-dialog-title"
+                aria-describedby="confirm-dialog-body"
+                tabindex="-1"
+                node_ref=dialog_ref
+                on:click=|event| event.stop_propagation()
+                on:keydown=tab_trap(dialog_ref)
+            >
+                <div class="settings-header">
+                    <h2 id="confirm-dialog-title">{move || t(title)}</h2>
+                </div>
+                <div class="wz-body">
+                    <p id="confirm-dialog-body">{move || t(body)}</p>
+                </div>
+                <div class="wz-footer">
+                    <button
+                        type="button"
+                        class="button button--ghost"
+                        node_ref=keep_ref
+                        on:click=move |_| on_keep.run(())
+                    >
+                        {move || t(keep)}
+                    </button>
+                    <button
+                        type="button"
+                        class="button button--danger"
+                        on:click=move |_| on_confirm.run(())
+                    >
+                        {move || t(confirm)}
+                    </button>
+                </div>
+            </div>
+        </div>
     }
 }
 

@@ -93,7 +93,7 @@ pub fn AssistantPanel() -> impl IntoView {
                 target: wanted.clone(),
             })
             .await;
-            if target.get_untracked() != wanted {
+            if target.try_get_untracked().as_ref() != Some(&wanted) {
                 return;
             }
             match result {
@@ -140,7 +140,7 @@ pub fn AssistantPanel() -> impl IntoView {
         let asked_in = conversation.get_untracked();
         spawn_local(async move {
             let result = ipc::send(request).await;
-            if conversation.get_untracked() != asked_in {
+            if conversation.try_get_untracked().as_ref() != Some(&asked_in) {
                 return;
             }
             sending.set(false);

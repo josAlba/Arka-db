@@ -144,6 +144,21 @@
   flex: 1;
 }
 
+/* Con la consulta al lado, el esquema conserva un ancho útil: cede antes el panel de consulta,
+   y el asistente se superpone en lugar de aplastar a los dos. */
+.main-row--query:not(.main-row--query-top) > .stage {
+  min-width: min(480px, 45%);
+}
+
+.main-row--query:not(.main-row--query-top) > .assistant {
+  position: absolute;
+  z-index: 8;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  box-shadow: var(--shadow-1);
+}
+
 /* Consulta acoplada arriba: franja horizontal sobre el mapa (F-06). */
 .main-row--query-top {
   flex-direction: column;
