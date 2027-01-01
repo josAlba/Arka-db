@@ -8,6 +8,8 @@ Todos los cambios relevantes de Arka DB se documentan aquí. Formato basado en
 
 ## [Unreleased]
 
+## [0.8.0] - 2027-01-01
+
 Revisión completa de consultas, datos, copias e interfaz.
 
 ### Fixed
